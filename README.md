@@ -1,5 +1,12 @@
 # <img src="web/icon.svg" width="40" align="top" alt=""> Kinetics
 
+[![CI](https://img.shields.io/github/actions/workflow/status/efedo/kinetics/ci.yml?branch=main&label=CI&logo=github)](https://github.com/efedo/kinetics/actions/workflows/ci.yml)
+[![Web build](https://img.shields.io/github/actions/workflow/status/efedo/kinetics/pages.yml?branch=main&label=web%20build&logo=webassembly&logoColor=white)](https://github.com/efedo/kinetics/actions/workflows/pages.yml)
+[![Try it in your browser](https://img.shields.io/badge/try%20it-in%20your%20browser-brightgreen)](https://efedo.github.io/kinetics/)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus&logoColor=white)](#building)
+[![Platforms: Windows, Linux, macOS, web](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20web-blue)](#building)
+[![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
+
 A modern re-implementation of **Steve Brooks's kinetics program**, *SB's Kinetics Program* 3.51, for **non-linear curve fitting of enzyme kinetics data**. The original MS-DOS program is described in:
 
 > Brooks, S. P. (1992). A simple computer program with statistical tests for the analysis of enzyme kinetics. *BioTechniques* 13(6), 906–911. [Europe PMC](https://europepmc.org/article/med/1476744)
@@ -80,7 +87,8 @@ Kinetics can also show the original v3.51 interface, reproduced exactly: its tex
 | **Tests** | `kinetics_tests`: 198 test cases and about 34,500 checks, one file per core module plus a validation file. They cover every equation's values, derivatives and inverses, both fitting methods with bounds and fixed parameters, the statistics against exact values, every plot transform, file parsing, batch analysis and reports, and a regression test for each defect fixed. The tests reach **100% of the core library's lines and 95% of its branches** (see [Test coverage](#test-coverage)). They also refit published datasets (see [Validation](#validation-against-published-analyses)). All pass natively and compiled to WebAssembly under Node.js. |
 | **Verified (desktop)** | Built with MSVC 19.51 (Visual Studio 2026) at `/W4` with no warnings. Each tab and dialog was rendered with `--screenshot` and checked, and report files were written through the app. |
 | **Verified (web)** | Built with Emscripten 6.0.13 and driven in headless Microsoft Edge with real mouse and keyboard events. Typing data into the table, fitting with F5, writing a report (downloaded as `results.txt`), the File menu, and opening a file through the browser's file picker all work, with the same results as the desktop build. |
-| **Not yet verified** | Hand use of the native desktop file dialogs. In the browser: pasting from the system clipboard, and browsers other than Edge/Chromium. Desktop builds on Linux and macOS: the code is portable SDL3/C++20, but only Windows has been built. |
+| **Verified (Linux)** | Built with GCC 15 on Ubuntu, with X11 and Wayland support; the tests pass, also under AddressSanitizer and UndefinedBehaviorSanitizer. [Continuous integration](#continuous-integration) builds and tests every push on Linux, Windows and macOS. |
+| **Not yet verified** | Hand use of the native desktop file dialogs. In the browser: pasting from the system clipboard, and browsers other than Edge/Chromium. Using the desktop program on Linux and macOS: it is built and tested there, but its windows have only been checked on Windows. |
 
 ## Building
 
@@ -141,6 +149,19 @@ Then open <http://localhost:8765>. Browsers will not load WebAssembly from a `fi
 - **Shortcuts:** F5, Ctrl+N, Ctrl+O and Ctrl+S go to the app rather than the browser. Some Alt shortcuts may be taken by the browser while a text field is being edited, for example Alt+D in Chrome and Edge.
 - **Quit:** there is no Quit item; close the tab.
 - **URL parameters:** these act like the desktop command line. For example, `index.html?model=a&open=/examples/michaelis_menten.csv&fit&tab=graph&plot=2` opens the Michaelis–Menten example, fits it and shows the Lineweaver–Burk plot.
+
+### Continuous integration
+
+Every push to `main` and every pull request is built and tested by [.github/workflows/ci.yml](.github/workflows/ci.yml). The badges at the top of this page show the latest result on `main`: green when it passed, red when it failed.
+
+| Job | What it does |
+|---|---|
+| Linux (GCC) | builds the program and the tests with the `x64-release` preset, and runs the tests |
+| Windows (MSVC) | the same, in the Visual Studio developer environment |
+| macOS (Apple Clang) | the same |
+| Core tests with sanitizers | builds the core library and its tests with the `core-only` preset under AddressSanitizer and UndefinedBehaviorSanitizer, and runs the tests |
+
+The web build and its tests run in the GitHub Pages workflow, shown by the *web build* badge. A newer push to the same branch cancels a check still running. In a private copy of the repository the macOS job is skipped, because macOS minutes cost ten times as much there.
 
 ## Interface reference
 
@@ -213,6 +234,7 @@ Kinetics --model b --import examples/spreadsheet_runs.txt --analyse-all --report
 
 ```
 CMakeLists.txt, CMakePresets.json   build (cmake/Dependencies.cmake fetches SDL3, ImGui, ImPlot)
+.github/workflows/      continuous integration (ci.yml), and the web build and GitHub Pages (pages.yml)
 source/remake/core/     fitting library, no GUI dependencies
   models                the 11 equations: values, analytic derivatives, inverses, default bounds
   fit, linalg           Marquardt-Levenberg and Gauss-Newton with bounds and fixed parameters

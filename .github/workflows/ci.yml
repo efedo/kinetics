@@ -1,0 +1,106 @@
+# Builds the desktop program and runs the core tests on Linux (GCC),
+# Windows (MSVC) and macOS (Apple Clang), and runs the core tests again
+# under AddressSanitizer and UndefinedBehaviorSanitizer. The WebAssembly
+# build is tested by pages.yml.
+#
+# macOS minutes cost ten times as much in a private repository, so there
+# (the archive) the macOS job is skipped; it runs in the public one.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch or pull request replaces a running check.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux (GCC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # Ninja, and the headers SDL needs for its X11 and Wayland video. SDL
+      # stops if it finds X11 without one of the extensions listed here.
+      - name: Install Ninja and SDL's dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build \
+            libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev \
+            libxi-dev libxss-dev libxtst-dev libxkbcommon-dev \
+            libwayland-dev wayland-protocols libdecor-0-dev \
+            libgl-dev libegl-dev libgles-dev libdbus-1-dev libudev-dev
+
+      - name: Build and test
+        run: |
+          cmake --preset x64-release
+          cmake --build --preset x64-release
+          ctest --preset x64-release
+
+  windows:
+    name: Windows (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # The Visual Studio developer environment puts cl, and the CMake and
+      # Ninja that come with Visual Studio, on the PATH.
+      - name: Build and test
+        shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSDIR=%%i"
+          call "%VSDIR%\Common7\Tools\VsDevCmd.bat" -arch=x64 -host_arch=x64 || exit /b 1
+          where ninja >nul 2>&1 || choco install ninja -y --no-progress || exit /b 1
+          cmake --preset x64-release || exit /b 1
+          cmake --build --preset x64-release || exit /b 1
+          ctest --preset x64-release || exit /b 1
+
+  macos:
+    name: macOS (Apple Clang)
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install Ninja
+        run: brew install ninja
+
+      - name: Build and test
+        run: |
+          cmake --preset x64-release
+          cmake --build --preset x64-release
+          ctest --preset x64-release
+
+  sanitizers:
+    name: Core tests with sanitizers (GCC)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      # AddressSanitizer can't map its shadow memory when the kernel
+      # randomises addresses with more than 28 bits, as some runner
+      # images do.
+      - name: Install Ninja; let AddressSanitizer run
+        run: |
+          sudo apt-get update && sudo apt-get install -y ninja-build
+          sudo sysctl -w vm.mmap_rnd_bits=28
+
+      - name: Build and test
+        env:
+          ASAN_OPTIONS: detect_leaks=1:strict_string_checks=1
+          UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+        run: |
+          flags="-fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer -g"
+          cmake --preset core-only -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_CXX_FLAGS="$flags" -DCMAKE_EXE_LINKER_FLAGS="$flags"
+          cmake --build --preset core-only
+          ctest --preset core-only

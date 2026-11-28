@@ -383,7 +383,7 @@ void test_guess_quality() {
         const auto data = clean_data(exact_data(c));
         const auto g = automatic_guess(c.model, data, default_param_settings(c.model));
         for (size_t j = 0; j < c.p.size(); ++j) {
-            char what[64];
+            char what[96];
             std::snprintf(what, sizeof what, "model %c p%zu guess %g true %g", model_def(c.model).letter, j, g[j], c.p[j]);
             check(g[j] > 0.2 * c.p[j] && g[j] < 5 * c.p[j], "guess within 5x", __FILE__, __LINE__, what);
         }

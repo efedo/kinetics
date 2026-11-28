@@ -753,7 +753,7 @@ TEST_CASE(plots_sweep, "plots: every available plot of every equation lies on th
                 double X, Y;
                 ref_transform(t, data[i].x, ref_v(c.m, c.p, data[i].x), c.K, c.V, X, Y);
                 if (!std::isfinite(Y)) X = kNaN;  // a point needs both coordinates
-                char buf[128];
+                char buf[192];
                 std::snprintf(buf, sizeof buf, "%s point %zu: (%g, %g) want (%g, %g)", what, i, pd.px[i], pd.py[i], X, Y);
                 ::test::check(same(pd.py[i], Y) && (std::isnan(X) || same(pd.px[i], X)), "data transform", __FILE__,
                               __LINE__, buf);
