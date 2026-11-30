@@ -41,7 +41,9 @@ class Session;
 namespace app {
 
 // The Results tab holds the parameters, the graph and the residuals.
-enum class Tab { Runs, Results, Report };
+// The right panel's tabs. Getting started can be closed (View > Getting
+// started brings it back); Results and Report appear once there are results.
+enum class Tab { GettingStarted, Runs, Results, Report };
 
 class App {
     friend class AppClassicSession;
@@ -76,7 +78,10 @@ public:
     }
     // help | about | report-options | fit-options | graph | residuals
     void show_window(const std::string& name);
-    void select_tab(Tab t) { requestedTab_ = t; }
+    void select_tab(Tab t) {
+        if (t == Tab::GettingStarted) showGettingStarted_ = true;
+        requestedTab_ = t;
+    }
     // The Calculate box: a value typed into its X field (isX) or its Y field;
     // the other field shows the value read off the fitted curve.
     void set_calculation(const std::string& value, bool isX) {
@@ -348,6 +353,12 @@ private:
     int hoverNext_ = -1;
 
     std::optional<Tab> requestedTab_;
+    // The Getting started tab, until it is closed (kept in the settings).
+    bool showGettingStarted_ = true;
+    // Where to go when there is nothing to show: Getting started, or the
+    // runs once it is closed.
+    Tab home_tab() const { return showGettingStarted_ ? Tab::GettingStarted : Tab::Runs; }
+    Tab results_or_home() const { return any_results() ? Tab::Results : home_tab(); }
     // The table, data source and results before a change that can be undone.
     struct TableSnapshot {
         std::vector<DataRow> rows;

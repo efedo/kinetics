@@ -342,12 +342,17 @@ void App::draw_right_panel() {
             ImGui::EndTabItem();
         }
     };
-    // The runs first, where the work with several of them starts; the
-    // results of the run shown (or how to get started); and the report once
-    // there are results to report.
+    // Getting started first, until it is closed; then the runs; then, once
+    // there are results, the results of the run shown and the report.
+    if (showGettingStarted_) {
+        tab("Getting started", Tab::GettingStarted, &App::draw_getting_started, &showGettingStarted_);
+        if (!showGettingStarted_) save_settings();  // closed: it stays closed
+    }
     tab("Runs", Tab::Runs, &App::draw_runs_tab);
-    tab("Results", Tab::Results, &App::draw_results_tab);
-    if (any_results()) tab("Report", Tab::Report, &App::draw_report_tab);
+    if (any_results()) {
+        tab("Results", Tab::Results, &App::draw_results_tab);
+        tab("Report", Tab::Report, &App::draw_report_tab);
+    }
     requestedTab_.reset();
     ImGui::EndTabBar();
 }
@@ -357,17 +362,13 @@ void App::draw_getting_started() {
     const std::string xName(def.xName), yName(def.yName);
     const size_t n = kin::clean_data(table_points()).size();
     const float fs = ImGui::GetFontSize();
-    const float wrapWidth = fs * 32.0f;
+    const float wrapWidth = fs * 30.0f;
 
-    ImGui::Indent(fs);
-    ImGui::Dummy(ImVec2(0.0f, fs * 0.75f));
-    push_heading_font(1.35f);
-    ImGui::TextUnformatted("Getting started");
-    ImGui::PopFont();
-    ImGui::Spacing();
+    ImGui::Indent(fs * 0.5f);
+    ImGui::Dummy(ImVec2(0.0f, fs * 0.6f));
 
-    // A numbered step: the number in a circle (filled once done), a title and
-    // a short dimmed explanation.
+    // A numbered step: the number in a circle (filled once done), a title,
+    // and a line under it when there is something to add.
     auto step = [&](int number, const char* title, const std::string& body, bool done) {
         const float r = fs * 0.75f;
         const ImVec2 p = ImGui::GetCursorScreenPos();
@@ -387,75 +388,72 @@ void App::draw_getting_started() {
         ImGui::Dummy(ImVec2(r * 2.0f + fs * 0.5f, r * 2.0f));
         ImGui::SameLine();
         ImGui::BeginGroup();
+        // A title alone sits level with its circle.
+        if (body.empty()) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + r - ImGui::GetTextLineHeight() * 0.5f);
         ImGui::TextUnformatted(title);
-        // Wrapped to the panel when it is narrower than the usual width.
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(wrapWidth, ImGui::GetContentRegionAvail().x - fs));
-        ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
-        ImGui::TextUnformatted(body.c_str());
-        ImGui::PopStyleColor();
-        ImGui::PopTextWrapPos();
+        if (!body.empty()) {
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(wrapWidth, ImGui::GetContentRegionAvail().x - fs));
+            ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
+            ImGui::TextUnformatted(body.c_str());
+            ImGui::PopStyleColor();
+            ImGui::PopTextWrapPos();
+        }
         ImGui::EndGroup();
-        ImGui::Dummy(ImVec2(0.0f, fs * 0.5f));
+        ImGui::Dummy(ImVec2(0.0f, fs * 0.4f));
     };
 
     step(1, "Enter your data",
-         n == 0 ? "Type " + xName + " and " + yName + " values into the table on the left, or paste two columns "
-                  "copied from a spreadsheet."
-                : std::to_string(n) + " point" + (n == 1 ? "" : "s") + " entered. You can edit them in the table at "
-                  "any time.",
+         n == 0 ? "Type or paste " + xName + " and " + yName + " values into the table on the left."
+                : std::to_string(n) + " point" + (n == 1 ? "" : "s") + ".",
          n > 0);
-    step(2, "Check the equation",
-         "Currently: " + std::string(equation_name(model_)) + ". Michaelis-Menten suits most single-substrate data; "
-         "the list says when to use each of the others.",
-         false);
-    step(3, "Press Fit (F5)",
-         "The results give each parameter with its standard deviation and a verdict on the fit, above a graph of "
-         "the curve and its residuals.",
-         false);
+    step(2, "Choose the equation", "Currently " + std::string(equation_name(model_)) + ".", analysis_.has_value());
+    step(3, "Press Fit (F5)", "", analysis_.has_value());
 
-    // Buttons and links go onto the next line when the panel is narrow.
+    // Ways to get data in, until there is some. They go onto the next line
+    // when the panel is narrow.
     if (n == 0) {
+        ImGui::Dummy(ImVec2(0.0f, fs * 0.2f));
         if (primary_button("Paste from clipboard")) paste_table_from_clipboard();
         ImGui::SetItemTooltip("Two columns of numbers copied from a spreadsheet");
         same_line_if_fits(button_width("Open a data table..."));
         if (ImGui::Button("Open a data table...")) show_open_dialog(FilePurpose::OpenTable, default_dir());
         same_line_if_fits(button_width("Try an example"));
         if (ImGui::Button("Try an example")) open_example(Example::MichaelisMenten);
-        ImGui::SetItemTooltip("Loads ten Michaelis-Menten points. More examples: File > Open example.");
-    } else {
-        ImGui::PushStyleColor(ImGuiCol_Text, palette().accent);
-        ImGui::TextWrapped("Next: press Fit (F5), under Fitting options on the left.");
-        ImGui::PopStyleColor();
+        ImGui::SetItemTooltip("Ten Michaelis-Menten points. More under File > Open example.");
     }
 
-    ImGui::Dummy(ImVec2(0.0f, fs * 1.5f));
-    ImGui::TextDisabled("Have a file with many runs?");
-    if (ImGui::SmallButton("Import spreadsheet of runs...")) show_open_dialog(FilePurpose::ImportRuns, default_dir());
-    item_tooltip("A table saved as CSV or text, with the concentrations in the first column and a run in each "
-                 "further column. Help > Runs and files describes the formats. Or add runs by hand on the Runs tab.");
-    same_line_if_fits(button_width("Try an example file"));
-    if (ImGui::SmallButton("Try an example file")) open_example(Example::HillRuns);
-    ImGui::SetItemTooltip("Four runs of an allosteric enzyme, one per column");
-    ImGui::Dummy(ImVec2(0.0f, fs * 0.5f));
-    ImGui::TextDisabled("New to the program?");
-    const char* link = "Read Getting started in the help (F1)";
-    same_line_if_fits(ImGui::CalcTextSize(link).x);
-    if (ImGui::TextLink(link)) open_help(HelpId::GettingStarted);
-    ImGui::Unindent(fs);
+    // Several runs, and the help, as two quiet lines of links.
+    ImGui::Dummy(ImVec2(0.0f, fs * 1.2f));
+    ImGui::TextDisabled("Several runs?");
+    ImGui::SameLine();
+    if (text_link("Import a spreadsheet of runs")) show_open_dialog(FilePurpose::ImportRuns, default_dir());
+    item_tooltip("A table saved as CSV or text: the concentrations in the first column and a run in each further "
+                 "column. Help > Runs and files has the formats. Runs can also be added by hand on the Runs tab.");
+    const char* example = "try an example";
+    same_line_if_fits(ImGui::CalcTextSize("or try an example").x);
+    ImGui::TextDisabled("or");
+    ImGui::SameLine();
+    if (text_link(example)) open_example(Example::HillRuns);
+    ImGui::SetItemTooltip("Four runs of an allosteric enzyme, fitted with the Hill equation");
+    if (text_link("Help: Getting started (F1)")) open_help(HelpId::GettingStarted);
+    ImGui::Unindent(fs * 0.5f);
 }
 
 void App::draw_results_tab() {
     const float fs = ImGui::GetFontSize();
     if (!analysis_) {
-        // Why the run's last fit failed, then how to get started.
+        // Another run has results, but not this one: why its fit failed, or
+        // how to fit it.
         const auto& failure = runs_[static_cast<size_t>(current_)].error;
+        ImGui::Spacing();
         if (!failure.empty()) {
-            ImGui::Spacing();
             ImGui::PushStyleColor(ImGuiCol_Text, palette().bad);
             ImGui::TextWrapped("%s could not be fitted: %s", run_label(current_).c_str(), failure.c_str());
             ImGui::PopStyleColor();
+        } else {
+            ImGui::TextWrapped("%s has no results yet. Press Fit (F5) to fit it, or Fit all runs on the Runs tab.",
+                               run_label(current_).c_str());
         }
-        draw_getting_started();
         return;
     }
     const auto& a = *analysis_;

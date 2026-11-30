@@ -170,6 +170,23 @@ inline void same_line_right(float width) {
     ImGui::SameLine(std::max(x, ImGui::GetCursorPosX()));
 }
 
+// A link: text in the link colour, underlined while the mouse is over it.
+// (ImGui's TextLink draws its underline at a fractional height, under the
+// text, where it shows in pieces.)
+inline bool text_link(const char* label) {
+    // Plain text, so that it sits on the line's baseline like any text.
+    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextLink));
+    ImGui::TextUnformatted(label);
+    ImGui::PopStyleColor();
+    if (!ImGui::IsItemHovered()) return false;
+    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    const float y = std::floor(b.y - 1.0f);
+    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x, y), ImVec2(b.x, y + 1.0f),
+                                              ImGui::GetColorU32(ImGuiCol_TextLink));
+    return ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+}
+
 // SameLine if an item `width` wide still fits after the last item;
 // otherwise the next item starts a new line.
 inline void same_line_if_fits(float width) {

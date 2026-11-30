@@ -30,7 +30,7 @@ void App::init(const std::filesystem::path& prefDir, const std::filesystem::path
     stale_ = false;
     // Show the fit settings folded only when they hold nothing unusual.
     fitOpen_ = !fit_settings_are_default();
-    requestedTab_ = Tab::Results;  // the getting-started page, until there are results
+    requestedTab_ = home_tab();
 }
 
 void App::shutdown() { save_settings(); }
@@ -64,6 +64,7 @@ void App::load_settings() {
     if (auto t = theme_from_name(s.get("view.theme", "system"))) set_theme(*t);
     set_text_scale(s.get_int("view.textSize", 100));
     leftWidthEm_ = static_cast<float>(s.get_int("view.leftWidth", 260)) / 10.0f;
+    showGettingStarted_ = s.get_bool("view.gettingStarted", true);
 }
 
 void App::save_settings() const {
@@ -91,6 +92,7 @@ void App::save_settings() const {
     s.set("view.theme", theme_name(theme_choice()));
     s.set_int("view.textSize", textScale_);
     s.set_int("view.leftWidth", static_cast<int>(std::lround(leftWidthEm_ * 10.0f)));
+    s.set_bool("view.gettingStarted", showGettingStarted_);
     std::error_code ec;
     std::filesystem::create_directories(prefDir_, ec);
     if (s.save(prefDir_ / "kinetics.ini")) persist_file(prefDir_ / "kinetics.ini");
@@ -317,7 +319,7 @@ void App::open_example(Example e) {
             set_model(model);
             open_table_file(path);
             notice_.reset();
-            requestedTab_ = Tab::Results;
+            requestedTab_ = home_tab();
         });
     };
     switch (e) {
@@ -409,6 +411,7 @@ void App::apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNum
     if (std::find(plots.begin(), plots.end(), plotType_) == plots.end()) set_plot_type(kin::PlotType::Normal);
     // A fit that did not converge may need other options: show them.
     if (!analysis_->linear && analysis_->fit.status != kin::FitStatus::Converged) fitOpen_ = true;
+    requestedTab_ = Tab::Results;  // fit_run stays on the Runs tab
 }
 
 // ===========================================================================
@@ -546,8 +549,10 @@ void App::clear_all_runs() {
 }
 
 void App::fit_run(int k) {
+    // From the Runs tab, which stays in view.
     select_run(k);
     request_fit();
+    if (requestedTab_ == Tab::Results) requestedTab_ = Tab::Runs;
 }
 
 void App::fit_all_runs() {
@@ -661,7 +666,7 @@ void App::new_analysis() {
     confirm_replace("A new analysis", [this]() {
         replace_runs({});
         analysisPath_.clear();
-        requestedTab_ = Tab::Results;
+        requestedTab_ = home_tab();
     });
 }
 
@@ -778,7 +783,7 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
         }
         load_run(0);
         analysisPath_ = path;
-        requestedTab_ = Tab::Results;
+        requestedTab_ = results_or_home();
         save_settings();
         info("Opened " + path.filename().string() + ".", path.string());
     };

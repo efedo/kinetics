@@ -373,7 +373,7 @@ void App::help_link(HelpId id) {
     const char* label = "(?)";
     same_line_right(ImGui::CalcTextSize(label).x);
     ImGui::PushID(static_cast<int>(id));
-    if (ImGui::TextLink(label)) open_help(id);
+    if (text_link(label)) open_help(id);
     item_tooltip(std::string("Help: ") + help_topics()[static_cast<size_t>(id)].title);
     ImGui::PopID();
 }
@@ -492,9 +492,11 @@ void App::draw_menu_bar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
-        // The Report tab appears once there are results.
+        // The Results and Report tabs appear once there are results; Getting
+        // started comes back from here once closed.
+        if (ImGui::MenuItem("Getting started")) select_tab(Tab::GettingStarted);
         if (ImGui::MenuItem("Runs", "Alt+W")) requestedTab_ = Tab::Runs;
-        if (ImGui::MenuItem("Results", "Alt+L")) requestedTab_ = Tab::Results;
+        if (ImGui::MenuItem("Results", "Alt+L", false, haveReport)) requestedTab_ = Tab::Results;
         if (ImGui::MenuItem("Graph", "Alt+G", false, haveFit)) show_window("graph");
         if (ImGui::MenuItem("Residuals", "Alt+I", false, haveFit)) show_window("residuals");
         if (ImGui::MenuItem("Report", nullptr, false, haveReport)) requestedTab_ = Tab::Report;
@@ -569,7 +571,7 @@ void App::handle_shortcuts() {
         requestedTab_ = Tab::Results;
         focusCalcX_ = true;
     }
-    if (Shortcut(ImGuiMod_Alt | ImGuiKey_L, g)) requestedTab_ = Tab::Results;
+    if (Shortcut(ImGuiMod_Alt | ImGuiKey_L, g) && any_results()) requestedTab_ = Tab::Results;
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_G, g)) show_window("graph");
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_I, g)) show_window("residuals");
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_H, g) || Shortcut(ImGuiKey_F1, g)) open_help(HelpId::GettingStarted);

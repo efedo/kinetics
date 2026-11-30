@@ -11,7 +11,7 @@
 //   --analyse-all             fit every run
 //   --report <file>           after --fit or --analyse-all, append the report of
 //                             every fitted run (current report options) to <file>
-//   --tab <name>              results | graph | residuals | standard | runs | report
+//   --tab <name>              start | runs | results | graph | residuals | standard | report
 //                             (standard: the Results tab's Calculate box)
 //   --plot <1..10>            plot type (v3.51 numbering)
 //   --show <name>             help | about | report-options | fit-options | graph | residuals
@@ -152,6 +152,7 @@ app::Fonts load_fonts() {
 
 // "graph" and "residuals" are parts of the Results tab (App::show_window).
 std::optional<app::Tab> tab_from_name(const std::string& n) {
+    if (n == "start") return app::Tab::GettingStarted;
     if (n == "results") return app::Tab::Results;
     if (n == "standard") return app::Tab::Results;  // the Calculate box
     if (n == "runs") return app::Tab::Runs;
