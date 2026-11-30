@@ -330,6 +330,12 @@ TEST_CASE(stats_regression_identical_replicates, "stats: identical replicates gi
     CHECK(lr.dfDeviation == 1 && lr.dfPureError == 1);
     CHECK(lr.ssPureError == 0.0);
     CHECK(lr.fLackOfFit == 0.0 && lr.pLackOfFit == 1.0);
+    // Also when the replicates' mean isn't exactly representable: three 0.1s
+    // sum to 0.30000000000000004, so a mean-based sum would not be 0.
+    const auto lr01 = linear_regression(points({1, 1, 1, 2, 3}, {0.1, 0.1, 0.1, 0.5, 0.7}));
+    CHECK(lr01.ok && lr01.replicates && lr01.dfPureError == 2);
+    CHECK(lr01.ssPureError == 0.0);
+    CHECK(lr01.fLackOfFit == 0.0 && lr01.pLackOfFit == 1.0);
     CHECK_NEAR(lr.slope, 16.0 / 11.0, 1e-14);
     CHECK_NEAR(lr.intercept, 5.0 / 11.0, 1e-14);
     CHECK_NEAR(lr.msError, 1.0 / 11.0, 1e-14);

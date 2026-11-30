@@ -165,21 +165,38 @@ LinearRegression linear_regression(std::span<const Point> data) {
     // do. (With replicated X values, v3.51 used the deviations-from-
     // regression mean square below, df = groups - 2, and an arbitrary 1e5
     // when there were only two distinct X values.)
-    lr.msError = (syy - lr.ssRegression) / (lr.n - 2);
+    const double ssResidual = syy - lr.ssRegression;
+    lr.msError = ssResidual / (lr.n - 2);
     lr.df = lr.n - 2;
 
     if (!lr.replicates) {
-        lr.ssDeviation = syy - lr.ssRegression;
+        lr.ssDeviation = ssResidual;
         lr.dfDeviation = lr.n - 2;
     } else {
         // Sokal & Rohlf: split the residual into deviations of the group
         // means from the line (lack of fit) and variation within groups,
         // and test the first against the second.
-        double ssGroupMeans = 0.0;
-        for (const auto& g : groups) ssGroupMeans += g.count * g.meanY * g.meanY;
-        lr.ssGroups = ssGroupMeans - sy * sy / n;
-        lr.ssPureError = lr.ssTotal - lr.ssGroups;
-        lr.ssDeviation = lr.ssGroups - lr.ssRegression;
+        //
+        // The pure error is summed within each group, from each Y's distance
+        // to the group's first Y, so identical replicates give exactly 0.
+        // Taking it as total minus between-groups SS instead subtracts two
+        // large numbers: with Y in the hundreds (NIST's Norris data) that
+        // loses about 1e-9 of a pure error of 0.045.
+        double ssPure = 0.0;
+        size_t i = 0;
+        for (const auto& g : groups) {
+            const double y0 = sorted[i].y;
+            double sd = 0.0, sd2 = 0.0;
+            for (int k = 0; k < g.count; ++k, ++i) {
+                const double d = sorted[i].y - y0;
+                sd += d;
+                sd2 += d * d;
+            }
+            ssPure += sd2 - sd * sd / g.count;
+        }
+        lr.ssPureError = std::max(0.0, ssPure);
+        lr.ssGroups = lr.ssTotal - lr.ssPureError;
+        lr.ssDeviation = ssResidual - lr.ssPureError;
         lr.dfGroups = lr.groups - 1;
         lr.dfDeviation = lr.groups - 2;
         lr.dfPureError = lr.n - lr.groups;

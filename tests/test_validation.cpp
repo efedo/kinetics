@@ -149,7 +149,10 @@ TEST_CASE(validation_nist_norris, "validation: NIST StRD Norris linear regressio
     CHECK(L.replicates);
     CHECK(L.groups == 35);
     CHECK(L.dfDeviation == 33 && L.dfPureError == 1);
-    CHECK_NEAR(L.ssPureError, 0.045, 1e-9);
+    // Summed within the group, so accurate to rounding of 0.045 itself; as
+    // total minus between-groups SS it was off by about 2e-9 with some
+    // compilers.
+    CHECK_NEAR(L.ssPureError, 0.045, 1e-14);
     CHECK_REL(L.ssDeviation, 26.6173985294224 - 0.045, rel);
     CHECK_REL(L.fLackOfFit, (26.5723985294224 / 33.0) / 0.045, 1e-8);
 
