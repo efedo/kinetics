@@ -12,6 +12,10 @@
 //   certified values to 15 digits: "Norris", and "NoInt1" and "NoInt2"
 //   (regression through the origin).
 //   https://www.itl.nist.gov/div898/strd/lls/lls.shtml
+// - NIST Statistical Reference Datasets for non-linear regression, with
+//   certified values to 11 digits: "Misra1d", whose model is the
+//   Michaelis-Menten equation in another form.
+//   https://www.itl.nist.gov/div898/strd/nls/nls_main.shtml
 // - Bell, Smith & Storey (2014), PeerJ 2:e634 (PMC4217184): GAPDH from
 //   ground squirrel muscle. A paper from the Storey lab, which used Brooks's
 //   program; the raw Arrhenius rates are in its supplementary Data S1.
@@ -103,6 +107,58 @@ TEST_CASE(validation_puromycin_untreated, "validation: Puromycin, untreated (Bat
         CHECK_NEAR(rows[0].sd, 0.007782, half_unit(6));
         CHECK_NEAR(a.fit.stdDev, 9.773, half_unit(3));
         CHECK(a.fit.dof == 9);
+    }
+}
+
+// NIST StRD nonlinear regression "Misra1d" (Misra 1978, a NIST dental
+// research study of monomolecular adsorption; average difficulty), 14
+// observations of volume against pressure. Its model,
+//   y = b1·b2·x / (1 + b2·x),
+// is the Michaelis-Menten equation with Vmax = b1 and Km = 1/b2.
+// Certified values, 11 significant digits:
+//   b1 = 437.36970754 (SD 3.6489174345), b2 = 3.0227324449e-4
+//   (SD 2.9334354479e-6), residual SS 5.6419295283e-2, residual SD
+//   6.8568272111e-2 on 12 df.
+// So Km = 1/b2 = 3308.2650159, and its SD, SD(b2)/b2^2 = 32.105328691: the
+// asymptotic SD after a change of parameters is exactly the delta-method
+// one. The pressures reach only 23% of Km, which makes Km and Vmax nearly
+// collinear and the fit hard.
+//
+// It is fitted from the program's own initial estimates and from NIST's two
+// starting points (Start 1: b1 = 500, b2 = 1e-4; Start 2: b1 = 450,
+// b2 = 3e-4). From each, Marquardt-Levenberg reproduces every certified
+// value to all 11 digits. Gauss-Newton stops sooner, under v3.51's looser
+// convergence test, with Km, Vmax and their SDs good to 9 digits (the
+// residual SS and SD still to 11).
+TEST_CASE(validation_nist_misra1d, "validation: NIST StRD Misra1d (Michaelis-Menten form)") {
+    const std::vector<double> x = {77.6,  114.9, 141.1, 190.8, 239.9, 289.0, 332.8,
+                                   378.4, 434.8, 477.3, 536.8, 593.1, 689.1, 760.0};
+    const std::vector<double> y = {10.07, 14.73, 17.94, 23.93, 29.61, 35.18, 40.02,
+                                   44.82, 50.76, 55.05, 61.01, 66.40, 75.47, 81.78};
+    const double b2 = 3.0227324449e-4, sdB2 = 2.9334354479e-6;
+
+    struct Start { bool manual; double km, vmax; };
+    const Start starts[] = {{false, 0.0, 0.0}, {true, 1.0 / 1e-4, 500.0}, {true, 1.0 / 3e-4, 450.0}};
+    for (const Start& s : starts) {
+        for (Method method : {Method::Marquardt, Method::GaussNewton}) {
+            AnalysisRequest req = request(ModelId::MichaelisMenten, points(x, y), method);
+            if (s.manual) {
+                req.guess = GuessMode::Manual;
+                req.params[0].value = s.km;
+                req.params[1].value = s.vmax;
+            }
+            const Analysis a = must_analyse(req);
+            const auto rows = a.parameter_rows();  // Km, Vmax
+            const double rel = method == Method::Marquardt ? 1e-10 : 1e-8;
+            CHECK(a.fit.status == FitStatus::Converged);
+            CHECK_REL(rows[0].value, 1.0 / b2, rel);
+            CHECK_REL(rows[0].sd, sdB2 / (b2 * b2), rel);
+            CHECK_REL(rows[1].value, 4.3736970754e2, rel);
+            CHECK_REL(rows[1].sd, 3.6489174345e0, rel);
+            CHECK_REL(a.fit.sse, 5.6419295283e-2, 1e-10);
+            CHECK_REL(a.fit.stdDev, 6.8568272111e-2, 1e-10);
+            CHECK(a.fit.dof == 12);
+        }
     }
 }
 
