@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 
 #include "core/linalg.hpp"
 
@@ -16,6 +17,8 @@ struct Problem {
     const std::vector<Point>& data;
     const std::vector<ParamSetting>& settings;
     std::vector<int> free;  // indices of the parameters being fitted
+    const std::vector<double>& weights;  // empty for none
+    double weight(size_t i) const { return weights.empty() ? 1.0 : weights[i]; }
 };
 
 double clamp_param(const Problem& pr, int j, double v) {
@@ -25,10 +28,10 @@ double clamp_param(const Problem& pr, int j, double v) {
 
 double sum_of_squares(const Problem& pr, const std::vector<double>& p) {
     double sse = 0.0;
-    for (const auto& pt : pr.data) {
-        const double r = pt.y - evaluate(pr.model, pt.x, p);
+    for (size_t i = 0; i < pr.data.size(); ++i) {
+        const double r = pr.data[i].y - evaluate(pr.model, pr.data[i].x, p);
         if (!std::isfinite(r)) return INFINITY;
-        sse += r * r;
+        sse += pr.weight(i) * r * r;
     }
     return sse;
 }
@@ -42,16 +45,18 @@ double normal_equations(const Problem& pr, const std::vector<double>& p, Matrix&
     g.assign(static_cast<size_t>(m), 0.0);
     std::vector<double> d(p.size());
     double sse = 0.0;
-    for (const auto& pt : pr.data) {
+    for (size_t i = 0; i < pr.data.size(); ++i) {
+        const auto& pt = pr.data[i];
+        const double w = pr.weight(i);
         const double r = pt.y - evaluate(pr.model, pt.x, p);
         if (!std::isfinite(r) || !gradient(pr.model, pt.x, p, d)) return INFINITY;
         for (int j = 0; j < m; ++j) {
             const double dj = d[static_cast<size_t>(pr.free[static_cast<size_t>(j)])];
-            g[static_cast<size_t>(j)] += r * dj;
+            g[static_cast<size_t>(j)] += w * r * dj;
             for (int k = 0; k <= j; ++k)
-                a(j, k) += dj * d[static_cast<size_t>(pr.free[static_cast<size_t>(k)])];
+                a(j, k) += w * dj * d[static_cast<size_t>(pr.free[static_cast<size_t>(k)])];
         }
-        sse += r * r;
+        sse += w * r * r;
     }
     for (int j = 0; j < m; ++j)
         for (int k = 0; k < j; ++k) a(k, j) = a(j, k);
@@ -164,6 +169,12 @@ void finish(const Problem& pr, FitResult& res) {
         const double var = invertible ? inv(j, j) * s2 : kNaN;
         res.sd[idx] = (var >= 0.0) ? std::sqrt(var) : kNaN;
     }
+    // The covariances, over all the parameters (0 for fixed ones).
+    const int np = static_cast<int>(res.p.size());
+    res.cov = Matrix(np, np);
+    for (int j = 0; j < m; ++j)
+        for (int k = 0; k < m; ++k)
+            res.cov(pr.free[static_cast<size_t>(j)], pr.free[static_cast<size_t>(k)]) = invertible ? inv(j, k) * s2 : kNaN;
 }
 
 void record(FitResult& res, int it, double sse, double lambda, bool accepted,
@@ -332,6 +343,49 @@ void gauss_newton(const Problem& pr, FitResult& res, int maxIter) {
 
 }  // namespace
 
+const char* weighting_name(Weighting w) {
+    switch (w) {
+    case Weighting::None: return "none";
+    case Weighting::InverseY: return "1/Y";
+    case Weighting::InverseY2: return "1/Y^2";
+    case Weighting::ReplicateSd: return "1/SD^2";
+    }
+    return "none";  // GCOV_EXCL_LINE: every weighting is handled above
+}
+
+std::vector<double> point_weights(std::span<const Point> data, Weighting w, std::string* error) {
+    std::vector<double> out(data.size(), 1.0);
+    auto fail = [&](const char* why) {
+        if (error) *error = why;
+        return std::vector<double>{};
+    };
+    if (w == Weighting::None || data.empty()) return out;
+    if (w == Weighting::InverseY || w == Weighting::InverseY2) {
+        for (size_t i = 0; i < data.size(); ++i) {
+            const double y = std::fabs(data[i].y);
+            if (y == 0.0) return fail("A value of 0 can't be weighted by 1/Y: remove it, or choose other weights.");
+            out[i] = w == Weighting::InverseY ? 1.0 / y : 1.0 / (y * y);
+        }
+    } else {
+        std::map<double, std::vector<double>> groups;
+        for (const auto& pt : data) groups[pt.x].push_back(pt.y);
+        std::map<double, double> weight;
+        for (const auto& [x, ys] : groups) {
+            if (ys.size() < 2) return fail("Weights 1/SD^2 need at least two replicates at every X.");
+            double mean = 0.0, ss = 0.0;
+            for (double y : ys) mean += y / static_cast<double>(ys.size());
+            for (double y : ys) ss += (y - mean) * (y - mean);
+            if (ss <= 0.0) return fail("Some replicates are identical, so they have no SD to weight by.");
+            weight[x] = static_cast<double>(ys.size() - 1) / ss;
+        }
+        for (size_t i = 0; i < data.size(); ++i) out[i] = weight[data[i].x];
+    }
+    double sum = 0.0;
+    for (double v : out) sum += v;
+    for (double& v : out) v *= static_cast<double>(out.size()) / sum;
+    return out;
+}
+
 std::vector<ParamSetting> default_param_settings(ModelId id) {
     std::vector<ParamSetting> out;
     for (const auto& def : model_def(id).params) {
@@ -350,7 +404,7 @@ FitResult fit_nonlinear(ModelId model, const std::vector<Point>& data,
     FitResult res;
     res.method = options.method;
     res.fixed.resize(settings.size());
-    Problem pr{model, data, settings, {}};
+    Problem pr{model, data, settings, {}, options.weights};
     for (size_t j = 0; j < settings.size(); ++j) {
         res.fixed[j] = settings[j].fixed;
         if (!settings[j].fixed) pr.free.push_back(static_cast<int>(j));

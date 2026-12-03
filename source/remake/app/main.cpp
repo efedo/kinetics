@@ -21,6 +21,12 @@
 //   --predict-x <y>           Calculate box: type this Y, to read X off the curve
 //   --predict-y <x>           Calculate box: type this X, to read Y off the curve
 //                             (the box takes one value: --predict-y wins)
+//   --weights <name>          none | 1/y | 1/y2 | sd (1/SD^2 of replicates)
+//   --enzyme <c>[,<unit>]     [E]t for kcat, and the rates' time unit:
+//                             second, minute (default) or hour
+//   --mechanism <study>       the Mechanisms tab (prototype) with the simulated
+//                             example of the study whose name starts so,
+//                             e.g. "inhibition" or "two"
 //   --classic                 start in the classic (v3.51) interface
 //   --classic-keys <keys>     start in the classic interface and type these keys,
 //                             e.g. "alt+t,a,enter" (see classic::Host::inject_keys)
@@ -57,6 +63,7 @@ namespace {
 
 struct Options {
     std::string open, import, importMpa, tab, screenshot, show, report, theme, style, classicKeys, predictX, predictY;
+    std::string mechanism, enzyme, weights;
     bool classic = false;
     char model = 0;
     int plot = 0;
@@ -90,6 +97,9 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--text-size") o.textSize = std::atoi(next().c_str());
         else if (a == "--predict-x") o.predictX = next();
         else if (a == "--predict-y") o.predictY = next();
+        else if (a == "--mechanism") o.mechanism = next();
+        else if (a == "--enzyme") o.enzyme = next();
+        else if (a == "--weights") o.weights = next();
         else if (a == "--classic") o.classic = true;
         else if (a == "--classic-keys") o.classicKeys = next();
         else if (a == "--size") {
@@ -157,6 +167,7 @@ std::optional<app::Tab> tab_from_name(const std::string& n) {
     if (n == "standard") return app::Tab::Results;  // the Calculate box
     if (n == "runs") return app::Tab::Runs;
     if (n == "report") return app::Tab::Report;
+    if (n == "mechanisms") return app::Tab::Mechanisms;
     return std::nullopt;
 }
 
@@ -176,7 +187,7 @@ struct Context {
 };
 
 void enter_classic(Context& c) {
-    c.app.prepare_for_classic();
+    if (!c.app.prepare_for_classic()) return;
     if (!c.classicSession) c.classicSession = app::make_classic_session(c.app);
     c.classicHost.start(*c.classicSession, c.window);
     c.classicActive = true;
@@ -415,6 +426,21 @@ int main(int argc, char** argv) {
     if (!o.import.empty()) c.app.import_runs_file(app::path_from_utf8(o.import), false);
     if (!o.importMpa.empty()) c.app.import_mpa(app::path_from_utf8(o.importMpa));  // for the classic interface
     if (!o.report.empty()) c.app.set_report_file(app::path_from_utf8(o.report));
+    if (!o.weights.empty()) {
+        const std::pair<const char*, kin::Weighting> names[] = {{"none", kin::Weighting::None},
+                                                                {"1/y", kin::Weighting::InverseY},
+                                                                {"1/y2", kin::Weighting::InverseY2},
+                                                                {"sd", kin::Weighting::ReplicateSd}};
+        for (const auto& [name, w] : names)
+            if (o.weights == name) c.app.set_weighting(w);
+    }
+    if (!o.enzyme.empty()) {
+        const size_t comma = o.enzyme.find(',');
+        const std::string unit = comma == std::string::npos ? "minute" : o.enzyme.substr(comma + 1);
+        c.app.set_enzyme(o.enzyme.substr(0, comma), unit == "second" ? kin::TimeUnit::Second
+                                                    : unit == "hour" ? kin::TimeUnit::Hour
+                                                                     : kin::TimeUnit::Minute);
+    }
     if (o.fit) c.app.request_fit();
     if (o.analyseAll) c.app.fit_all_runs();
     if (!o.report.empty() && (o.fit || o.analyseAll)) c.app.write_current_report();
@@ -425,6 +451,7 @@ int main(int argc, char** argv) {
     if (auto st = app::style_from_name(o.style)) app::set_style(*st);
     if (auto t = app::theme_from_name(o.theme)) app::set_theme(*t);
     if (o.textSize > 0) c.app.set_text_scale(o.textSize);
+    if (!o.mechanism.empty()) c.app.show_mechanisms(o.mechanism);
     if (!o.predictX.empty()) c.app.set_calculation(o.predictX, false);
     if (!o.predictY.empty()) c.app.set_calculation(o.predictY, true);
     if (o.classic || !o.classicKeys.empty()) {

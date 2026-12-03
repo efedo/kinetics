@@ -33,6 +33,8 @@ struct EquationInfo {
 
 constexpr EquationInfo kEquations[] = {
     {kin::ModelId::MichaelisMenten, "Michaelis-Menten", "v against [S], rising to a plateau. Suits most enzymes.", true},
+    {kin::ModelId::SubstrateInhibition, "Substrate inhibition", "v rising, then falling at high [S]. Gives Km and Ksi.",
+     false},
     {kin::ModelId::HillGt0, "Hill (h > 0)", "An S-shaped curve: cooperative binding, h estimated.", false},
     {kin::ModelId::HillGe1, "Hill (h \xE2\x89\xA5 1)", "Only for an enzyme known to be positively cooperative.", false},
     {kin::ModelId::ActivatorGt0, "Activator (h > 0)", "v against [A], with some activity without activator.", true},
@@ -73,6 +75,7 @@ double thumbnail_y(kin::ModelId id, double x) {
     const double h2 = x * x / (1.0 + x * x);
     switch (id) {
     case M::MichaelisMenten: return x / (0.6 + x);
+    case M::SubstrateInhibition: return 1.6 * x / (0.6 + x * (1.0 + x / 1.2));
     case M::HillGt0:
     case M::HillGe1: return std::pow(x, 2.5) / (std::pow(1.2, 2.5) + std::pow(x, 2.5));
     case M::ActivatorGt0:
@@ -227,15 +230,42 @@ void App::draw_model_section() {
         }
         ImGui::EndCombo();
     }
-    item_tooltip(shortWindow ? std::string(def.equation) + "\n\nAlt+T. Letters a to k (v3.51's menu) choose an "
-                                                            "equation while the list is open."
-                             : std::string("Alt+T. Letters a to k (v3.51's menu) choose an equation while the list "
-                                           "is open."));
+    const char* letters = "Alt+T. Letters a to l choose an equation while the list is open (a to k are v3.51's menu).";
+    item_tooltip(shortWindow ? std::string(def.equation) + "\n\n" + letters : std::string(letters));
     if (!shortWindow) {
         ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
         ImGui::TextWrapped("%s", std::string(def.equation).c_str());
         ImGui::PopStyleColor();
     }
+    draw_enzyme_row();
+}
+
+void App::draw_enzyme_row() {
+    const bool arrhenius = model_ == kin::ModelId::Arrhenius;
+    if (!arrhenius && !kin::param_index(model_, kin::Role::Vmax)) return;
+    const float fs = ImGui::GetFontSize();
+    field_label("[E]t");
+    ImGui::SetNextItemWidth(fs * 5.5f);
+    if (ImGui::InputTextWithHint("##enzyme", "optional", &enzymeText_, ImGuiInputTextFlags_CharsScientific))
+        enzyme_changed();
+    item_tooltip(arrhenius ? "The enzyme's total concentration, in the concentration unit of the rates, for the "
+                             "activation entropy and free energy (the enthalpy and Q10 need none). Blank for none."
+                           : "The enzyme's total concentration, in the concentration unit of v, for kcat and "
+                             "kcat/Km. Blank for none.");
+    const char* per = "rates per";
+    same_line_if_fits(ImGui::CalcTextSize(per).x + fs * 6.5f);
+    field_label(per);
+    ImGui::SetNextItemWidth(fs * 6.0f);
+    if (begin_combo("##ratetime", kin::time_unit_name(rateTime_))) {
+        for (auto u : {kin::TimeUnit::Second, kin::TimeUnit::Minute, kin::TimeUnit::Hour})
+            if (ImGui::Selectable(kin::time_unit_name(u), u == rateTime_) && u != rateTime_) {
+                rateTime_ = u;
+                enzyme_changed();
+                save_settings();
+            }
+        ImGui::EndCombo();
+    }
+    item_tooltip("The time unit of the rates: kcat is given per second.");
 }
 
 void App::draw_parameter_table() {
@@ -417,6 +447,29 @@ void App::draw_fit_settings() {
             guess_ = kin::GuessMode::Manual;
             mark_stale();
         }
+        form_row("Weights");
+        if (begin_combo("##weights", weighting_ == kin::Weighting::None ? "None (constant error)"
+                                     : weighting_ == kin::Weighting::InverseY ? "1/Y"
+                                     : weighting_ == kin::Weighting::InverseY2 ? "1/Y\xC2\xB2 (constant % error)"
+                                                                               : "1/SD\xC2\xB2 of replicates")) {
+            const std::pair<kin::Weighting, const char*> choices[] = {
+                {kin::Weighting::None, "None (constant error)"},
+                {kin::Weighting::InverseY, "1/Y"},
+                {kin::Weighting::InverseY2, "1/Y\xC2\xB2 (constant % error)"},
+                {kin::Weighting::ReplicateSd, "1/SD\xC2\xB2 of replicates"}};
+            for (const auto& [w, label] : choices)
+                if (ImGui::Selectable(label, w == weighting_) && w != weighting_) {
+                    weighting_ = w;
+                    mark_stale();
+                    save_settings();
+                }
+            ImGui::EndCombo();
+        }
+        if (!linear)
+            item_tooltip("How much each point counts. None: every point alike, for errors of the same size at every "
+                         "concentration. 1/Y\xC2\xB2: for errors in proportion to the rate. 1/Y: in between, as for "
+                         "counts. 1/SD\xC2\xB2: from the replicates at each concentration (every one needs two or "
+                         "more).");
         form_row("Iteration limit");
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
         if (ImGui::InputInt("##maxit", &maxIterations_, 10, 50)) {

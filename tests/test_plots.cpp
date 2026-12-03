@@ -118,6 +118,7 @@ double ref_v(ModelId m, const Vec& p, double x) {
             return p[3] - (p[3] - p[2]) * spow(x, p[1]) / (spow(x, p[1]) + std::pow(p[0], p[1]));
         case ModelId::Arrhenius: return p[0] - p[1] / (kLn10R * (x + 273.15));
         case ModelId::Linear: return p[0] + p[1] * x;
+        case ModelId::SubstrateInhibition: return p[2] * x / (p[0] + x + x * x / p[1]);
     }
     return kNaN;
 }

@@ -106,6 +106,18 @@ double t_two_tailed_p(double t, int df) {
     return incomplete_beta(v / 2.0, 0.5, v / (v + t * t));
 }
 
+double t_critical(double confidence, int df) {
+    if (df <= 0) return NAN;
+    const double p = 1.0 - confidence;
+    double lo = 0.0, hi = 2.0;
+    while (t_two_tailed_p(hi, df) > p && hi < 1e6) hi *= 2.0;
+    for (int k = 0; k < 200 && hi - lo > 1e-14 * hi; ++k) {
+        const double mid = 0.5 * (lo + hi);
+        (t_two_tailed_p(mid, df) > p ? lo : hi) = mid;
+    }
+    return 0.5 * (lo + hi);
+}
+
 double f_upper_p(double f, int dfn, int dfd) {
     if (dfn <= 0 || dfd <= 0 || !(f >= 0.0)) return 1.0;
     if (std::isinf(f)) return 0.0;

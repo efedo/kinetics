@@ -127,9 +127,9 @@ TEST_CASE(validation_puromycin_untreated, "validation: Puromycin, untreated (Bat
 // It is fitted from the program's own initial estimates and from NIST's two
 // starting points (Start 1: b1 = 500, b2 = 1e-4; Start 2: b1 = 450,
 // b2 = 3e-4). From each, Marquardt-Levenberg reproduces every certified
-// value to all 11 digits. Gauss-Newton stops sooner, under v3.51's looser
-// convergence test, with Km, Vmax and their SDs good to 9 digits (the
-// residual SS and SD still to 11).
+// value to all 11 digits. Gauss-Newton, which keeps v3.51's tolerance of
+// 1e-5, stops sooner, with Km, Vmax and their SDs good to about 9 digits
+// (the residual SS and SD still to 11).
 TEST_CASE(validation_nist_misra1d, "validation: NIST StRD Misra1d (Michaelis-Menten form)") {
     const std::vector<double> x = {77.6,  114.9, 141.1, 190.8, 239.9, 289.0, 332.8,
                                    378.4, 434.8, 477.3, 536.8, 593.1, 689.1, 760.0};

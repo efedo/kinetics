@@ -29,6 +29,7 @@ struct Run {
     std::optional<kin::Analysis> analysis;   // its results
     bool stale = false;                      // the equation or settings changed since the fit
     std::string error;                       // why its last fit failed
+    std::string level;                       // Mechanisms tab (prototype): its [I] or [B]; not saved
 };
 
 // The classic interface's imported file (v3.51's spreadsheet or MPA file,

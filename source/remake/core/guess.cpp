@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/lsq.hpp"
 #include "core/stats.hpp"
 
 namespace kin {
@@ -142,6 +143,28 @@ std::vector<double> automatic_guess(ModelId model, std::span<const Point> data,
         }
         case ModelId::Linear:
             break;
+        case ModelId::SubstrateInhibition: {
+            // [S]/v = Km/Vmax + [S]/Vmax + [S]^2/(Vmax Ksi) is a straight
+            // fit in 1, [S] and [S]^2, weighted for a constant error in v.
+            std::vector<std::vector<double>> rows;
+            std::vector<double> y, w, b;
+            for (const auto& pt : data) {
+                if (pt.x <= 0.0 || pt.y <= 0.0) continue;
+                rows.push_back({1.0, pt.x, pt.x * pt.x});
+                y.push_back(pt.x / pt.y);
+                w.push_back(std::pow(pt.y, 4) / (pt.x * pt.x));
+            }
+            double km = typical_x(data), ksi = 10.0 * data.back().x, vmax = 1.5 * yr.yMax;
+            if (rows.size() >= 3 && linear_lsq(rows, y, w, b) && b[1] > 0.0) {
+                vmax = 1.0 / b[1];
+                if (b[0] > 0.0) km = b[0] / b[1];
+                if (b[2] > 0.0) ksi = b[1] / b[2];
+            }
+            setFree(iK, km);
+            setFree(idx(Role::SubstrateKi), ksi);
+            setFree(iV, vmax);
+            break;
+        }
         default: {
             // Hill-type: log10((v - bottom)/(top - v)) against log10(x) has
             // slope h and intercept -h*log10(K).

@@ -42,6 +42,8 @@ void App::load_settings() {
     method_ = s.get_int("fit.method", 1) == 2 ? kin::Method::GaussNewton : kin::Method::Marquardt;
     guess_ = s.get_int("fit.guess", 1) == 2 ? kin::GuessMode::Manual : kin::GuessMode::Automatic;
     maxIterations_ = std::max(0, s.get_int("fit.maxIterations", 0));
+    weighting_ = static_cast<kin::Weighting>(std::clamp(s.get_int("fit.weights", 0), 0, 3));
+    rateTime_ = static_cast<kin::TimeUnit>(std::clamp(s.get_int("units.rateTime", 2), 1, 3));
     const auto letter = s.get("model", "a");
     if (auto m = kin::model_from_letter(letter.empty() ? 'a' : letter[0])) model_ = *m;
     auto& o = report_.options;
@@ -73,6 +75,8 @@ void App::save_settings() const {
     s.set_int("fit.method", static_cast<int>(method_));
     s.set_int("fit.guess", static_cast<int>(guess_));
     s.set_int("fit.maxIterations", maxIterations_);
+    s.set_int("fit.weights", static_cast<int>(weighting_));
+    s.set_int("units.rateTime", static_cast<int>(rateTime_));
     s.set("model", std::string(1, kin::model_def(model_).letter));
     const auto& o = report_.options;
     s.set_int("report.format", static_cast<int>(o.format));
@@ -189,7 +193,9 @@ std::string plain_model_label(kin::ModelId model, const std::vector<kin::ParamSe
 }
 
 bool App::fit_settings_are_default() const {
-    if (method_ != kin::Method::Marquardt || guess_ != kin::GuessMode::Automatic || maxIterations_ != 0) return false;
+    if (method_ != kin::Method::Marquardt || guess_ != kin::GuessMode::Automatic || maxIterations_ != 0 ||
+        weighting_ != kin::Weighting::None)
+        return false;
     const auto defaults = kin::default_param_settings(model_);
     for (size_t j = 0; j < params_.size() && j < defaults.size(); ++j)
         if (params_[j].fixed || params_[j].min != defaults[j].min || params_[j].max != defaults[j].max) return false;
@@ -324,6 +330,9 @@ void App::open_example(Example e) {
     };
     switch (e) {
     case Example::MichaelisMenten: table(kin::ModelId::MichaelisMenten, ex / "michaelis_menten.csv"); break;
+    case Example::SubstrateInhibition:
+        table(kin::ModelId::SubstrateInhibition, ex / "substrate_inhibition.csv");
+        break;
     case Example::Arrhenius: table(kin::ModelId::Arrhenius, ex / "arrhenius.csv"); break;
     case Example::HillRuns: import_runs_file(ex / "runs_in_columns.csv", true, kin::ModelId::HillGt0); break;
     }
@@ -372,7 +381,37 @@ kin::AnalysisRequest App::make_request(std::vector<kin::Point> data) const {
     r.method = method_;
     r.guess = guess_;
     r.maxIterations = maxIterations_;
+    r.weighting = weighting_;
+    r.enzyme = enzyme();
+    r.rateTime = rateTime_;
     return r;
+}
+
+double App::enzyme() const {
+    double v = 0.0;
+    return parse_cell(enzymeText_, v) == CellState::Number && v > 0.0 ? v : 0.0;
+}
+
+void App::enzyme_changed() {
+    // Only derived quantities depend on them: every run's results take the
+    // new values at once.
+    for (auto& r : runs_)
+        if (r.analysis) {
+            r.analysis->request.enzyme = enzyme();
+            r.analysis->request.rateTime = rateTime_;
+        }
+    if (analysis_) {
+        analysis_->request.enzyme = enzyme();
+        analysis_->request.rateTime = rateTime_;
+    }
+}
+
+bool App::prepare_for_classic() {
+    commit_run();
+    if (kin::in_v351(model_)) return true;
+    error(std::string("The classic interface has v3.51's equations only (a to k). Choose one of them to use it; ") +
+          equation_name(model_) + " was added in version 4.");
+    return false;
 }
 
 void App::request_fit() {
@@ -443,7 +482,7 @@ std::vector<DataRow> rows_of(const std::vector<kin::Point>& pts) {
     return rows;
 }
 
-Run new_run(int number) { return Run{"Run " + std::to_string(number), {DataRow{}}, "Entered by hand", {}, false, {}}; }
+Run new_run(int number) { return Run{"Run " + std::to_string(number), {DataRow{}}, "Entered by hand", {}, false, {}, {}}; }
 
 }  // namespace
 
@@ -767,6 +806,9 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
         method_ = p.method;
         guess_ = p.guess;
         maxIterations_ = p.maxIterations;
+        weighting_ = p.weighting;
+        enzymeText_ = p.enzyme > 0.0 ? number_text(p.enzyme) : std::string();
+        rateTime_ = p.rateTime;
         xUnit_ = p.xUnit;
         yUnit_ = p.yUnit;
         fitOpen_ = !fit_settings_are_default();
@@ -799,6 +841,9 @@ void App::save_analysis(const std::filesystem::path& path) {
     p.method = method_;
     p.guess = guess_;
     p.maxIterations = maxIterations_;
+    p.weighting = weighting_;
+    p.enzyme = enzyme();
+    p.rateTime = rateTime_;
     p.xUnit = xUnit_;
     p.yUnit = yUnit_;
     for (const auto& r : runs_)
@@ -982,7 +1027,9 @@ void App::copy_results() {
     if (runs_.size() > 1) t += ", " + run_label(current_);
     else if (analysisRun_) t += ", run #" + std::to_string(*analysisRun_);
     t += "\nParameter\tValue\tSD\tRelative SD (%)\tUnit\n";
-    const auto rows = a.parameter_rows();
+    auto rows = a.parameter_rows();
+    const size_t own = rows.size();
+    for (auto& r : a.derived_quantities()) rows.push_back(std::move(r));
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
         t += r.name + "\t" + kin::fmt_g(r.value) + "\t";
@@ -990,6 +1037,7 @@ void App::copy_results() {
         else t += kin::fmt_g(r.sd) + "\t" + (r.value != 0.0 ? kin::fmt_g(std::fabs(r.sd * 100.0 / r.value), 3) : "");
         t += "\t";
         if (i < def.params.size()) t += unit_of(def.params[i].role, a.model());
+        else if (i >= own) t += kin::fill_x_unit(r.unit, xUnit_, def.xName);
         t += "\n";
     }
     t += "Residual SD\t" + kin::fmt_g(a.fit.stdDev) + "\t\t\t" + (def.family == kin::Family::Arrhenius ? "" : yUnit_) + "\n";

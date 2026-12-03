@@ -15,6 +15,12 @@
 //   parameter = Km; fixed = 0; value = 0; min = 0; max = 1e+30
 //   parameter = Vmax; fixed = 0; value = 0; min = 0; max = 1e+30
 //
+// Version 4 adds, when they are set:
+//
+//   weights = 1/Y^2
+//   enzyme = 0.02
+//   rate time = minute
+//
 //   run = WT
 //   fitted = 1
 //   0.5, 0.474
@@ -23,6 +29,11 @@
 //
 // The equation is v3.51's menu letter; method and estimates use the
 // numbers of kinetics.ini. A point's empty cell is left empty.
+//
+// A file is format 2 when an older version would fit it differently: with
+// an equation added in version 4 (letter l) or with weights. Older
+// versions refuse format 2 rather than ignore what they don't know. The
+// enzyme's concentration only adds kcat, so it leaves a file at format 1.
 
 #include <optional>
 #include <string>
@@ -45,6 +56,9 @@ struct Project {
     Method method = Method::Marquardt;
     GuessMode guess = GuessMode::Automatic;
     int maxIterations = 0;
+    Weighting weighting = Weighting::None;
+    double enzyme = 0.0;
+    TimeUnit rateTime = TimeUnit::Minute;
     std::string xUnit, yUnit;
     std::vector<ProjectRun> runs;
 };

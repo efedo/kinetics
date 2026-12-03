@@ -78,8 +78,8 @@ TEST_CASE(project_defaults_and_errors, "project: missing settings, other paramet
     CHECK(parse_project("x,y\n1,2\n").error ==
           "Not a Kinetics analysis file: it should start with the line 'Kinetics analysis'.");
     CHECK(parse_project("Kinetics analysis\nequation = z\n").error == "Unknown equation 'z' (line 2).");
-    CHECK(parse_project("Kinetics analysis\nformat = 2\n").error ==
-          "This analysis was saved by a newer version of Kinetics (format 2).");
+    CHECK(parse_project("Kinetics analysis\nformat = 3\n").error ==
+          "This analysis was saved by a newer version of Kinetics (format 3).");
     CHECK(parse_project("Kinetics analysis\nrun = A\n1, 2\none, two\n").error ==
           "Line 4 is not a point (x, y): 'one, two'.");
     // Unknown settings and points before any run are ignored.

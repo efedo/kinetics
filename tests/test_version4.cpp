@@ -1,0 +1,391 @@
+// Version 4's additions to v3.51's fits: the substrate inhibition equation,
+// weights, the parameters' covariance and confidence intervals, R squared
+// and AICc, kcat and kcat/Km, activation parameters from an Arrhenius fit,
+// and the saved analysis and reports that carry them.
+//
+// The weighted and substrate-inhibition fits are checked against numpy
+// (tests/reference/mechanisms_numpy.py, which shares no code with this
+// library) and against core/lsq, the general fitter.
+
+#include <cmath>
+#include <string>
+#include <vector>
+
+#include "core/analysis.hpp"
+#include "core/mechanisms.hpp"
+#include "core/project.hpp"
+#include "core/report.hpp"
+#include "core/stats.hpp"
+
+#include "check.hpp"
+#include "helpers.hpp"
+#include "mechanism_reference.hpp"
+
+using namespace kin;
+using namespace test;
+
+namespace {
+
+std::vector<Point> points_of(const reference::Case& c) {
+    std::vector<Point> out;
+    for (size_t i = 0; i < c.x.size(); ++i) out.push_back({c.x[i], c.y[i]});
+    return out;
+}
+
+const reference::Case& reference_case(MechId truth, Weighting w) {
+    for (const auto& c : reference::cases())
+        if (c.truth == truth && c.weighting == w) return c;
+    std::abort();
+}
+
+const reference::Fit& reference_fit(const reference::Case& c, MechId id) {
+    for (const auto& f : c.fits)
+        if (f.id == id) return f;
+    std::abort();
+}
+
+// Puromycin, treated (Bates & Watts 1988): duplicates at every concentration.
+std::vector<Point> puromycin() {
+    const std::vector<double> x = {0.02, 0.02, 0.06, 0.06, 0.11, 0.11, 0.22, 0.22, 0.56, 0.56, 1.10, 1.10};
+    const std::vector<double> y = {76, 47, 97, 107, 123, 139, 159, 152, 191, 201, 207, 200};
+    std::vector<Point> out;
+    for (size_t i = 0; i < x.size(); ++i) out.push_back({x[i], y[i]});
+    return out;
+}
+
+std::vector<Obs> obs(const std::vector<Point>& pts) {
+    std::vector<Obs> out;
+    for (const auto& p : pts) out.push_back({p.x, 0.0, p.y});
+    return out;
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// Substrate inhibition
+
+TEST_CASE(v4_substrate_inhibition_equation, "version 4: substrate inhibition values, derivatives and inverse") {
+    const std::vector<double> p = {2.0, 8.0, 10.0};  // Km, Ksi, Vmax
+    const auto id = ModelId::SubstrateInhibition;
+    CHECK(model_from_letter('l') == id);
+    CHECK(!in_v351(id));
+    CHECK_REL(evaluate(id, 4.0, p), 10.0 * 4.0 / (2.0 + 4.0 + 2.0), 1e-15);
+    CHECK(evaluate(id, 0.0, p) == 0.0);
+    CHECK(std::isnan(evaluate(id, 1.0, std::vector<double>{2.0, 0.0, 10.0})));
+    CHECK(std::isnan(evaluate(id, -1.0, std::vector<double>{0.5, 2.0, 10.0})));  // a zero denominator
+    // Very large Ksi: Michaelis-Menten.
+    CHECK_REL(evaluate(id, 3.0, std::vector<double>{2.0, 1e15, 10.0}), evaluate(ModelId::MichaelisMenten, 3.0, std::vector<double>{2.0, 10.0}), 1e-12);
+    // Derivatives against central differences.
+    std::vector<double> d(3);
+    for (double x : {0.5, 3.0, 20.0}) {
+        CHECK(gradient(id, x, p, d));
+        for (size_t j = 0; j < 3; ++j) {
+            auto lo = p, hi = p;
+            const double h = 1e-6 * p[j];
+            lo[j] -= h;
+            hi[j] += h;
+            CHECK_NEAR(d[j], (evaluate(id, x, hi) - evaluate(id, x, lo)) / (2.0 * h), 1e-7 * std::fabs(d[j]) + 1e-12);
+        }
+    }
+    // The peak is at sqrt(Km Ksi) = 4, where v = Vmax / (1 + 2 sqrt(Km/Ksi)) = 20/3.
+    const double peak = 10.0 / (1.0 + 2.0 * std::sqrt(2.0 / 8.0));
+    // Below it, two [S] give each rate; the inverse gives the lower one.
+    for (double x : {0.3, 1.0, 3.9}) CHECK_REL(*inverse(id, evaluate(id, x, p), p), x, 1e-12);
+    const double v = evaluate(id, 16.0, p);
+    CHECK(*inverse(id, v, p) < 4.0);
+    CHECK_REL(evaluate(id, *inverse(id, v, p), p), v, 1e-12);
+    CHECK(*inverse(id, 0.0, p) == 0.0);
+    CHECK(!inverse(id, peak * 1.01, p).has_value());   // above the peak
+    CHECK(!inverse(id, 12.0, p).has_value());          // above Vmax
+    CHECK(!inverse(id, 10.0, p).has_value());          // Vmax itself
+    // Its parameters: Ksi has X's unit, and is listed when fixed.
+    CHECK(parameter_unit(id, Role::SubstrateKi, "uM", "uM/min") == "uM");
+    auto params = default_param_settings(id);
+    params[1].fixed = true;
+    CHECK(model_description(id, params) == "Substrate inhibition/VARIABLE Vmax/FIXED Ksi");
+}
+
+TEST_CASE(v4_substrate_inhibition_fit, "version 4: substrate inhibition fits as numpy does") {
+    const auto& c = reference_case(MechId::SubstrateInhibition, Weighting::None);
+    const auto& ref = reference_fit(c, MechId::SubstrateInhibition);  // Km, Ksi, Vmax: the same order
+    for (Method method : {Method::Marquardt, Method::GaussNewton}) {
+        const Analysis a = must_analyse(request(ModelId::SubstrateInhibition, points_of(c), method));
+        CHECK(a.fit.status == FitStatus::Converged);
+        for (size_t j = 0; j < 3; ++j) {
+            CHECK_NEAR(a.fit.p[j], ref.p[j], 1e-4 * ref.sd[j]);
+            CHECK_REL(a.fit.sd[j], ref.sd[j], 1e-4);
+        }
+        CHECK_REL(a.fit.sse, ref.wsse, 1e-8);
+    }
+    // The automatic estimates start close.
+    const Analysis a = must_analyse(request(ModelId::SubstrateInhibition, points_of(c)));
+    for (size_t j = 0; j < 3; ++j) CHECK_NEAR(a.fit.initial[j], ref.p[j], 0.25 * ref.p[j]);
+    // With too few usable points the estimates fall back to typical values,
+    // and fixed values are kept.
+    auto req = request(ModelId::SubstrateInhibition, {{0.0, 0.0}, {1.0, 2.0}, {2.0, 3.0}});
+    req.params[0].fixed = true;
+    req.params[0].value = 1.5;
+    const auto out = analyse(req);
+    CHECK(out.analysis.has_value());
+    if (out.analysis) CHECK(out.analysis->fit.initial[0] == 1.5);
+}
+
+// ---------------------------------------------------------------------------
+// Weights
+
+TEST_CASE(v4_weights, "version 4: weights for the points") {
+    const std::vector<Point> d = {{1, 2}, {1, 4}, {2, 10}, {2, 14}};
+    CHECK(point_weights(d, Weighting::None) == std::vector<double>(4, 1.0));
+    auto w = point_weights(d, Weighting::InverseY);
+    CHECK_REL(w[0] / w[2], 5.0, 1e-12);
+    w = point_weights(d, Weighting::InverseY2);
+    CHECK_REL(w[0] / w[2], 25.0, 1e-12);
+    CHECK_REL(w[0] + w[1] + w[2] + w[3], 4.0, 1e-12);
+    w = point_weights(d, Weighting::ReplicateSd);  // variances 2 and 8
+    CHECK_REL(w[0] / w[2], 4.0, 1e-12);
+    CHECK(point_weights({}, Weighting::InverseY).empty());
+    std::string why;
+    CHECK(point_weights(std::vector<Point>{{1, 0}, {2, 1}}, Weighting::InverseY, &why).empty() && !why.empty());
+    why.clear();
+    CHECK(point_weights(std::vector<Point>{{1, 1}, {2, 1}}, Weighting::ReplicateSd, &why).empty() && !why.empty());
+    why.clear();
+    CHECK(point_weights(std::vector<Point>{{1, 1}, {1, 1}}, Weighting::ReplicateSd, &why).empty() && !why.empty());
+    CHECK(std::string(weighting_name(Weighting::None)) == "none");
+    CHECK(std::string(weighting_name(Weighting::InverseY)) == "1/Y");
+    CHECK(std::string(weighting_name(Weighting::InverseY2)) == "1/Y^2");
+    CHECK(std::string(weighting_name(Weighting::ReplicateSd)) == "1/SD^2");
+}
+
+TEST_CASE(v4_weighted_fits, "version 4: weighted fits match numpy's and the general fitter's") {
+    for (Weighting w : {Weighting::InverseY2, Weighting::InverseY}) {
+        const auto& c = reference_case(MechId::MichaelisMenten, w);
+        const auto& ref = reference_fit(c, MechId::MichaelisMenten);
+        for (Method method : {Method::Marquardt, Method::GaussNewton}) {
+            auto req = request(ModelId::MichaelisMenten, points_of(c), method);
+            req.weighting = w;
+            const Analysis a = must_analyse(req);
+            CHECK(a.weights.size() == c.x.size());
+            for (size_t j = 0; j < 2; ++j) {
+                CHECK_NEAR(a.fit.p[j], ref.p[j], 1e-4 * ref.sd[j]);
+                CHECK_REL(a.fit.sd[j], ref.sd[j], 1e-4);
+            }
+            CHECK_REL(a.fit.sse, ref.wsse, 1e-8);
+            CHECK(a.notes.front().find("weights") != std::string::npos);
+        }
+    }
+    // 1/SD^2 from Puromycin's duplicates, against the general fitter.
+    auto req = request(ModelId::MichaelisMenten, puromycin());
+    req.weighting = Weighting::ReplicateSd;
+    const Analysis a = must_analyse(req);
+    const MechFit m = fit_mechanism(MechId::MichaelisMenten, obs(puromycin()), Weighting::ReplicateSd);
+    for (size_t j = 0; j < 2; ++j) {
+        CHECK_REL(a.fit.p[j], m.lsq.p[j], 1e-7);
+        CHECK_REL(a.fit.sd[j], m.lsq.sd[j], 1e-6);
+    }
+    // A large residual is judged on the weighted scale.
+    for (size_t i = 0; i < a.data.size(); ++i)
+        CHECK(a.largeResidual[i] == (std::sqrt(a.weights[i]) * std::fabs(a.resid[i]) >= 2.0 * a.fit.stdDev));
+    // Weights that can't be made stop the analysis, saying why; linear
+    // regression is not weighted, and says so.
+    auto zero = request(ModelId::MichaelisMenten, {{0.0, 0.0}, {1.0, 2.0}, {2.0, 3.0}, {4.0, 3.5}});
+    zero.weighting = Weighting::InverseY;
+    const auto out = analyse(zero);
+    CHECK(!out.analysis && !out.error.empty());
+    auto lin = request(ModelId::Linear, {{0, 1}, {1, 3}, {2, 5.1}, {3, 6.9}});
+    lin.weighting = Weighting::InverseY2;
+    const Analysis l = must_analyse(lin);
+    CHECK(l.weights.empty());
+    CHECK(l.notes.front() == "Linear regression is not weighted: the weights were not used.");
+}
+
+// ---------------------------------------------------------------------------
+// Covariance, intervals, R squared, AICc
+
+TEST_CASE(v4_covariance_intervals, "version 4: the covariance, 95% intervals, R squared and AICc") {
+    const Analysis a = must_analyse(request(ModelId::MichaelisMenten, puromycin()));
+    // The covariance matches the general fitter's, and its diagonal the SDs.
+    const MechFit m = fit_mechanism(MechId::MichaelisMenten, obs(puromycin()), Weighting::None);
+    CHECK_REL(a.fit.cov(0, 1), m.lsq.cov(0, 1), 1e-6);
+    CHECK(a.fit.cov(0, 1) == a.fit.cov(1, 0));
+    CHECK_REL(std::sqrt(a.fit.cov(1, 1)), a.fit.sd[1], 1e-12);
+    // 95% intervals: t(0.975, 10 df) = 2.2281.
+    for (const auto& r : a.parameter_rows()) {
+        CHECK_NEAR(r.hi - r.value, 2.2281 * r.sd, 1e-4 * r.sd);
+        CHECK_REL(r.value - r.lo, r.hi - r.value, 1e-12);
+    }
+    // R squared and AICc, from their definitions.
+    double mean = 0.0, tot = 0.0;
+    for (const auto& p : a.data) mean += p.y / 12.0;
+    for (const auto& p : a.data) tot += (p.y - mean) * (p.y - mean);
+    CHECK_REL(a.r2, 1.0 - a.fit.sse / tot, 1e-12);
+    CHECK_REL(a.aicc, 12.0 * std::log(a.fit.sse / 12.0) + 2.0 * 3 + 2.0 * 3 * 4 / (12.0 - 3 - 1), 1e-12);
+    // A fixed parameter has no interval, and no covariance.
+    auto req = request(ModelId::MichaelisMenten, puromycin());
+    req.params[1].fixed = true;
+    req.params[1].value = 210.0;
+    const Analysis f = must_analyse(req);
+    CHECK(std::isnan(f.parameter_rows()[1].lo) && f.fit.cov(1, 1) == 0.0 && f.fit.cov(0, 1) == 0.0);
+    // Linear regression: R squared is r squared; too few points, no AICc.
+    const Analysis l = must_analyse(request(ModelId::Linear, {{0, 1}, {1, 3}, {2, 5.1}, {3, 6.9}}));
+    CHECK_REL(l.r2, l.linear->r * l.linear->r, 1e-12);
+    CHECK(std::isnan(l.aicc));
+    // A singular fit has no covariance either.
+    auto flat = request(ModelId::MichaelisMenten, {{1, 0}, {2, 0}, {3, 0}, {4, 0}});
+    flat.guess = GuessMode::Manual;
+    flat.params[0].value = 1.0;
+    flat.params[1].value = 1.0;
+    const auto out = analyse(flat);
+    if (out.analysis && std::isnan(out.analysis->fit.sd[0])) CHECK(std::isnan(out.analysis->fit.cov(0, 0)));
+}
+
+TEST_CASE(v4_t_critical, "version 4: Student's t critical values") {
+    CHECK_NEAR(t_critical(0.95, 1), 12.7062, 5e-5);
+    CHECK_NEAR(t_critical(0.95, 10), 2.2281, 5e-5);
+    CHECK_NEAR(t_critical(0.99, 10), 3.1693, 5e-5);
+    CHECK(std::isnan(t_critical(0.95, 0)));
+}
+
+// ---------------------------------------------------------------------------
+// kcat and activation parameters
+
+TEST_CASE(v4_turnover, "version 4: kcat and kcat/Km from the enzyme's concentration") {
+    auto req = request(ModelId::MichaelisMenten, puromycin());
+    CHECK(must_analyse(req).derived_quantities().empty());  // without [E]t
+    req.enzyme = 0.5;
+    req.rateTime = TimeUnit::Minute;
+    const Analysis a = must_analyse(req);
+    const auto d = a.derived_quantities();
+    CHECK(d.size() == 2);
+    const double km = a.fit.p[0], v = a.fit.p[1];
+    CHECK(d[0].name == "kcat" && d[0].unit == "1/s" && d[0].derived);
+    CHECK_REL(d[0].value, v / 0.5 / 60.0, 1e-12);
+    CHECK_REL(d[0].sd, a.fit.sd[1] / 0.5 / 60.0, 1e-12);
+    CHECK(d[1].name == "kcat/Km" && d[1].unit == "1/s per {x}");
+    CHECK_REL(d[1].value, v / (km * 0.5 * 60.0), 1e-12);
+    // Its SD from the delta method, written out: d/dKm = -k/Km, d/dVmax = k/Vmax.
+    const double g0 = -d[1].value / km, g1 = d[1].value / v;
+    const double var = g0 * g0 * a.fit.cov(0, 0) + g1 * g1 * a.fit.cov(1, 1) + 2.0 * g0 * g1 * a.fit.cov(0, 1);
+    CHECK_REL(d[1].sd, std::sqrt(var), 1e-10);
+    CHECK_REL(d[1].hi - d[1].value, 2.2281 * d[1].sd, 1e-4);
+    // Per second and per hour.
+    req.rateTime = TimeUnit::Second;
+    CHECK_REL(must_analyse(req).derived_quantities()[0].value, v / 0.5, 1e-12);
+    req.rateTime = TimeUnit::Hour;
+    CHECK_REL(must_analyse(req).derived_quantities()[0].value, v / 0.5 / 3600.0, 1e-12);
+    // The Hill equation's K0.5 is not a Km: kcat only. No Vmax: nothing.
+    auto hill = request(ModelId::HillGt0, wobbly_data(model_cases()[1], 0.01));
+    hill.enzyme = 1.0;
+    CHECK(must_analyse(hill).derived_quantities().size() == 1);
+    auto inh = request(ModelId::InhibitionLinear, wobbly_data(model_cases()[6], 0.01));
+    inh.enzyme = 1.0;
+    CHECK(must_analyse(inh).derived_quantities().empty());
+    // Units.
+    CHECK(fill_x_unit("1/s per {x}", "uM", "[S]") == "1/s per uM");
+    CHECK(fill_x_unit("1/s per {x}", "", "[S]") == "1/s per unit of [S]");
+    CHECK(fill_x_unit("kJ/mol", "uM", "[S]") == "kJ/mol");
+    CHECK(seconds_per(TimeUnit::Minute) == 60.0 && std::string(time_unit_name(TimeUnit::Hour)) == "hour");
+}
+
+TEST_CASE(v4_activation, "version 4: activation parameters and Q10 from an Arrhenius fit") {
+    // Rates in nmol/min from an enzyme at 0.002 nmol, with Ea 50 kJ/mol.
+    const double eaKcal = 50.0 / kKjPerKcal;
+    std::vector<Point> pts;
+    for (double c : {5.0, 10.0, 15.0, 20.0, 25.0, 30.0, 35.0}) {
+        const double y = 12.0 - eaKcal / (kLn10 * kGasConstantKcal * (c + kKelvinOffset));
+        pts.push_back({c, y * (1.0 + 0.002 * std::sin(c))});
+    }
+    auto req = request(ModelId::Arrhenius, pts);
+    const Analysis a = must_analyse(req);
+    auto d = a.derived_quantities();
+    CHECK(d.size() == 2);  // dH and Q10, which need no units
+    const double t = 298.15, r = kGasConstantKcal * kKjPerKcal * 1000.0;  // the program's R, in J
+    const double ea = a.fit.p[1] * kKjPerKcal;
+    CHECK_REL(d[0].value, ea - r * t / 1000.0, 1e-12);
+    CHECK_REL(d[0].sd, a.fit.sd[1] * kKjPerKcal, 1e-12);
+    // Q10 is the fitted curve's own ratio from 25 to 35 degrees.
+    CHECK_REL(d[1].value, std::pow(10.0, evaluate(ModelId::Arrhenius, 35.0, a.fit.p) - evaluate(ModelId::Arrhenius, 25.0, a.fit.p)), 1e-12);
+
+    req.enzyme = 0.002;
+    req.rateTime = TimeUnit::Minute;
+    const Analysis e = must_analyse(req);
+    d = e.derived_quantities();
+    CHECK(d.size() == 4);
+    // dG at 25 degrees is -RT ln(k h / (kB T)), k the fitted rate constant
+    // per second at 25 degrees; dS = (dH - dG) / T.
+    const double k25 = std::pow(10.0, evaluate(ModelId::Arrhenius, 25.0, e.fit.p)) / 0.002 / 60.0;
+    const double dg = -r * t * std::log(k25 / (2.0836619123327573e10 * t)) / 1000.0;
+    CHECK_REL(d[3].value, dg, 1e-10);
+    CHECK_REL(d[2].value, (d[0].value - dg) * 1000.0 / t, 1e-9);
+    // dG's SD is that of the fitted log10(rate) at 25 degrees, times RT ln 10.
+    const double f = 1.0 / (kLn10 * kGasConstantKcal * t);  // d log10(v) / d Ea
+    const double varLog = e.fit.cov(0, 0) + f * f * e.fit.cov(1, 1) - 2.0 * f * e.fit.cov(0, 1);
+    CHECK_REL(d[3].sd, r * t * kLn10 / 1000.0 * std::sqrt(varLog), 1e-8);
+    CHECK_REL(d[2].sd, r * kLn10 * e.fit.sd[0], 1e-12);
+    CHECK(d[2].unit == "J/(mol K)" && d[3].unit == "kJ/mol" && !d[3].about.empty());
+}
+
+// ---------------------------------------------------------------------------
+// Saved analyses and reports
+
+TEST_CASE(v4_project, "version 4: saved analyses keep the new settings, and say when older versions can't read them") {
+    Project p;
+    p.params = default_param_settings(p.model);
+    p.runs.push_back({"A", {{1, 2}, {2, 3}}, true});
+    // Nothing new: format 1, as before.
+    std::string text = format_project(p);
+    CHECK(text.find("format = 1\n") != std::string::npos);
+    CHECK(text.find("weights") == std::string::npos && text.find("enzyme") == std::string::npos);
+    // The enzyme's concentration only adds kcat: format 1, which older
+    // versions read, ignoring it.
+    p.enzyme = 0.25;
+    p.rateTime = TimeUnit::Second;
+    text = format_project(p);
+    CHECK(text.find("format = 1\n") != std::string::npos);
+    auto back = parse_project(text);
+    CHECK(back.project && back.project->enzyme == 0.25 && back.project->rateTime == TimeUnit::Second);
+    // Weights, or a version 4 equation: format 2.
+    for (auto w : {Weighting::InverseY, Weighting::InverseY2, Weighting::ReplicateSd}) {
+        p.weighting = w;
+        text = format_project(p);
+        CHECK(text.find("format = 2\n") != std::string::npos);
+        back = parse_project(text);
+        CHECK(back.project && back.project->weighting == w);
+        if (back.project) CHECK(format_project(*back.project) == text);
+    }
+    p.weighting = Weighting::None;
+    p.model = ModelId::SubstrateInhibition;
+    p.params = default_param_settings(p.model);
+    p.params[1].fixed = true;
+    p.params[1].value = 40.0;
+    text = format_project(p);
+    CHECK(text.find("format = 2\nequation = l\n") != std::string::npos);
+    back = parse_project(text);
+    CHECK(back.project && back.project->model == ModelId::SubstrateInhibition);
+    if (back.project) CHECK(back.project->params[1].fixed && back.project->params[1].value == 40.0);
+    // Values it doesn't know are left at their defaults.
+    back = parse_project("Kinetics analysis\nweights = heavy\nenzyme = -1\nrate time = week\n");
+    CHECK(back.project && back.project->weighting == Weighting::None && back.project->enzyme == 0.0 &&
+          back.project->rateTime == TimeUnit::Minute);
+}
+
+TEST_CASE(v4_reports, "version 4: reports add kcat once the enzyme's concentration is given") {
+    ReportOptions opt;
+    ReportContext ctx;
+    ctx.today = "Thursday, December 3, 2026";
+    ctx.xUnit = "mM";
+    auto req = request(ModelId::MichaelisMenten, puromycin());
+    const std::string plain = format_report(must_analyse(req), opt, ctx);
+    CHECK(plain.find("kcat") == std::string::npos);
+    req.enzyme = 0.5;
+    const Analysis a = must_analyse(req);
+    for (auto f : {ReportFormat::Short, ReportFormat::Medium, ReportFormat::Long}) {
+        opt.format = f;
+        const std::string text = format_report(a, opt, ctx);
+        CHECK(text.find("kcat (1/s)") != std::string::npos);
+        CHECK(text.find("kcat/Km (1/s per mM)") != std::string::npos);
+    }
+    // Weights are noted in the long report.
+    req.weighting = Weighting::InverseY2;
+    opt.format = ReportFormat::Long;
+    CHECK(format_report(must_analyse(req), opt, ctx).find("Note: Fitted with weights 1/Y^2") != std::string::npos);
+}

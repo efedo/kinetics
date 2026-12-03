@@ -37,6 +37,21 @@ std::string csv_num(double v) {
 
 std::string number_text(std::optional<int> n) { return n ? std::to_string(*n) : std::string(); }
 
+// The rows a report gives: v3.51's, then, once the enzyme's concentration
+// is given, version 4's derived quantities, each with its unit in its name.
+// Without it (and without units) every report is exactly v3.51's.
+std::vector<ParamRow> report_rows(const Analysis& a, const std::string& xUnit) {
+    auto rows = a.parameter_rows();
+    if (!(a.request.enzyme > 0.0)) return rows;
+    const auto& def = model_def(a.model());
+    for (auto r : a.derived_quantities()) {
+        const std::string unit = fill_x_unit(r.unit, xUnit, def.xName);
+        if (!unit.empty()) r.name += " (" + unit + ")";
+        rows.push_back(std::move(r));
+    }
+    return rows;
+}
+
 // Units, given only when the user set some; without them every report is
 // exactly v3.51's.
 struct Units {
@@ -52,7 +67,7 @@ Units units_of(const Analysis& a, const ReportContext& ctx) {
     u.x = ctx.xUnit;
     u.y = ctx.yUnit;
     u.any = !u.x.empty() || !u.y.empty();
-    const size_t n = a.parameter_rows().size();
+    const size_t n = report_rows(a, u.x).size();
     for (size_t i = 0; i < n; ++i)
         u.params.push_back(i < def.params.size() ? parameter_unit(a.model(), def.params[i].role, u.x, u.y) : "");
     return u;
@@ -65,8 +80,8 @@ std::string with_unit(std::string_view name, const std::string& unit) {
 int width_for(const std::string& s, int least) { return std::max(least, static_cast<int>(s.size())); }
 
 std::string format_short(const Analysis& a, const ReportOptions& opt, const ReportContext& ctx) {
-    const auto rows = a.parameter_rows();
     const auto u = units_of(a, ctx);
+    const auto rows = report_rows(a, ctx.xUnit);
     std::ostringstream os;
     const auto num = report_number(opt, ctx);
     if (opt.layout == ReportLayout::Csv) {
@@ -109,7 +124,7 @@ std::string format_short(const Analysis& a, const ReportOptions& opt, const Repo
 
 std::string format_medium(const Analysis& a, const ReportOptions& opt, const ReportContext& ctx) {
     const auto& def = model_def(a.model());
-    const auto rows = a.parameter_rows();
+    const auto rows = report_rows(a, ctx.xUnit);
     const auto num = report_number(opt, ctx);
     const size_t lines = std::max(a.data.size(), rows.size());
     const auto u = units_of(a, ctx);
@@ -186,7 +201,7 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
         os << in << "1 Standard deviation = " << fmt_g(a.fit.stdDev) << (u.y.empty() ? "" : " " + u.y) << "\n";
     }
     os << "\n";
-    const auto rows = a.parameter_rows();
+    const auto rows = report_rows(a, ctx.xUnit);
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
         os << in << r.name << ": " << fmt_g(r.value) << " +/- " << fmt_g(r.sd);
@@ -240,7 +255,8 @@ std::optional<int> report_number(const ReportOptions& opt, const ReportContext& 
 std::string parameter_unit(ModelId model, Role role, const std::string& xUnit, const std::string& yUnit) {
     if (model_def(model).family == Family::Arrhenius) return {};
     switch (role) {
-        case Role::HalfSat: return xUnit;
+        case Role::HalfSat:
+        case Role::SubstrateKi: return xUnit;
         case Role::Vmax:
         case Role::V0:
         case Role::Vmin:

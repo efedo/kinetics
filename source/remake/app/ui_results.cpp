@@ -353,6 +353,7 @@ void App::draw_right_panel() {
         tab("Results", Tab::Results, &App::draw_results_tab);
         tab("Report", Tab::Report, &App::draw_report_tab);
     }
+    if (showMechanisms_) tab("Mechanisms (prototype)", Tab::Mechanisms, &App::draw_mechanisms_tab, &showMechanisms_);
     requestedTab_.reset();
     ImGui::EndTabBar();
 }
@@ -552,7 +553,10 @@ void App::draw_result_notes(const kin::Analysis& a) {
     // v0 was set); the report lists them all.
     for (const auto& n : a.notes) {
         if (n == a.fit.message || n.rfind("Only ", 0) == 0 || n.rfind("Some standard deviations", 0) == 0) continue;
-        note(n, false);
+        // The reports' plain "1/Y^2" as "1/Y²" on screen.
+        std::string text = n;
+        for (size_t at; (at = text.find("^2")) != std::string::npos;) text.replace(at, 2, "\xC2\xB2");
+        note(text, false);
     }
     {
         const std::string sd = kin::fmt_g(a.fit.stdDev, 3);
@@ -563,13 +567,20 @@ void App::draw_result_notes(const kin::Analysis& a) {
                                      ? std::string()
                                      : " " + yUnit_;
         char buf[384];
+        const char* weighted = a.weights.empty() ? "" : " (weighted)";
         if (a.linear)
             std::snprintf(buf, sizeof buf, "%s, %d points. Residual SD %s%s.", label.c_str(), a.fit.n, sd.c_str(),
                           unit.c_str());
         else
-            std::snprintf(buf, sizeof buf, "%s. %s %d iteration%s (%s), %d points. Residual SD %s%s.", label.c_str(),
+            std::snprintf(buf, sizeof buf, "%s. %s %d iteration%s (%s), %d points. Residual SD%s %s%s.", label.c_str(),
                           a.fit.status == kin::FitStatus::Converged ? "Converged after" : "Stopped after", it,
-                          it == 1 ? "" : "s", method, a.fit.n, sd.c_str(), unit.c_str());
+                          it == 1 ? "" : "s", method, a.fit.n, weighted, sd.c_str(), unit.c_str());
+        // Goodness of fit, and AICc for comparing equations on the same data.
+        std::string text = buf;
+        if (std::isfinite(a.r2)) text += " R\xC2\xB2 " + kin::fmt_g(a.r2, 4);
+        if (std::isfinite(a.aicc)) text += std::string(std::isfinite(a.r2) ? "," : "") + " AICc " + kin::fmt_g(a.aicc, 4);
+        if (std::isfinite(a.r2) || std::isfinite(a.aicc)) text += ".";
+        std::snprintf(buf, sizeof buf, "%s", text.c_str());
         // In the notes' text column, or at the left when there are none.
         const float indent = bullets ? fs : 0.0f;
         if (bullets) ImGui::Indent(indent);
@@ -587,20 +598,74 @@ void App::draw_result_notes(const kin::Analysis& a) {
 void App::draw_parameter_values(const kin::Analysis& a) {
     // The constants are the answer, so the table is in the larger type, all of
     // it: each value, its SD, and the relative SD, which says how well the
-    // data determine it. Lines between the rows hold it together as a table.
+    // data determine it, then the 95% interval in the normal type. Lines
+    // between the rows hold it together as a table. Quantities derived from
+    // the constants (kcat, activation parameters) follow them.
     const auto& def = kin::model_def(a.model());
-    const auto rows = a.parameter_rows();
-    std::vector<std::string> units(rows.size());
+    auto rows = a.parameter_rows();
+    const size_t own = rows.size();
+    for (auto& r : a.derived_quantities()) rows.push_back(std::move(r));
+    const float fs = ImGui::GetFontSize();
+
+    // Each row's text, to size the columns before drawing them.
+    struct Cells {
+        std::string value, sd, unit, pct, ci, tag, full;
+        double pctValue = NAN;
+    };
+    std::vector<Cells> cells(rows.size());
     bool anyUnit = false, anyTag = false;
     for (size_t i = 0; i < rows.size(); ++i) {
-        if (i < def.params.size()) units[i] = unit_of(def.params[i].role, a.model());
-        anyUnit = anyUnit || !units[i].empty();
-        anyTag = anyTag || rows[i].fixed || rows[i].derived;
+        const auto& r = rows[i];
+        auto& c = cells[i];
+        const auto t = format_value_sd(r.value, r.fixed ? NAN : r.sd);
+        c.value = t.value;
+        if (!r.fixed) c.sd = t.sd.empty() ? "\xC2\xB1 n/a" : "\xC2\xB1 " + t.sd;
+        if (i < def.params.size()) c.unit = unit_of(def.params[i].role, a.model());
+        else if (i >= own) c.unit = kin::fill_x_unit(r.unit, xUnit_, def.xName);
+        c.pctValue = r.value != 0.0 ? std::fabs(r.sd * 100.0 / r.value) : NAN;
+        if (!r.fixed && std::isfinite(c.pctValue)) c.pct = format_percent(c.pctValue);
+        const bool hasCi = std::isfinite(r.lo) && std::isfinite(r.hi);
+        if (hasCi) c.ci = format_value_sd(r.lo, r.sd).value + " to " + format_value_sd(r.hi, r.sd).value;
+        c.tag = r.fixed ? "fixed" : r.derived ? "derived" : "";
+        c.full = r.name + " = " + kin::fmt_g(r.value) + (r.fixed ? std::string(" (fixed)") : " \xC2\xB1 " + kin::fmt_g(r.sd)) +
+                 (c.unit.empty() ? "" : " " + c.unit) +
+                 (hasCi ? "\n95% interval: " + kin::fmt_g(r.lo) + " to " + kin::fmt_g(r.hi) : "") +
+                 (r.derived && !r.about.empty() ? "\nDerived: " + r.about : "");
+        anyUnit = anyUnit || !c.unit.empty();
+        anyTag = anyTag || !c.tag.empty();
     }
+
+    // The columns' widths: the large type for the table, the normal type for
+    // the headings and the interval.
+    const float pad = fs * 0.45f;
+    auto widest = [&](auto text, const char* heading, bool large) {
+        float w = ImGui::CalcTextSize(heading).x;
+        if (large) push_large_font();
+        for (size_t i = 0; i < rows.size(); ++i) w = std::max(w, ImGui::CalcTextSize(text(i).c_str()).x);
+        if (large) ImGui::PopFont();
+        return w + 2.0f * pad;
+    };
+    const float wName = widest([&](size_t i) { return rows[i].name; }, "", true);
+    const float wValue = widest([&](size_t i) { return cells[i].value; }, "Value", true);
+    const float wSd = widest([&](size_t i) { return cells[i].sd; }, "\xC2\xB1 SD", true);
+    const float wUnit = widest([&](size_t i) { return cells[i].unit; }, "", true);
+    const float wPct = widest([&](size_t i) { return cells[i].pct; }, "Relative SD", true);
+    const float wCi = widest([&](size_t i) { return cells[i].ci; }, "95% interval", false);
+    const float wTag = widest([&](size_t i) { return cells[i].tag; }, "", true);
+    // In a narrow panel the interval goes first, then the tags, then the
+    // units: each is in the value's tooltip as well.
+    bool showCi = true, showTag = anyTag, showUnit = anyUnit;
+    const float avail = ImGui::GetContentRegionAvail().x;
+    auto width = [&]() {
+        return wName + wValue + wSd + wPct + (showCi ? wCi : 0.0f) + (showTag ? wTag : 0.0f) + (showUnit ? wUnit : 0.0f);
+    };
+    if (width() > avail) showCi = false;
+    if (width() > avail) showTag = false;
+    if (width() > avail) showUnit = false;
+
     // Columns only for what there is: no gap for units nobody entered.
-    const int cols = 4 + (anyUnit ? 1 : 0) + (anyTag ? 1 : 0);
-    const float fs = ImGui::GetFontSize();
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(fs * 0.45f, fs * 0.2f));
+    const int cols = 4 + (showCi ? 1 : 0) + (showUnit ? 1 : 0) + (showTag ? 1 : 0);
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(pad, fs * 0.2f));
     // As wide as its columns, so that notes can stand beside it.
     const bool open = ImGui::BeginTable("##results", cols,
                                         ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX |
@@ -612,69 +677,83 @@ void App::draw_parameter_values(const kin::Analysis& a) {
     ImGui::TableSetupColumn("Parameter");
     ImGui::TableSetupColumn("Value");
     ImGui::TableSetupColumn("\xC2\xB1 SD");
-    if (anyUnit) ImGui::TableSetupColumn("Unit");
+    if (showUnit) ImGui::TableSetupColumn("Unit");
     ImGui::TableSetupColumn("Relative SD");
-    if (anyTag) ImGui::TableSetupColumn("");
+    if (showCi) ImGui::TableSetupColumn("95% interval");
+    if (showTag) ImGui::TableSetupColumn("");
 
-    // Right-aligned in its cell, so that the decimal points of the rows
-    // roughly line up.
-    auto right_aligned = [](const char* s) {
+    // Right-aligned in its column (of the width worked out above, not the
+    // cell's, which would keep a column as wide as it once was), so that the
+    // decimal points of the rows roughly line up.
+    auto right_aligned = [&](const char* s, float column) {
         const float w = ImGui::CalcTextSize(s).x;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - w));
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, column - 2.0f * pad - w));
     };
     // A quiet heading row: dim text in the normal type, no fill.
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::TableNextColumn();
-    right_aligned("Value");
+    right_aligned("Value", wValue);
     ImGui::TextDisabled("Value");
     ImGui::TableNextColumn();
     ImGui::TextDisabled("\xC2\xB1 SD");
-    if (anyUnit) ImGui::TableNextColumn();
+    if (showUnit) ImGui::TableNextColumn();
     ImGui::TableNextColumn();
-    right_aligned("Relative SD");
+    right_aligned("Relative SD", wPct);
     ImGui::TextDisabled("Relative SD");
     ImGui::SetItemTooltip("The SD as a percentage of the value. Under about 10%%, the parameter is well "
                           "determined by the data.");
+    if (showCi) {
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("95%% interval");
+        ImGui::SetItemTooltip("The range that holds the true value with 95%% confidence, if the equation suits the "
+                              "data: the value \xC2\xB1 t \xC3\x97 SD, with t from Student's distribution for the "
+                              "degrees of freedom of the fit.");
+    }
 
     push_large_font();
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
-        const auto t = format_value_sd(r.value, r.fixed ? NAN : r.sd);
-        const double pct = r.value != 0.0 ? std::fabs(r.sd * 100.0 / r.value) : NAN;
-        const std::string full = r.name + " = " + kin::fmt_g(r.value) +
-                                 (r.fixed ? std::string(" (fixed)") : " \xC2\xB1 " + kin::fmt_g(r.sd));
+        const auto& c = cells[i];
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::TextUnformatted(r.name.c_str());
+        if (!showTag && r.derived) ImGui::SetItemTooltip("%s", c.full.c_str());
         ImGui::TableNextColumn();
-        right_aligned(t.value.c_str());
-        ImGui::TextUnformatted(t.value.c_str());
-        ImGui::SetItemTooltip("%s", full.c_str());
+        right_aligned(c.value.c_str(), wValue);
+        ImGui::TextUnformatted(c.value.c_str());
+        ImGui::SetItemTooltip("%s", c.full.c_str());
         ImGui::TableNextColumn();
-        if (!r.fixed) {
-            const std::string sd = t.sd.empty() ? "\xC2\xB1 n/a" : "\xC2\xB1 " + t.sd;
-            ImGui::TextUnformatted(sd.c_str());
-            ImGui::SetItemTooltip("%s", full.c_str());
+        if (!c.sd.empty()) {
+            ImGui::TextUnformatted(c.sd.c_str());
+            ImGui::SetItemTooltip("%s", c.full.c_str());
         }
-        if (anyUnit) {
+        if (showUnit) {
             ImGui::TableNextColumn();
-            if (!units[i].empty()) ImGui::TextDisabled("%s", units[i].c_str());
+            if (!c.unit.empty()) ImGui::TextDisabled("%s", c.unit.c_str());
         }
         ImGui::TableNextColumn();
-        if (!r.fixed && std::isfinite(pct)) {
-            const std::string p = format_percent(pct);
-            right_aligned(p.c_str());
-            if (pct <= 10.0) ImGui::TextUnformatted(p.c_str());
-            else ImGui::TextColored(palette().warning, "%s", p.c_str());
+        if (!c.pct.empty()) {
+            right_aligned(c.pct.c_str(), wPct);
+            if (c.pctValue <= 10.0) ImGui::TextUnformatted(c.pct.c_str());
+            else ImGui::TextColored(palette().warning, "%s", c.pct.c_str());
         }
-        if (anyTag) {
+        if (showCi) {
             ImGui::TableNextColumn();
-            if (r.fixed) ImGui::TextDisabled("fixed");
-            else if (r.derived) {
-                ImGui::TextDisabled("derived");
-                ImGui::SetItemTooltip("kcal/mol x 4.184");
+            if (!c.ci.empty()) {
+                // In the normal type, on the same baseline as the large values.
+                const float large = ImGui::GetFontSize();
+                ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);
+                ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (large - ImGui::GetFontSize()) * 0.78f);
+                ImGui::TextDisabled("%s", c.ci.c_str());
+                ImGui::PopFont();
+                ImGui::SetItemTooltip("%s", (kin::fmt_g(r.lo) + " to " + kin::fmt_g(r.hi)).c_str());
             }
+        }
+        if (showTag) {
+            ImGui::TableNextColumn();
+            if (!c.tag.empty()) ImGui::TextDisabled("%s", c.tag.c_str());
+            if (r.derived) ImGui::SetItemTooltip("%s", r.about.empty() ? "kcal/mol x 4.184" : r.about.c_str());
         }
     }
     ImGui::PopFont();

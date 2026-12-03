@@ -1,6 +1,7 @@
 #pragma once
-// The eleven equations of SB's Kinetics Program (menu letters a-k), with their
-// parameters, default bounds, analytic derivatives and inverses.
+// The eleven equations of SB's Kinetics Program (menu letters a-k), and
+// substrate inhibition (l), added in version 4, with their parameters,
+// default bounds, analytic derivatives and inverses.
 //
 // Parameter order follows the original program (its a[1..n] arrays), so for
 // example the Hill equation is {Km, h, Vmax} and the activator equation is
@@ -31,13 +32,18 @@ enum class ModelId : int {
     InhibitionK50,        // i  non-linear, gives K50
     Arrhenius,            // j
     Linear,               // k  linear regression
+    SubstrateInhibition,  // l  added in version 4: not in v3.51 or its classic interface
 };
-inline constexpr int kModelCount = 11;
+inline constexpr int kModelCount = 12;
+// v3.51's equations, a to k: the ones its classic interface and file
+// formats know.
+inline constexpr int kV351ModelCount = 11;
+inline bool in_v351(ModelId id) { return static_cast<int>(id) <= kV351ModelCount; }
 
 enum class Family { MichaelisMenten, Hill, Activation, Inhibition, Arrhenius, Linear };
 
 // What a parameter means; used for guesses, reports and plot transforms.
-enum class Role { HalfSat, HillCoeff, Vmax, V0, Vmin, LogA, Ea, Intercept, Slope };
+enum class Role { HalfSat, HillCoeff, Vmax, V0, Vmin, LogA, Ea, Intercept, Slope, SubstrateKi };
 
 struct ParamDef {
     std::string_view name;

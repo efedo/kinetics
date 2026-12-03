@@ -77,11 +77,12 @@ std::vector<Sample> samples() {
 // ---------------------------------------------------------------------------
 // The equation table
 
-TEST_CASE(models_table_order, "models: table lists the eleven equations in menu order") {
+TEST_CASE(models_table_order, "models: table lists v3.51's eleven equations in menu order, then version 4's") {
     const auto all = all_models();
-    CHECK(all.size() == 11);
-    CHECK(kModelCount == 11);
-    const int counts[] = {2, 3, 3, 4, 4, 3, 2, 4, 4, 2, 2};
+    CHECK(all.size() == 12);
+    CHECK(kModelCount == 12);
+    CHECK(kV351ModelCount == 11);
+    const int counts[] = {2, 3, 3, 4, 4, 3, 2, 4, 4, 2, 2, 3};
     for (int i = 0; i < kModelCount; ++i) {
         const auto id = static_cast<ModelId>(i + 1);
         const auto& def = model_def(id);
@@ -92,6 +93,7 @@ TEST_CASE(models_table_order, "models: table lists the eleven equations in menu 
         const auto back = model_from_letter(def.letter);
         CHECK(back.has_value() && *back == id);
         CHECK(!def.menuName.empty() && !def.shortName.empty() && !def.equation.empty());
+        CHECK(in_v351(id) == (i < 11));
     }
 }
 
@@ -113,7 +115,7 @@ TEST_CASE(models_unknown_ids, "models: unknown ids and letters are rejected") {
     CHECK(low);
     CHECK(high);
 #endif
-    CHECK(!model_from_letter('l').has_value());
+    CHECK(!model_from_letter('m').has_value());
     CHECK(!model_from_letter('A').has_value());  // letters are lower case
     CHECK(!model_from_letter('\0').has_value());
     // evaluate() and inverse() have no table lookup: an unknown id is
@@ -143,9 +145,12 @@ TEST_CASE(models_roles_and_bounds, "models: parameter order, roles, families and
     CHECK(!param_index(M::Arrhenius, Role::HalfSat));
     CHECK(param_index(M::Linear, Role::Intercept) == 0);
     CHECK(param_index(M::Linear, Role::Slope) == 1);
+    CHECK(param_index(M::SubstrateInhibition, Role::HalfSat) == 0);
+    CHECK(param_index(M::SubstrateInhibition, Role::SubstrateKi) == 1);
+    CHECK(param_index(M::SubstrateInhibition, Role::Vmax) == 2);
 
     // h > 0, h >= 1 and h = 1 variants.
-    const bool hasH[] = {false, true, true, true, true, false, false, true, true, false, false};
+    const bool hasH[] = {false, true, true, true, true, false, false, true, true, false, false, false};
     for (int i = 0; i < kModelCount; ++i) CHECK(has_hill_coefficient(static_cast<ModelId>(i + 1)) == hasH[i]);
     CHECK(model_def(M::HillGt0).params[1].min == 0.01);
     CHECK(model_def(M::HillGe1).params[1].min == 1.0);
@@ -170,7 +175,7 @@ TEST_CASE(models_roles_and_bounds, "models: parameter order, roles, families and
 
     const Family fam[] = {Family::MichaelisMenten, Family::Hill,       Family::Hill,       Family::Activation,
                           Family::Activation,      Family::Activation, Family::Inhibition, Family::Inhibition,
-                          Family::Inhibition,      Family::Arrhenius,  Family::Linear};
+                          Family::Inhibition,      Family::Arrhenius,  Family::Linear,     Family::MichaelisMenten};
     for (int i = 0; i < kModelCount; ++i) CHECK(model_def(static_cast<ModelId>(i + 1)).family == fam[i]);
     CHECK(model_def(M::Linear).xName == "X" && model_def(M::Linear).yName == "Y");
     CHECK(model_def(M::Arrhenius).yName == "log10(v)");

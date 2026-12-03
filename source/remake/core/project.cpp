@@ -66,11 +66,17 @@ bool split_key(std::string_view line, std::string& key, std::string_view& value)
 
 std::string format_project(const Project& p) {
     const auto& def = model_def(p.model);
-    std::string s = std::string(kTitle) + "\nformat = 1\n";
+    const bool v4 = !in_v351(p.model) || p.weighting != Weighting::None;
+    std::string s = std::string(kTitle) + (v4 ? "\nformat = 2\n" : "\nformat = 1\n");
     s += "equation = " + std::string(1, def.letter) + "\n";
     s += "method = " + std::to_string(static_cast<int>(p.method)) + "\n";
     s += "estimates = " + std::to_string(static_cast<int>(p.guess)) + "\n";
     s += "iteration limit = " + std::to_string(p.maxIterations) + "\n";
+    if (p.weighting != Weighting::None) s += std::string("weights = ") + weighting_name(p.weighting) + "\n";
+    if (p.enzyme > 0.0) {
+        s += "enzyme = " + number(p.enzyme) + "\n";
+        s += std::string("rate time = ") + time_unit_name(p.rateTime) + "\n";
+    }
     s += "x unit = " + one_line(p.xUnit) + "\n";
     s += "y unit = " + one_line(p.yUnit) + "\n";
     for (size_t j = 0; j < p.params.size() && j < def.params.size(); ++j) {
@@ -122,7 +128,7 @@ ProjectParse parse_project(std::string_view text) {
             } else if (run) {
                 if (key == "fitted") run->fitted = to_int(value).value_or(0) != 0;
             } else if (key == "format") {
-                if (to_int(value).value_or(0) > 1) {
+                if (to_int(value).value_or(0) > 2) {
                     out.error = "This analysis was saved by a newer version of Kinetics (format " + std::string(value) + ").";
                     return out;
                 }
@@ -138,6 +144,15 @@ ProjectParse parse_project(std::string_view text) {
                 p.guess = to_int(value).value_or(1) == 2 ? GuessMode::Manual : GuessMode::Automatic;
             } else if (key == "iteration limit") {
                 p.maxIterations = std::max(0, to_int(value).value_or(0));
+            } else if (key == "weights") {
+                p.weighting = Weighting::None;
+                for (auto w : {Weighting::InverseY, Weighting::InverseY2, Weighting::ReplicateSd})
+                    if (value == weighting_name(w)) p.weighting = w;
+            } else if (key == "enzyme") {
+                p.enzyme = std::max(0.0, to_number(value).value_or(0.0));
+            } else if (key == "rate time") {
+                for (auto u : {TimeUnit::Second, TimeUnit::Minute, TimeUnit::Hour})
+                    if (value == time_unit_name(u)) p.rateTime = u;
             } else if (key == "x unit") {
                 p.xUnit = std::string(value);
             } else if (key == "y unit") {

@@ -85,6 +85,15 @@ const std::vector<ModelDef>& models() {
          "Y = Intercept + Slope·X", Family::Linear, "X", "Y",
          {{"Intercept", Role::Intercept, -kHi, kHi, true},
           {"Slope", Role::Slope, -kHi, kHi, false}}},
+
+        // Version 4. Haldane's equation: a second substrate molecule binds
+        // the enzyme-substrate complex and stops it, with dissociation
+        // constant Ksi. Large Ksi gives the Michaelis-Menten equation.
+        {ModelId::SubstrateInhibition, 'l', "Substrate inhibition equation", "Substrate inhibition",
+         "v = Vmax·[S] / (Km + [S]·(1 + [S]/Ksi))", Family::MichaelisMenten, "[S]", "v",
+         {{"Km", Role::HalfSat, kLo, kHi, true},
+          {"Ksi", Role::SubstrateKi, kLo, kHi, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
     };
     return defs;
 }
@@ -192,6 +201,11 @@ double evaluate(ModelId id, double x, std::span<const double> p) {
         }
         case ModelId::Linear:
             return p[0] + p[1] * x;
+        case ModelId::SubstrateInhibition: {
+            if (p[1] == 0.0) return kNaN;
+            const double den = p[0] + x * (1.0 + x / p[1]);
+            return den != 0.0 ? p[2] * x / den : kNaN;
+        }
     }
     return kNaN;
 }
@@ -267,6 +281,13 @@ bool gradient(ModelId id, double x, std::span<const double> p, std::span<double>
             d[0] = 1.0;
             d[1] = x;
             break;
+        case ModelId::SubstrateInhibition: {
+            const double den = p[0] + x * (1.0 + x / p[1]);
+            d[0] = -p[2] * x / sq(den);
+            d[1] = p[2] * x * sq(x / p[1]) / sq(den);
+            d[2] = x / den;
+            break;
+        }
     }
     for (double v : d)
         if (!std::isfinite(v)) return false;
@@ -314,6 +335,15 @@ std::optional<double> inverse(ModelId id, double y, std::span<const double> p) {
         case ModelId::Linear:
             if (p[1] != 0.0) r = (y - p[0]) / p[1];
             break;
+        case ModelId::SubstrateInhibition: {
+            // (y/Ksi) S^2 - (Vmax - y) S + y Km = 0. Rates below the peak
+            // are reached twice; this gives the lower [S], on the rising
+            // limb, in a form that keeps its digits when y is small.
+            const double b = p[2] - y, disc = b * b - 4.0 * y * y * p[0] / p[1];
+            if (y == 0.0) r = 0.0;
+            else if (b > 0.0 && disc >= 0.0) r = 2.0 * y * p[0] / (b + std::sqrt(disc));
+            break;
+        }
     }
     if (r && !std::isfinite(*r)) r.reset();
     return r;

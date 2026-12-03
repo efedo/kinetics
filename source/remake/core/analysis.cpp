@@ -33,7 +33,55 @@ std::string significance(std::string_view subject, std::string_view versus, doub
     return s;
 }
 
+// Constants for the activation parameters: the gas constant is the
+// Arrhenius equation's own (in J), so that they agree with its curve.
+constexpr double kGasConstantJ = kGasConstantKcal * kKjPerKcal * 1000.0;  // J/(mol K)
+constexpr double kBoltzmannOverPlanck = 2.0836619123327573e10;  // 1/(s K)
+
+ParamRow make_row(std::string name, double value, double sd, bool fixed, bool derived) {
+    ParamRow r;
+    r.name = std::move(name);
+    r.value = value;
+    r.sd = sd;
+    r.fixed = fixed;
+    r.derived = derived;
+    return r;
+}
+
+// The 95% confidence interval from the SD.
+void set_interval(ParamRow& r, int dof) {
+    const double t = t_critical(0.95, dof);
+    if (r.fixed || !std::isfinite(r.sd) || !std::isfinite(t)) return;
+    r.lo = r.value - t * r.sd;
+    r.hi = r.value + t * r.sd;
+}
+
 }  // namespace
+
+double seconds_per(TimeUnit u) {
+    switch (u) {
+    case TimeUnit::Second: return 1.0;
+    case TimeUnit::Minute: return 60.0;
+    case TimeUnit::Hour: return 3600.0;
+    }
+    return 60.0;  // GCOV_EXCL_LINE: every unit is handled above
+}
+
+const char* time_unit_name(TimeUnit u) {
+    switch (u) {
+    case TimeUnit::Second: return "second";
+    case TimeUnit::Minute: return "minute";
+    case TimeUnit::Hour: return "hour";
+    }
+    return "minute";  // GCOV_EXCL_LINE: every unit is handled above
+}
+
+std::string fill_x_unit(const std::string& unit, const std::string& xUnit, std::string_view xName) {
+    const size_t at = unit.find("{x}");
+    if (at == std::string::npos) return unit;
+    const std::string x = xUnit.empty() ? "unit of " + std::string(xName) : xUnit;
+    return unit.substr(0, at) + x + unit.substr(at + 3);
+}
 
 std::string fmt_g(double v, int precision) {
     if (std::isnan(v)) return "n/a";
@@ -82,7 +130,7 @@ std::string model_description(ModelId model, const std::vector<ParamSetting>& pa
     if (def.family == Family::Inhibition) s += status(Role::Vmin);
     if (def.family == Family::Activation || def.family == Family::Inhibition) s += status(Role::V0);
     // Parameters v3.51 could not fix, listed only when fixed.
-    for (Role r : {Role::HalfSat, Role::HillCoeff}) {
+    for (Role r : {Role::HalfSat, Role::SubstrateKi, Role::HillCoeff}) {
         const auto i = param_index(model, r);
         if (i && static_cast<size_t>(*i) < params.size() && params[static_cast<size_t>(*i)].fixed)
             s += "/FIXED " + std::string(def.params[static_cast<size_t>(*i)].name);
@@ -132,6 +180,12 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
     const int nFree = free_param_count(model, params);
     const int n = static_cast<int>(a.data.size());
 
+    // Weights (not for linear regression, which v3.51 solved directly).
+    if (request.weighting != Weighting::None && def.family != Family::Linear) {
+        a.weights = point_weights(a.data, request.weighting, &out.error);
+        if (a.weights.empty()) return out;
+    }
+
     if (def.family == Family::Linear) {
         const bool fixedIntercept = params[0].fixed;
         auto lr = fixedIntercept ? regression_through_point(a.data, params[0].value) : linear_regression(a.data);
@@ -173,6 +227,7 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         SolverOptions so;
         so.method = request.method;
         so.maxIterations = request.maxIterations;
+        so.weights = a.weights;
         a.fit = fit_nonlinear(model, a.data, start, params, so);
         if (a.fit.status == FitStatus::Failed) {
             out.error = a.fit.message;
@@ -188,12 +243,37 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         a.yhat[i] = evaluate(model, a.data[i].x, a.fit.p);
         a.resid[i] = a.data[i].y - a.yhat[i];
         // A perfect fit (SD 0) has no outliers; v3.51 flagged every point.
+        // With weights, the residual counts in proportion to sqrt(weight).
+        const double w = a.weights.empty() ? 1.0 : a.weights[i];
         a.largeResidual[i] = std::isfinite(a.fit.stdDev) && a.fit.stdDev > 0.0 &&
-                             std::fabs(a.resid[i]) >= 2.0 * a.fit.stdDev;
+                             std::sqrt(w) * std::fabs(a.resid[i]) >= 2.0 * a.fit.stdDev;
+    }
+    // R squared and AICc, weighted alike.
+    {
+        double sw = 0.0, swy = 0.0;
+        for (size_t i = 0; i < a.data.size(); ++i) {
+            const double w = a.weights.empty() ? 1.0 : a.weights[i];
+            sw += w;
+            swy += w * a.data[i].y;
+        }
+        double total = 0.0;
+        for (size_t i = 0; i < a.data.size(); ++i) {
+            const double w = a.weights.empty() ? 1.0 : a.weights[i];
+            total += w * (a.data[i].y - swy / sw) * (a.data[i].y - swy / sw);
+        }
+        if (total > 0.0) a.r2 = 1.0 - a.fit.sse / total;
+        const int k = a.fit.nFree + 1;  // the parameters fitted, and the variance
+        if (n - k - 1 > 0)
+            a.aicc = n * std::log(std::max(a.fit.sse, 1e-300) / n) + 2.0 * k + 2.0 * k * (k + 1) / (n - k - 1);
     }
     a.residualTests = residual_tests(model, a.data, a.fit.p);
     a.description = model_description(model, params);
 
+    if (!a.weights.empty())
+        a.notes.push_back(std::string("Fitted with weights ") + weighting_name(request.weighting) +
+                          ": the standard deviation is of the weighted residuals.");
+    else if (request.weighting != Weighting::None)
+        a.notes.push_back("Linear regression is not weighted: the weights were not used.");
     if (too_few_points(model, params, a.data.size()))
         a.notes.push_back("Only " + std::to_string(n) + " points for " + std::to_string(nFree) +
                           " free parameters: a reliable fit needs more points than parameters + 1.");
@@ -214,9 +294,65 @@ std::vector<ParamRow> Analysis::parameter_rows() const {
     std::vector<ParamRow> rows;
     const auto& def = model_def(model());
     for (size_t j = 0; j < def.params.size(); ++j)
-        rows.push_back({std::string(def.params[j].name), fit.p[j], fit.sd[j], fit.fixed[j], false});
+        rows.push_back(make_row(std::string(def.params[j].name), fit.p[j], fit.sd[j], fit.fixed[j], false));
     if (model() == ModelId::Arrhenius)
-        rows.push_back({"Ea (kJ/mol)", fit.p[1] * kKjPerKcal, fit.sd[1] * kKjPerKcal, false, true});
+        rows.push_back(make_row("Ea (kJ/mol)", fit.p[1] * kKjPerKcal, fit.sd[1] * kKjPerKcal, false, true));
+    for (auto& r : rows) set_interval(r, fit.dof);
+    return rows;
+}
+
+std::vector<ParamRow> Analysis::derived_quantities() const {
+    std::vector<ParamRow> rows;
+    const ModelId m = model();
+    const auto& p = fit.p;
+    auto variance = [&](int j, int k) { return fit.cov.rows() > std::max(j, k) ? fit.cov(j, k) : 0.0; };
+    auto add = [&](std::string name, double value, double var, std::string unit, std::string about) {
+        auto r = make_row(std::move(name), value, var >= 0.0 ? std::sqrt(var) : NAN, false, true);
+        r.unit = std::move(unit);
+        r.about = std::move(about);
+        set_interval(r, fit.dof);
+        rows.push_back(std::move(r));
+    };
+    const double e = request.enzyme;
+    const double perSecond = 1.0 / seconds_per(request.rateTime);
+    const std::string per = std::string(" (rates per ") + time_unit_name(request.rateTime) + ")";
+
+    if (m == ModelId::Arrhenius) {
+        // Transition-state theory for a reaction in solution: Ea = dH + RT
+        // and A = (e kB T / h) exp(dS/R), at kActivationAtC.
+        const double t = kActivationAtC + kKelvinOffset;
+        const double rt = kGasConstantJ * t / 1000.0;           // kJ/mol
+        const double ea = p[1] * kKjPerKcal;                   // kJ/mol
+        const double varEa = variance(1, 1) * kKjPerKcal * kKjPerKcal;
+        add("\u0394H\u2021", ea - rt, varEa, "kJ/mol", "Ea - RT at 25 \u00B0C");
+        const double c = 1000.0 / kGasConstantJ * (1.0 / t - 1.0 / (t + 10.0));  // d ln Q10 / d Ea
+        const double q10 = std::exp(ea * c);
+        add("Q10", q10, q10 * q10 * c * c * varEa, "", "The rate's ratio from 25 to 35 \u00B0C");
+        if (e > 0.0) {
+            // ln of A as a rate constant per second.
+            const double lnA = kLn10 * p[0] - std::log(e * seconds_per(request.rateTime));
+            const double ds = kGasConstantJ * (lnA - std::log(kBoltzmannOverPlanck * t) - 1.0);
+            const double varLogA = variance(0, 0), covEaLogA = variance(0, 1) * kKjPerKcal;
+            add("\u0394S\u2021", ds, kGasConstantJ * kGasConstantJ * kLn10 * kLn10 * varLogA, "J/(mol K)",
+                "From log10(A) and [E]t" + per);
+            const double g = t * kGasConstantJ * kLn10 / 1000.0;  // d dG / d log10(A), kJ/mol
+            add("\u0394G\u2021", ea - rt - t * ds / 1000.0, varEa + g * g * varLogA - 2.0 * g * covEaLogA, "kJ/mol",
+                "dH - T dS at 25 \u00B0C");
+        }
+        return rows;
+    }
+    const auto iV = param_index(m, Role::Vmax);
+    if (!(e > 0.0) || !iV) return rows;
+    const int v = *iV;
+    const double vmax = p[static_cast<size_t>(v)];
+    add("kcat", vmax / e * perSecond, variance(v, v) * std::pow(perSecond / e, 2), "1/s", "Vmax / [E]t" + per);
+    // kcat/Km, the specificity constant, where Km is one.
+    if (m != ModelId::MichaelisMenten && m != ModelId::SubstrateInhibition) return rows;
+    const int k = *param_index(m, Role::HalfSat);
+    const double km = p[static_cast<size_t>(k)];
+    const double value = vmax / (km * e) * perSecond;
+    const double rel = variance(v, v) / (vmax * vmax) + variance(k, k) / (km * km) - 2.0 * variance(v, k) / (vmax * km);
+    add("kcat/Km", value, value * value * rel, "1/s per {x}", "Vmax / (Km [E]t)" + per);
     return rows;
 }
 

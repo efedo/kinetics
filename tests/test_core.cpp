@@ -173,6 +173,25 @@ void test_example_michaelis_menten() {
     CHECK_REL(gn.fit.p[0], lm.fit.p[0], 1e-4);
 }
 
+// Simulated (Km 2, Ksi 12, Vmax 10, 2% noise): the substrate inhibition
+// equation finds them, and fits far better than Michaelis-Menten's.
+void test_example_substrate_inhibition() {
+    const auto text = read_text_file(kExamples / "substrate_inhibition.csv");
+    CHECK(text.has_value());
+    const auto pts = parse_xy_table(*text);
+    CHECK(pts.size() == 13);
+    const auto si = must_analyse(request(ModelId::SubstrateInhibition, pts));
+    const auto gn = must_analyse(request(ModelId::SubstrateInhibition, pts, Method::GaussNewton));
+    CHECK(si.fit.status == FitStatus::Converged);
+    CHECK_NEAR(si.fit.p[0], 2.0, 0.3);
+    CHECK_NEAR(si.fit.p[1], 12.0, 2.0);
+    CHECK_NEAR(si.fit.p[2], 10.0, 1.0);
+    CHECK_REL(gn.fit.p[1], si.fit.p[1], 1e-4);
+    const auto mm = must_analyse(request(ModelId::MichaelisMenten, pts));
+    CHECK(si.aicc < mm.aicc - 10.0);
+    CHECK(si.r2 > 0.99 && mm.r2 < si.r2);
+}
+
 // ---------------------------------------------------------------------------
 
 void test_distributions() {
@@ -402,6 +421,7 @@ const ::test::Registrar kCoreTests[] = {
     {"core: Hill coefficient test", test_hill_coefficient_test},
     {"core: Arrhenius example", test_arrhenius_example},
     {"core: Michaelis-Menten example", test_example_michaelis_menten},
+    {"core: substrate inhibition example", test_example_substrate_inhibition},
     {"core: distributions", test_distributions},
     {"core: linear regression (defect 4)", test_linear_regression},
     {"core: residual tests", test_residual_tests},

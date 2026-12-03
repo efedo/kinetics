@@ -409,6 +409,8 @@ void App::draw_menu_bar() {
         ImGui::Separator();
         if (ImGui::BeginMenu("Open example")) {
             if (ImGui::MenuItem("Michaelis-Menten data table")) open_example(Example::MichaelisMenten);
+            if (ImGui::MenuItem("Substrate inhibition data table")) open_example(Example::SubstrateInhibition);
+            ImGui::SetItemTooltip("Rates that peak and fall at high [S]: simulated, with Km 2, Ksi 12 and Vmax 10");
             if (ImGui::MenuItem("Arrhenius data table")) open_example(Example::Arrhenius);
             if (ImGui::MenuItem("Hill data table with four runs")) open_example(Example::HillRuns);
             ImGui::SetItemTooltip("A table with a run in each column, as a spreadsheet saves it");
@@ -500,6 +502,7 @@ void App::draw_menu_bar() {
         if (ImGui::MenuItem("Graph", "Alt+G", false, haveFit)) show_window("graph");
         if (ImGui::MenuItem("Residuals", "Alt+I", false, haveFit)) show_window("residuals");
         if (ImGui::MenuItem("Report", nullptr, false, haveReport)) requestedTab_ = Tab::Report;
+        if (ImGui::MenuItem("Mechanisms (prototype)")) select_tab(Tab::Mechanisms);
         ImGui::Separator();
         if (ImGui::MenuItem("Classic interface (v3.51)", "Ctrl+F12")) classicRequested_ = true;
         if (ImGui::BeginMenu("Text size")) {

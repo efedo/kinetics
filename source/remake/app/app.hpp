@@ -28,6 +28,7 @@
 #include "core/analysis.hpp"
 #include "core/batch.hpp"
 #include "core/import.hpp"
+#include "core/mechanisms.hpp"
 #include "core/plots.hpp"
 #include "core/report.hpp"
 #include "core/settings.hpp"
@@ -43,7 +44,8 @@ namespace app {
 // The Results tab holds the parameters, the graph and the residuals.
 // The right panel's tabs. Getting started can be closed (View > Getting
 // started brings it back); Results and Report appear once there are results.
-enum class Tab { GettingStarted, Runs, Results, Report };
+// Mechanisms is a prototype, shown from the View menu.
+enum class Tab { GettingStarted, Runs, Results, Report, Mechanisms };
 
 class App {
     friend class AppClassicSession;
@@ -67,6 +69,15 @@ public:
     void import_spreadsheet(const std::filesystem::path& path);
     void import_mpa(const std::filesystem::path& path);
     void set_model(kin::ModelId id);
+    void set_weighting(kin::Weighting w) {
+        weighting_ = w;
+        mark_stale();
+    }
+    void set_enzyme(const std::string& text, kin::TimeUnit unit) {
+        enzymeText_ = text;
+        rateTime_ = unit;
+        enzyme_changed();
+    }
     void request_fit();
     void fit_all_runs();
     void write_current_report() { write_report(); }
@@ -80,6 +91,7 @@ public:
     void show_window(const std::string& name);
     void select_tab(Tab t) {
         if (t == Tab::GettingStarted) showGettingStarted_ = true;
+        if (t == Tab::Mechanisms) showMechanisms_ = true;
         requestedTab_ = t;
     }
     // The Calculate box: a value typed into its X field (isX) or its Y field;
@@ -89,6 +101,9 @@ public:
         calcInputIsX_ = isX;
     }
     void set_plot_type(kin::PlotType t);
+    // The Mechanisms tab; with the start of a study's name ("inhibition"),
+    // with its simulated example.
+    void show_mechanisms(const std::string& study);
     // View > Text size: a percentage of the normal size, clamped to kTextScales.
     static constexpr std::array<int, 6> kTextScales{80, 90, 100, 115, 130, 150};
     void set_text_scale(int percent);
@@ -96,7 +111,9 @@ public:
     // True once after View > Classic interface was chosen.
     bool take_classic_request() { return std::exchange(classicRequested_, false); }
     // The classic interface works on the data table: the run shown here.
-    void prepare_for_classic() { commit_run(); }
+    // It knows v3.51's equations only: with another, it is not opened, and
+    // the status bar says why.
+    bool prepare_for_classic();
 
 private:
     // ---- actions --------------------------------------------------------
@@ -192,7 +209,7 @@ private:
             openReportOptions_ = true;
         }
     }
-    enum class Example { MichaelisMenten, Arrhenius, HillRuns };
+    enum class Example { MichaelisMenten, SubstrateInhibition, Arrhenius, HillRuns };
     void open_example(Example e);
     // Whether all the fit settings (Fitting options) are at their defaults.
     bool fit_settings_are_default() const;
@@ -238,6 +255,9 @@ private:
     // when it is clicked open or asked for (gotoSection_).
     void section_fold_heading(Section s, const char* title, bool& open, bool first = false);
     void draw_model_section();
+    // [E]t and the rates' time unit, under the equation (for kcat, and the
+    // activation parameters of an Arrhenius fit).
+    void draw_enzyme_row();
     void draw_parameter_table();
     void draw_fit_button();
     void draw_fit_section();
@@ -269,6 +289,15 @@ private:
     void draw_runs_tab();
     void draw_report_tab();
 
+    // ---- UI: Mechanisms tab, a prototype (ui_mechanisms.cpp) ------------
+    void draw_mechanisms_tab();
+    void draw_mechanism_results(kin::Study study);
+    void draw_mechanism_calculation();
+    // The study's data from the runs; `why` says what is missing.
+    std::vector<kin::Obs> mechanism_data(std::string& why);
+    void mechanism_example(int entry);
+    void compare_mechanisms_now();
+
     // ---- UI: dialogs (ui_dialogs.cpp) -----------------------------------
     void draw_dialogs();
     void draw_report_options_dialog();
@@ -289,6 +318,14 @@ private:
     kin::Method method_ = kin::Method::Marquardt;
     kin::GuessMode guess_ = kin::GuessMode::Automatic;
     int maxIterations_ = 0;
+    kin::Weighting weighting_ = kin::Weighting::None;
+    // The enzyme's concentration as typed (blank for none), and the rates'
+    // time unit. They only add derived quantities, so a change updates the
+    // results in place rather than calling for a new fit.
+    std::string enzymeText_;
+    kin::TimeUnit rateTime_ = kin::TimeUnit::Minute;
+    double enzyme() const;
+    void enzyme_changed();
     bool showBounds_ = false;
     bool dataOpen_ = true;            // the left panel's sections: unfolded?
     bool equationOpen_ = true;
@@ -301,7 +338,7 @@ private:
     bool firstFrame_ = true;
 
     // The runs; the one shown is worked on in the members below.
-    std::vector<Run> runs_ = std::vector<Run>(1, Run{"Run 1", {}, "Entered by hand", {}, false, {}});
+    std::vector<Run> runs_ = std::vector<Run>(1, Run{"Run 1", {}, "Entered by hand", {}, false, {}, {}});
     int current_ = 0;
     std::filesystem::path analysisPath_;  // the analysis file, once saved or opened
     // The file the runs were read from, with what is needed to read it again
@@ -355,6 +392,19 @@ private:
     std::optional<Tab> requestedTab_;
     // The Getting started tab, until it is closed (kept in the settings).
     bool showGettingStarted_ = true;
+    // The Mechanisms tab (prototype). Nothing of it is saved.
+    bool showMechanisms_ = false;
+    struct {
+        int entry = 0;  // of the tab's list of studies
+        kin::Weighting weighting = kin::Weighting::None, fittedWeighting = kin::Weighting::None;
+        std::string constant, example;
+        std::string atC = "25", factor = "1", epsl = "1", ic50, s, km;
+        std::optional<kin::MechComparison> result;
+        std::vector<kin::Obs> data;  // what it was fitted to
+        double fittedConstant = 0.0;
+        int selected = 0;
+        bool reciprocal = false, refit = true;
+    } mech_;
     // Where to go when there is nothing to show: Getting started, or the
     // runs once it is closed.
     Tab home_tab() const { return showGettingStarted_ ? Tab::GettingStarted : Tab::Runs; }

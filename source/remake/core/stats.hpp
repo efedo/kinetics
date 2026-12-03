@@ -17,6 +17,10 @@ double incomplete_beta(double a, double b, double x);
 // Two-tailed probability of |T| >= t for Student's t with df degrees of freedom.
 double t_two_tailed_p(double t, int df);
 
+// Two-tailed critical value of Student's t: 12.71 for df 1 at 0.95; NaN for
+// df <= 0.
+double t_critical(double confidence, int df);
+
 // Upper-tail probability of F >= f with (dfn, dfd) degrees of freedom.
 double f_upper_p(double f, int dfn, int dfd);
 
