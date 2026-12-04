@@ -165,6 +165,12 @@ private:
     bool any_results() const;
     // Whether any run holds a number (replacing them all then needs a yes).
     bool have_data() const;
+    // What the runs differ in (levelName_) and each run's value of it: shown
+    // once it has a name or a run has a value. The heading is its name, or
+    // "Level" without one.
+    bool levels_shown() const;
+    std::string level_heading() const;
+    void draw_level_row();
     // The run number a report gives: the run's when there are several.
     std::optional<int> report_run_number(int k) const;
     void replace_runs(std::vector<Run> runs);
@@ -341,6 +347,8 @@ private:
     std::vector<Run> runs_ = std::vector<Run>(1, Run{"Run 1", {}, "Entered by hand", {}, false, {}, {}});
     int current_ = 0;
     std::filesystem::path analysisPath_;  // the analysis file, once saved or opened
+    // What the runs differ in, such as "[I]" (each run's value is Run::level).
+    std::string levelName_;
     // The file the runs were read from, with what is needed to read it again
     // differently while the runs are as read (runsAsImported_).
     std::filesystem::path runsFile_;

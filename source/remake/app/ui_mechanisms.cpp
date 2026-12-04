@@ -146,7 +146,7 @@ void App::mechanism_example(int entry) {
                 const bool many = sim.zs.size() > 1;
                 const auto& def = kin::study_def(static_cast<kin::Study>(entry < kCompared ? entry : 0));
                 Run r{many ? std::string(def.zName) + " = " + number_text(sim.zs[k]) : std::string("Run 1"), {},
-                      "Simulated: " + about, {}, false, {}, {}};
+                      "Simulated: " + about, {}, false, {}, many ? number_text(sim.zs[k]) : std::string()};
                 for (double x : sim.xs) {
                     double v = 0.0;
                     kin::mech_evaluate(sim.truth, x, sim.zs[k], sim.constant, sim.p, v);
@@ -155,7 +155,9 @@ void App::mechanism_example(int entry) {
                 runs.push_back(std::move(r));
             }
         }
+        const bool several = runs.size() > 1;
         replace_runs(std::move(runs));
+        if (several) levelName_ = std::string(kin::study_def(static_cast<kin::Study>(entry < kCompared ? entry : 0)).zName);
         analysisPath_.clear();
         mech_.result.reset();
         mech_.constant = sim.constant > 0.0 ? number_text(sim.constant) : std::string();

@@ -20,6 +20,12 @@
 //   weights = 1/Y^2
 //   enzyme = 0.02
 //   rate time = minute
+//   level name = [I]
+//
+// and, under a run, the second concentration it was measured at:
+//
+//   run = WT
+//   level = 5
 //
 //   run = WT
 //   fitted = 1
@@ -33,7 +39,9 @@
 // A file is format 2 when an older version would fit it differently: with
 // an equation added in version 4 (letter l) or with weights. Older
 // versions refuse format 2 rather than ignore what they don't know. The
-// enzyme's concentration only adds kcat, so it leaves a file at format 1.
+// enzyme's concentration only adds kcat, and the runs' second
+// concentrations are not used by v3.51's equations, so they leave a file
+// at format 1.
 
 #include <optional>
 #include <string>
@@ -48,6 +56,7 @@ struct ProjectRun {
     std::string name;
     std::vector<Point> points;  // as entered; NaN for an empty cell
     bool fitted = false;        // had results when saved: fit again on opening
+    std::optional<double> level;  // the second concentration it was measured at
 };
 
 struct Project {
@@ -59,6 +68,7 @@ struct Project {
     Weighting weighting = Weighting::None;
     double enzyme = 0.0;
     TimeUnit rateTime = TimeUnit::Minute;
+    std::string levelName;  // what the runs differ in, such as "[I]"
     std::string xUnit, yUnit;
     std::vector<ProjectRun> runs;
 };

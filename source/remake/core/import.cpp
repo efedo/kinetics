@@ -251,6 +251,33 @@ SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows) {
     return out;
 }
 
+std::optional<HeadingLevel> level_from_heading(std::string_view heading) {
+    auto trim = [](std::string_view s) {
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+        while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+        return s;
+    };
+    heading = trim(heading);
+    HeadingLevel out;
+    std::string_view number = heading;
+    bool unitAllowed = false;
+    if (const size_t eq = heading.find('='); eq != std::string_view::npos) {
+        out.name = std::string(trim(heading.substr(0, eq)));
+        number = trim(heading.substr(eq + 1));
+        unitAllowed = true;
+    }
+    if (number.empty()) return std::nullopt;
+    const std::string text(number);
+    char* end = nullptr;
+    out.value = std::strtod(text.c_str(), &end);
+    if (end == text.c_str() || !std::isfinite(out.value)) return std::nullopt;
+    // A unit may follow the number after '=' ("5 uM"); a number alone must
+    // be all there is, so that "2nd" or "5x" is a name, not a value.
+    const std::string_view rest = trim(std::string_view(end));
+    if (!rest.empty() && (!unitAllowed || !std::isspace(static_cast<unsigned char>(*end)))) return std::nullopt;
+    return out;
+}
+
 bool is_v351_spreadsheet(std::string_view text) {
     for (auto line : split_lines(text)) {
         size_t i = 0;

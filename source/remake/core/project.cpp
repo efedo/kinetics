@@ -77,6 +77,7 @@ std::string format_project(const Project& p) {
         s += "enzyme = " + number(p.enzyme) + "\n";
         s += std::string("rate time = ") + time_unit_name(p.rateTime) + "\n";
     }
+    if (!p.levelName.empty()) s += "level name = " + one_line(p.levelName) + "\n";
     s += "x unit = " + one_line(p.xUnit) + "\n";
     s += "y unit = " + one_line(p.yUnit) + "\n";
     for (size_t j = 0; j < p.params.size() && j < def.params.size(); ++j) {
@@ -87,6 +88,7 @@ std::string format_project(const Project& p) {
     for (const auto& r : p.runs) {
         s += "\nrun = " + one_line(r.name) + "\n";
         s += std::string("fitted = ") + (r.fitted ? "1" : "0") + "\n";
+        if (r.level) s += "level = " + number(*r.level) + "\n";
         for (const auto& pt : r.points) s += number(pt.x) + ", " + number(pt.y) + "\n";
     }
     return s;
@@ -123,10 +125,11 @@ ProjectParse parse_project(std::string_view text) {
         std::string_view value;
         if (split_key(line, key, value)) {
             if (key == "run") {
-                p.runs.push_back(ProjectRun{std::string(value), {}, false});
+                p.runs.push_back(ProjectRun{std::string(value), {}, false, std::nullopt});
                 run = &p.runs.back();
             } else if (run) {
                 if (key == "fitted") run->fitted = to_int(value).value_or(0) != 0;
+                else if (key == "level") run->level = to_number(value);
             } else if (key == "format") {
                 if (to_int(value).value_or(0) > 2) {
                     out.error = "This analysis was saved by a newer version of Kinetics (format " + std::string(value) + ").";
@@ -153,6 +156,8 @@ ProjectParse parse_project(std::string_view text) {
             } else if (key == "rate time") {
                 for (auto u : {TimeUnit::Second, TimeUnit::Minute, TimeUnit::Hour})
                     if (value == time_unit_name(u)) p.rateTime = u;
+            } else if (key == "level name") {
+                p.levelName = std::string(value);
             } else if (key == "x unit") {
                 p.xUnit = std::string(value);
             } else if (key == "y unit") {
@@ -207,7 +212,7 @@ ProjectParse parse_project(std::string_view text) {
     for (size_t j = 0; match && j < params.size(); ++j) match = params[j].first == def.params[j].name;
     if (match)
         for (size_t j = 0; j < params.size(); ++j) p.params[j] = params[j].second;
-    if (p.runs.empty()) p.runs.push_back(ProjectRun{"Run 1", {}, false});
+    if (p.runs.empty()) p.runs.push_back(ProjectRun{"Run 1", {}, false, std::nullopt});
     out.project = std::move(p);
     return out;
 }

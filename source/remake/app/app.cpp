@@ -565,9 +565,10 @@ void App::clear_all_runs() {
         bool table, inRows, asImported;
         std::string calcInput;
         bool calcInputIsX;
+        std::string levelName;
     };
     auto before = std::make_shared<Saved>(Saved{runs_, current_, runsFile_, runsText_, runsTable_, runsInRows_,
-                                                runsAsImported_, calcInput_, calcInputIsX_});
+                                                runsAsImported_, calcInput_, calcInputIsX_, levelName_});
     replace_runs({});
     requestedTab_ = Tab::Runs;
     Notice n;
@@ -582,6 +583,7 @@ void App::clear_all_runs() {
         runsAsImported_ = before->asImported;
         calcInput_ = before->calcInput;
         calcInputIsX_ = before->calcInputIsX;
+        levelName_ = before->levelName;
         load_run(before->shown);
     };
     notice_ = std::move(n);  // after replace_runs, which dismisses messages
@@ -682,6 +684,7 @@ std::optional<int> App::report_run_number(int k) const {
 void App::replace_runs(std::vector<Run> runs) {
     if (runs.empty()) runs.push_back(new_run(1));
     runs_ = std::move(runs);
+    levelName_.clear();  // what replaces them says, if anything
     load_run(0);
     runsFile_.clear();
     runsText_.clear();
@@ -710,15 +713,28 @@ void App::new_analysis() {
 }
 
 // Runs from a parsed file of runs.
-static std::vector<Run> runs_from(const kin::SpreadsheetFile& f, bool negativeIsMissing, const std::string& source) {
+// Runs from a parsed file of runs. Headings such as "5" or "[I] = 5" give
+// each run its second concentration, and `levelName` the name they share
+// (empty when they give none, or differ).
+static std::vector<Run> runs_from(const kin::SpreadsheetFile& f, bool negativeIsMissing, const std::string& source,
+                                  std::string& levelName) {
     std::vector<Run> runs;
+    levelName.clear();
+    bool sameName = true, first = true;
     for (const auto& r : f.runs) {
         Run run;
         run.name = r.name.empty() ? "Run " + std::to_string(runs.size() + 1) : r.name;
         run.rows = rows_of(f.points(r, negativeIsMissing));
         run.source = source;
+        if (const auto level = kin::level_from_heading(r.name)) {
+            run.level = number_text(level->value);
+            if (first) levelName = level->name;
+            else if (level->name != levelName) sameName = false;
+            first = false;
+        }
         runs.push_back(std::move(run));
     }
+    if (!sameName) levelName.clear();
     return runs;
 }
 
@@ -741,9 +757,11 @@ void App::import_runs_file(const std::filesystem::path& path, bool ask, std::opt
         error(name + ": " + parsed.error, path.string());
         return;
     }
-    auto runs = runs_from(*parsed.file, import_.negativeIsMissing, name);
-    auto apply = [this, path, text = *text, table, runs = std::move(runs), model]() mutable {
+    std::string levelName;
+    auto runs = runs_from(*parsed.file, import_.negativeIsMissing, name, levelName);
+    auto apply = [this, path, text = *text, table, runs = std::move(runs), levelName, model]() mutable {
         replace_runs(std::move(runs));
+        levelName_ = levelName;
         if (model) set_model(*model);
         runsFile_ = path;
         runsText_ = std::move(text);
@@ -769,7 +787,9 @@ void App::reread_runs_file() {
     const auto file = runsFile_;
     auto text = std::move(runsText_);
     const bool table = runsTable_, rows = runsInRows_;
-    replace_runs(runs_from(*parsed.file, import_.negativeIsMissing, name));
+    std::string levelName;
+    replace_runs(runs_from(*parsed.file, import_.negativeIsMissing, name, levelName));
+    levelName_ = levelName;
     runsFile_ = file;
     runsText_ = std::move(text);
     runsTable_ = table;
@@ -797,10 +817,12 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
             run.name = r.name;
             run.rows = rows_of(r.points);
             run.source = path.filename().string();
+            if (r.level) run.level = number_text(*r.level);
             runs.push_back(std::move(run));
             fitted.push_back(r.fitted);
         }
         replace_runs(std::move(runs));
+        levelName_ = p.levelName;
         set_model(p.model);
         params_ = p.params;
         method_ = p.method;
@@ -844,10 +866,15 @@ void App::save_analysis(const std::filesystem::path& path) {
     p.weighting = weighting_;
     p.enzyme = enzyme();
     p.rateTime = rateTime_;
+    p.levelName = levelName_;
     p.xUnit = xUnit_;
     p.yUnit = yUnit_;
-    for (const auto& r : runs_)
-        p.runs.push_back(kin::ProjectRun{r.name, points_of(r.rows), r.analysis.has_value()});
+    for (const auto& r : runs_) {
+        double level = 0.0;
+        const bool hasLevel = parse_cell(r.level, level) == CellState::Number;
+        p.runs.push_back(kin::ProjectRun{r.name, points_of(r.rows), r.analysis.has_value(),
+                                         hasLevel ? std::optional<double>(level) : std::nullopt});
+    }
     if (!kin::write_text_file(path, kin::format_project(p), false)) {
         error("Can't write " + path.filename().string() + ".", path.string());
         return;

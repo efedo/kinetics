@@ -46,8 +46,8 @@ TEST_CASE(project_round_trip, "project: an analysis reads back as it was saved")
     p.maxIterations = 75;
     p.xUnit = "\xC2\xB5M";
     p.yUnit = "nmol/min";
-    p.runs = {{"WT", {{0.5, 0.474}, {1, 1.464}, {2, kNaN}, {kNaN, 3.0}, {0.1 + 0.2, 1.0 / 3.0}}, true},
-              {"Mutant, with = sign", {}, false}};
+    p.runs = {{"WT", {{0.5, 0.474}, {1, 1.464}, {2, kNaN}, {kNaN, 3.0}, {0.1 + 0.2, 1.0 / 3.0}}, true, std::nullopt},
+              {"Mutant, with = sign", {}, false, std::nullopt}};
     const auto text = format_project(p);
     const auto back = parse_project(text);
     CHECK(back.project.has_value());

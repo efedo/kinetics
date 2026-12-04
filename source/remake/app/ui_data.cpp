@@ -156,6 +156,28 @@ void App::draw_run_row() {
     ImGui::SameLine();
     if (ImGui::Button("+##addrun", ImVec2(ImGui::GetFrameHeight(), 0.0f))) add_run();
     ImGui::SetItemTooltip("Add a run, with an empty table");
+    draw_level_row();
+}
+
+bool App::levels_shown() const {
+    if (!levelName_.empty()) return true;
+    for (const auto& r : runs_)
+        if (!r.level.empty()) return true;
+    return false;
+}
+
+std::string App::level_heading() const { return levelName_.empty() ? "Level" : levelName_; }
+
+// The run's second concentration, when the runs differ in one.
+void App::draw_level_row() {
+    if (!levels_shown()) return;
+    const float fs = ImGui::GetFontSize();
+    field_label(level_heading() + " in this run");
+    ImGui::SetNextItemWidth(fs * 5.5f);
+    ImGui::InputTextWithHint("##runlevel", "none", &runs_[static_cast<size_t>(current_)].level,
+                             ImGuiInputTextFlags_CharsScientific);
+    item_tooltip("The concentration of what changes from run to run (named on the Runs tab), at which this "
+                 "run was measured: for example its inhibitor concentration. Saved with the analysis.");
 }
 
 void App::section_fold_heading(Section s, const char* title, bool& open, bool first) {

@@ -66,6 +66,16 @@ SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows = false)
 // than a table of runs.
 bool is_v351_spreadsheet(std::string_view text);
 
+// What a run's heading says it was measured at, when the runs differ in a
+// second concentration (an inhibitor's, say): a number alone ("5"), or a
+// name, '=' and a number ("[I] = 5", "[I]=5 uM", any unit after the number
+// ignored). Nothing for a heading such as "Run 2" or "WT".
+struct HeadingLevel {
+    std::string name;  // "[I]"; empty for a number alone
+    double value = 0.0;
+};
+std::optional<HeadingLevel> level_from_heading(std::string_view heading);
+
 // A table of runs, as parse_run_table reads it, for saving as a CSV file: a
 // heading row with the runs' names, then the concentrations in the first
 // column and each run's values in its own column. Runs measured at

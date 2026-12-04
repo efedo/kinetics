@@ -58,6 +58,19 @@ void App::draw_runs_tab() {
                      "log10(v) or Y values; only exactly -1 is then treated as missing. The file is read again.");
     }
 
+    // What the runs differ in, named here; each run's value is in the table.
+    // The column and the Data section's field follow once it has a name or
+    // a run has a value.
+    const bool levels = levels_shown();
+    if (levels || n > 1) {
+        field_label("Runs differ in");
+        ImGui::SetNextItemWidth(fs * 6.0f);
+        ImGui::InputTextWithHint("##levelname", "e.g. [I]", &levelName_);
+        item_tooltip("What changes from run to run, such as the inhibitor's concentration, [I]: its name here, and "
+                     "each run's value in the table. Saved with the analysis, and read from headings such as "
+                     "\"[I] = 5\" or \"5\" when runs are imported.");
+    }
+
     ImGui::Spacing();
     if (primary_button("Fit all runs")) fit_all_runs();
     ImGui::SetItemTooltip("Fit every run with the equation and options on the left (Alt+A). To fit one run, "
@@ -68,10 +81,12 @@ void App::draw_runs_tab() {
     const auto& def = kin::model_def(model_);
     std::vector<std::string> names;
     for (const auto& p : def.params) names.emplace_back(p.name);
-    const int cols = 4 + static_cast<int>(names.size());
+    const int cols = 4 + (levels ? 1 : 0) + static_cast<int>(names.size());
     int selectAt = -1, fitAt = -1, deleteAt = -1;
     if (ImGui::BeginTable("##runs", cols, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("Run");
+        const std::string heading = level_heading();
+        if (levels) ImGui::TableSetupColumn(heading.c_str());
         ImGui::TableSetupColumn("Points");
         ImGui::TableSetupColumn("Status");
         for (const auto& nm : names) ImGui::TableSetupColumn(nm.c_str());
@@ -83,17 +98,35 @@ void App::draw_runs_tab() {
             ImGui::TableNextColumn();
             if (ImGui::Selectable(run_label(k).c_str(), k == current_, ImGuiSelectableFlags_SpanAllColumns))
                 selectAt = k;
-            ImGui::SetItemTooltip("Click to show this run; right-click to fit, rename or delete it");
+            if (levels)
+                ImGui::SetItemTooltip("Click to show this run; right-click to fit, rename, set its %s or delete it",
+                                      heading.c_str());
+            else
+                ImGui::SetItemTooltip("Click to show this run; right-click to fit, rename or delete it");
             if (ImGui::BeginPopupContextItem("##runmenu")) {
                 if (ImGui::MenuItem("Fit this run")) fitAt = k;
                 ImGui::Separator();
                 field_label("Name");
                 ImGui::SetNextItemWidth(fs * 12.0f);
                 ImGui::InputText("##name", &runs_[static_cast<size_t>(k)].name);
+                // Its second concentration, edited like its name (a field in
+                // the row itself would sit over the row's click, which a
+                // touchscreen then misses).
+                if (levels) {
+                    field_label(heading);
+                    ImGui::SetNextItemWidth(fs * 6.0f);
+                    ImGui::InputTextWithHint("##level", "none", &runs_[static_cast<size_t>(k)].level,
+                                             ImGuiInputTextFlags_CharsScientific);
+                }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Delete this run", nullptr, false, n > 1)) deleteAt = k;
                 if (n < 2) ImGui::SetItemTooltip("An analysis keeps at least one run");
                 ImGui::EndPopup();
+            }
+
+            if (levels) {
+                ImGui::TableNextColumn();
+                ImGui::TextUnformatted(runs_[static_cast<size_t>(k)].level.c_str());
             }
 
             ImGui::TableNextColumn();

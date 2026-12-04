@@ -13,6 +13,7 @@
 
 #include "core/analysis.hpp"
 #include "core/mechanisms.hpp"
+#include "core/import.hpp"
 #include "core/project.hpp"
 #include "core/report.hpp"
 #include "core/stats.hpp"
@@ -330,7 +331,7 @@ TEST_CASE(v4_activation, "version 4: activation parameters and Q10 from an Arrhe
 TEST_CASE(v4_project, "version 4: saved analyses keep the new settings, and say when older versions can't read them") {
     Project p;
     p.params = default_param_settings(p.model);
-    p.runs.push_back({"A", {{1, 2}, {2, 3}}, true});
+    p.runs.push_back({"A", {{1, 2}, {2, 3}}, true, std::nullopt});
     // Nothing new: format 1, as before.
     std::string text = format_project(p);
     CHECK(text.find("format = 1\n") != std::string::npos);
@@ -388,4 +389,48 @@ TEST_CASE(v4_reports, "version 4: reports add kcat once the enzyme's concentrati
     req.weighting = Weighting::InverseY2;
     opt.format = ReportFormat::Long;
     CHECK(format_report(must_analyse(req), opt, ctx).find("Note: Fitted with weights 1/Y^2") != std::string::npos);
+}
+
+// ---------------------------------------------------------------------------
+// A second concentration for each run
+
+TEST_CASE(v4_heading_levels, "version 4: a run's second concentration from its heading") {
+    auto l = level_from_heading("5");
+    CHECK(l && l->name.empty() && l->value == 5.0);
+    l = level_from_heading("  0.25 ");
+    CHECK(l && l->value == 0.25);
+    l = level_from_heading("[I] = 5");
+    CHECK(l && l->name == "[I]" && l->value == 5.0);
+    l = level_from_heading("[I]=2.5 uM");
+    CHECK(l && l->name == "[I]" && l->value == 2.5);
+    l = level_from_heading("[B] = 1e-3");
+    CHECK(l && l->name == "[B]" && l->value == 1e-3);
+    l = level_from_heading("= 3");
+    CHECK(l && l->name.empty() && l->value == 3.0);
+    for (const char* none : {"Run 2", "WT", "", "[I] =", "[I] = none", "5x", "2nd", "[I] = 5x", "nan", "[I] = inf"})
+        CHECK(!level_from_heading(none).has_value());
+}
+
+TEST_CASE(v4_project_levels, "version 4: saved analyses keep each run's second concentration") {
+    Project p;
+    p.params = default_param_settings(p.model);
+    p.levelName = "[I]";
+    p.runs.push_back({"[I] = 0", {{1, 2}}, false, 0.0});
+    p.runs.push_back({"WT", {{1, 1.5}}, true, 2.5});
+    p.runs.push_back({"No level", {{1, 1}}, false, std::nullopt});
+    const std::string text = format_project(p);
+    // Older versions ignore both, and fit as before: format 1.
+    CHECK(text.find("format = 1\n") != std::string::npos);
+    CHECK(text.find("level name = [I]\n") != std::string::npos);
+    CHECK(text.find("run = WT\nfitted = 1\nlevel = 2.5\n") != std::string::npos);
+    const auto back = parse_project(text);
+    CHECK(back.project.has_value());
+    if (!back.project) return;
+    const auto& q = *back.project;
+    CHECK(q.levelName == "[I]");
+    CHECK(q.runs.size() == 3 && q.runs[0].level == 0.0 && q.runs[1].level == 2.5 && !q.runs[2].level);
+    CHECK(format_project(q) == text);
+    // A level that isn't a number is no level.
+    const auto odd = parse_project("Kinetics analysis\nrun = A\nlevel = lots\n1, 2\n");
+    CHECK(odd.project && !odd.project->runs[0].level && odd.project->runs[0].points.size() == 1);
 }
