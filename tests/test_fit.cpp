@@ -81,7 +81,8 @@ TEST_CASE(fit_default_settings, "fit: default settings copy the model bounds; h 
         const auto s = default_param_settings(def.id);
         CHECK(s.size() == def.params.size());
         for (size_t j = 0; j < s.size() && j < def.params.size(); ++j) {
-            CHECK(!s[j].fixed);
+            // Tight binding's [E]t is known: fixed, at the enzyme's concentration.
+            CHECK(s[j].fixed == (def.params[j].role == Role::EnzymeConc));
             CHECK(s[j].min == def.params[j].min && s[j].max == def.params[j].max);
             CHECK(s[j].value == (def.params[j].role == Role::HillCoeff ? 1.0 : 0.0));
         }

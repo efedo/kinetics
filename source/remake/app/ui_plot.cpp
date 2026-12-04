@@ -19,11 +19,11 @@ namespace {
 
 // A one-letter axis name reads badly, and rotated on the Y axis "v" looks
 // like ">", so the plain axes get a word; a unit follows it.
-std::string axis_label(const std::string& name, const std::string& unit) {
+std::string axis_label(const std::string& name, const std::string& unit, kin::Family family) {
     std::string word;
     if (name == "v") word = "velocity";
     else if (name == "[S]") word = "substrate";
-    else if (name == "[A]") word = "activator";
+    else if (name == "[A]") word = family == kin::Family::TwoSubstrates ? "substrate A" : "activator";
     else if (name == "[I]") word = "inhibitor";
     if (word.empty()) return unit.empty() ? name : name + " (" + unit + ")";
     return name + " (" + word + (unit.empty() ? "" : ", " + unit) + ")";
@@ -66,6 +66,13 @@ int point_under_mouse(const std::vector<double>& xs, const std::vector<double>& 
     return best;
 }
 
+// The colour of the nth level's points and curve.
+ImVec4 level_colour(size_t n, float fade) {
+    ImVec4 c = ImPlot::GetColormapColor(static_cast<int>(n % static_cast<size_t>(ImPlot::GetColormapSize())));
+    c.w *= fade;
+    return c;
+}
+
 // A ring around the point at (x, y), in plot coordinates.
 void ring(double x, double y) {
     ImPlot::GetPlotDrawList()->AddCircle(ImPlot::PlotToPixels(x, y), ImGui::GetFontSize() * 0.55f,
@@ -87,6 +94,7 @@ void App::point_tooltip(const kin::Analysis& a, int i) {
     ImGui::Separator();
     ImGui::Text("%s = %s%s", std::string(def.xName).c_str(), kin::fmt_g(a.data[k].x, 10).c_str(), xu.c_str());
     ImGui::Text("%s = %s%s", std::string(def.yName).c_str(), kin::fmt_g(a.data[k].y, 10).c_str(), yu.c_str());
+    if (k < a.z.size()) ImGui::Text("%s = %s", std::string(def.zName).c_str(), kin::fmt_g(a.z[k], 10).c_str());
     if (k < a.yhat.size() && k < a.resid.size()) {
         ImGui::TextDisabled("Fitted %s = %s, residual %s%s", std::string(def.yName).c_str(),
                             kin::fmt_g(a.yhat[k], 6).c_str(), a.resid[k] >= 0.0 ? "+" : "",
@@ -190,7 +198,8 @@ void App::draw_plot(const ImVec2& size) {
     const bool arrhenius = def.family == kin::Family::Arrhenius;
     const std::string xUnit = normal && !arrhenius ? xUnit_ : std::string();
     const std::string yUnit = normal && !arrhenius ? yUnit_ : std::string();
-    const std::string xLabel = axis_label(pd.xLabel, xUnit), yLabel = axis_label(pd.yLabel, yUnit);
+    const std::string xLabel = axis_label(pd.xLabel, xUnit, def.family),
+                      yLabel = axis_label(pd.yLabel, yUnit, def.family);
 
     // ImPlot ignores ImGui's global alpha, so out-of-date results are greyed
     // out here by fading the plot's own colours.
@@ -219,8 +228,14 @@ void App::draw_plot(const ImVec2& size) {
     };
 
     auto main_plot = [&](const ImVec2& plotSize) {
-        // No legend: the parameters are just above the graph.
-        if (!ImPlot::BeginPlot("##graph", plotSize, ImPlotFlags_NoTitle | ImPlotFlags_NoLegend)) return;
+        // No legend, as the parameters are just above the graph; but one for
+        // the levels of runs fitted together.
+        const bool levels = !pd.curves.empty() || !pd.pz.empty();
+        if (!ImPlot::BeginPlot("##graph", plotSize, ImPlotFlags_NoTitle | (levels ? 0 : ImPlotFlags_NoLegend))) return;
+        if (levels)
+            ImPlot::SetupLegend(def.family == kin::Family::Inactivation && plotType_ == kin::PlotType::Normal
+                                    ? ImPlotLocation_SouthWest
+                                    : ImPlotLocation_NorthWest);
         // With the residual strip below, the X axis's title goes under the
         // strip, and its numbers under both.
         ImPlot::SetupAxes(strip ? nullptr : xLabel.c_str(), yLabel.c_str());
@@ -239,7 +254,35 @@ void App::draw_plot(const ImVec2& size) {
         pts.MarkerSize = 4.5f;
         pts.LineColor = faded(palette().text);
         pts.MarkerFillColor = faded(palette().text);
-        ImPlot::PlotScatter("Data", pd.px.data(), pd.py.data(), static_cast<int>(pd.px.size()), pts);
+        if (!levels) {
+            ImPlot::PlotScatter("Data", pd.px.data(), pd.py.data(), static_cast<int>(pd.px.size()), pts);
+        } else {
+            // Each level's points and curve in its colour, under one name in
+            // the legend ("[I] = 5").
+            const std::string zName(def.zName);
+            std::vector<double> zs(pd.pz);
+            zs.erase(std::unique(zs.begin(), zs.end()), zs.end());
+            for (size_t n = 0; n < zs.size(); ++n) {
+                const std::string name = zName + " = " + kin::fmt_g(zs[n], 4);
+                const ImVec4 col = level_colour(n, fade);
+                std::vector<double> xs, ys;
+                for (size_t i = 0; i < pd.px.size() && i < pd.pz.size(); ++i)
+                    if (pd.pz[i] == zs[n]) {
+                        xs.push_back(pd.px[i]);
+                        ys.push_back(pd.py[i]);
+                    }
+                for (const auto& c : pd.curves)
+                    if (c.z == zs[n]) {
+                        ImPlotSpec line;
+                        line.LineColor = col;
+                        line.LineWeight = 2.0f;
+                        ImPlot::PlotLine(name.c_str(), c.x.data(), c.y.data(), static_cast<int>(c.x.size()), line);
+                    }
+                pts.LineColor = col;
+                pts.MarkerFillColor = col;
+                ImPlot::PlotScatter(name.c_str(), xs.data(), ys.data(), static_cast<int>(xs.size()), pts);
+            }
+        }
 
         if (numberPoints_) {
             ImPlotSpec label;
@@ -306,7 +349,26 @@ void App::draw_plot(const ImVec2& size) {
         pts.MarkerSize = 4.0f;
         pts.LineColor = faded(palette().text);
         pts.MarkerFillColor = faded(palette().text);
-        ImPlot::PlotScatter("Residual", xs.data(), ys.data(), static_cast<int>(xs.size()), pts);
+        if (a.z.empty()) {
+            ImPlot::PlotScatter("Residual", xs.data(), ys.data(), static_cast<int>(xs.size()), pts);
+        } else {
+            // In each level's colour, as on the graph.
+            std::vector<double> zs(a.z);
+            zs.erase(std::unique(zs.begin(), zs.end()), zs.end());
+            for (size_t n = 0; n < zs.size(); ++n) {
+                std::vector<double> lx, ly;
+                for (size_t i = 0; i < a.data.size() && i < a.resid.size(); ++i)
+                    if (a.z[i] == zs[n] && !(i < a.largeResidual.size() && a.largeResidual[i])) {
+                        lx.push_back(a.data[i].x);
+                        ly.push_back(a.resid[i]);
+                    }
+                const ImVec4 col = level_colour(n, fade);
+                pts.LineColor = col;
+                pts.MarkerFillColor = col;
+                ImPlot::PlotScatter(("##level" + std::to_string(n)).c_str(), lx.data(), ly.data(),
+                                    static_cast<int>(lx.size()), pts);
+            }
+        }
         // Residuals of 2 SDs or more, in amber.
         pts.LineColor = faded(palette().warning);
         pts.MarkerFillColor = faded(palette().warning);

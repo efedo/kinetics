@@ -142,6 +142,14 @@ std::vector<PlotType> available_plots(ModelId model) {
         case Family::Inhibition: return {P::Normal, P::Saturation, P::Job, P::Residual};
         case Family::Arrhenius: return {P::Normal, P::Arrhenius, P::Residual};
         case Family::Linear: return {P::Normal, P::LogLog, P::Residual};
+        // Each run's straight line on the double-reciprocal plot shows the
+        // kind of inhibition (or of two-substrate mechanism) by where the
+        // lines meet.
+        case Family::InhibitionMechanism:
+        case Family::TwoSubstrates: return {P::Normal, P::LineweaverBurk, P::Residual};
+        case Family::PhProfile:
+        case Family::Inactivation:
+        case Family::Progress: return {P::Normal, P::Residual};
     }
     return {P::Normal};  // GCOV_EXCL_LINE: every family is handled above
 }
@@ -207,9 +215,11 @@ PlotOptions default_plot_options(PlotType t, ModelId m) {
         if (t == PlotType::EadieHofstee) o.extendToXIntercept = o.extendToYAxis = false;
     } else if (f == Family::Inhibition) {
         if (t == PlotType::Job) o.extendToXIntercept = false;
-    } else if (f == Family::Arrhenius) {
+    } else if (f == Family::Arrhenius || f == Family::PhProfile) {
         o.extendToXIntercept = o.extendToYAxis = false;
-        o.includeOrigin = false;  // the origin is far from 1/T data
+        o.includeOrigin = false;  // the origin is far from 1/T, or pH, data
+    } else if (f == Family::Inactivation || f == Family::Progress) {
+        o.extendToXIntercept = false;
     }
     if (t == PlotType::Saturation) o.extendToXIntercept = false;
     if (t == PlotType::Residual) o.extendToXIntercept = o.extendToYAxis = false;
@@ -222,9 +232,11 @@ PlotData make_plot(const Analysis& a, PlotType t, const PlotOptions& opt) {
     pd.xLabel = plot_x_label(t, m);
     pd.yLabel = plot_y_label(t, m);
     const Ctx c = make_ctx(a);
+    const bool levels = !a.z.empty();
 
     for (size_t i = 0; i < a.data.size(); ++i) {
         const auto& pt = a.data[i];
+        if (levels) pd.pz.push_back(a.z[i]);
         if (t == PlotType::Residual) {
             pd.px.push_back(a.yhat[i]);
             pd.py.push_back(a.resid[i]);
@@ -250,35 +262,63 @@ PlotData make_plot(const Analysis& a, PlotType t, const PlotOptions& opt) {
             xs = std::min(xs, 0.0);
             xe = std::max(xe, 0.0);
         }
-        pd.xIntercept = x_intercept(t, c);
-        if (opt.extendToXIntercept && pd.xIntercept && std::isfinite(*pd.xIntercept)) {
-            xs = std::min(xs, *pd.xIntercept);
-            xe = std::max(xe, *pd.xIntercept);
+        // The levels, each once.
+        std::vector<double> zs(a.z);
+        zs.erase(std::unique(zs.begin(), zs.end()), zs.end());
+        if (!levels) {
+            pd.xIntercept = x_intercept(t, c);
+            if (opt.extendToXIntercept && pd.xIntercept && std::isfinite(*pd.xIntercept)) {
+                xs = std::min(xs, *pd.xIntercept);
+                xe = std::max(xe, *pd.xIntercept);
+            }
+        } else if (t == PlotType::LineweaverBurk && opt.extendToXIntercept && xlo < xhi) {
+            // Each level's line, which is straight, out to where it meets
+            // Y = 0, so that one sees where the lines cross; not when that
+            // is far beyond the data (lines all but parallel).
+            for (double z : zs) {
+                const double y1 = ty(t, c, 1.0 / xlo, evaluate(m, 1.0 / xlo, z, c.p));
+                const double y2 = ty(t, c, 1.0 / xhi, evaluate(m, 1.0 / xhi, z, c.p));
+                const double slope = (y2 - y1) / (xhi - xlo);
+                const double x0 = xlo - y1 / slope;
+                if (std::isfinite(x0) && slope > 0.0 && x0 > xlo - 20.0 * (xhi - xlo)) xs = std::min(xs, x0);
+            }
         }
         const double dataYSpan = std::max(yhi - ylo, std::fabs(yhi) * 1e-3 + 1e-300);
         double cylo = INFINITY, cyhi = -INFINITY, cxlo = INFINITY, cxhi = -INFINITY;
-        for (int k = 0; k < kCurveSamples; ++k) {
-            const double X = xs + (xe - xs) * k / (kCurveSamples - 1);
-            double x, y;
-            if (t == PlotType::EadieHofstee) {
-                y = X;
-                const auto inv = inverse(m, y, c.p);
-                x = inv ? *inv : kNaN;
-            } else {
-                x = inverse_x(t, c, X);
-                y = std::isfinite(x) ? evaluate(m, x, c.p) : kNaN;
+        auto sample = [&](double z, std::vector<double>& outX, std::vector<double>& outY) {
+            for (int k = 0; k < kCurveSamples; ++k) {
+                const double X = xs + (xe - xs) * k / (kCurveSamples - 1);
+                double x, y;
+                if (t == PlotType::EadieHofstee) {
+                    y = X;
+                    const auto inv = inverse(m, y, c.p);
+                    x = inv ? *inv : kNaN;
+                } else {
+                    x = inverse_x(t, c, X);
+                    y = std::isfinite(x) ? evaluate(m, x, z, c.p) : kNaN;
+                }
+                double cx = std::isfinite(x) && std::isfinite(y) ? tx(t, c, x, y) : kNaN;
+                double cy = std::isfinite(cx) ? ty(t, c, x, y) : kNaN;
+                if (!std::isfinite(cy)) cx = cy = kNaN;
+                outX.push_back(cx);
+                outY.push_back(cy);
+                // Let the curve widen the axes, but not without limit where
+                // it runs off towards an asymptote.
+                if (std::isfinite(cy) && cy > ylo - 2.0 * dataYSpan && cy < yhi + 2.0 * dataYSpan) {
+                    include(cy, cylo, cyhi);
+                    include(cx, cxlo, cxhi);
+                }
             }
-            double cx = std::isfinite(x) && std::isfinite(y) ? tx(t, c, x, y) : kNaN;
-            double cy = std::isfinite(cx) ? ty(t, c, x, y) : kNaN;
-            if (!std::isfinite(cy)) cx = cy = kNaN;
-            pd.cx.push_back(cx);
-            pd.cy.push_back(cy);
-            // Let the curve widen the axes, but not without limit where it
-            // runs off towards an asymptote.
-            if (std::isfinite(cy) && cy > ylo - 2.0 * dataYSpan && cy < yhi + 2.0 * dataYSpan) {
-                include(cy, cylo, cyhi);
-                include(cx, cxlo, cxhi);
+        };
+        if (levels) {
+            for (double z : zs) {
+                PlotData::Curve curve;
+                curve.z = z;
+                sample(z, curve.x, curve.y);
+                pd.curves.push_back(std::move(curve));
             }
+        } else {
+            sample(0.0, pd.cx, pd.cy);
         }
         include(cylo, ylo, yhi);
         include(cyhi, ylo, yhi);

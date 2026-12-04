@@ -43,6 +43,15 @@ struct PlotData {
     std::vector<double> px, py;   // transformed data (NaN where undefined)
     std::vector<int> labels;      // 1-based point numbers
     std::vector<double> cx, cy;   // fitted curve; NaN separates segments
+    // With an equation that has a second variable: each point's level, and
+    // a fitted curve for each level, in order of level (cx and cy are then
+    // empty).
+    std::vector<double> pz;
+    struct Curve {
+        double z = 0.0;
+        std::vector<double> x, y;
+    };
+    std::vector<Curve> curves;
     std::optional<double> xIntercept;  // where the curve meets Y = 0, in plot units
     bool zeroLine = false;        // draw Y = 0 (residual plot)
     // Axis extents with a margin (including the origin when requested).

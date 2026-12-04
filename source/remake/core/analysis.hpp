@@ -41,6 +41,12 @@ struct AnalysisRequest {
     // rates, for kcat; 0 for none. And the time unit of the rates.
     double enzyme = 0.0;
     TimeUnit rateTime = TimeUnit::Minute;
+    // For Ki from an inhibitor's I50 (Cheng-Prusoff): the substrate's
+    // concentration in the assays and its Km, in the units of [I]; 0 for none.
+    double assaySubstrate = 0.0, assayKm = 0.0;
+    // For the equations with a second variable: each point's (the run's
+    // level), one per entry of data.
+    std::vector<double> z;
 };
 
 struct ParamRow {
@@ -71,7 +77,8 @@ struct BoundHit {
 
 struct Analysis {
     AnalysisRequest request;      // parameters as actually used
-    std::vector<Point> data;      // valid points sorted by x, then y
+    std::vector<Point> data;      // valid points sorted by x, then y (by z, then x, with z)
+    std::vector<double> z;        // each point's second variable, with an equation that has one
     double xMin = 0, xMax = 0, yMin = 0, yMax = 0;
     FitResult fit;                // for linear regression: filled from `linear`
     std::optional<LinearRegression> linear;
@@ -116,6 +123,40 @@ struct AnalysisOutcome {
 };
 
 AnalysisOutcome analyse(const AnalysisRequest& request);
+
+// Rival equations fitted to the same data, with the same weights: how well
+// each fits for its number of constants (AICc and Akaike weights), and the
+// extra sum of squares F test of each against the more general ones it is a
+// special case of.
+struct EquationComparison {
+    struct FTest {
+        ModelId against;
+        double f = 0.0, p = 1.0;
+        int dfn = 0, dfd = 0;
+        // The special case is on the edge of the general equation's range
+        // (a constant zero or infinite), where P is conservative.
+        bool edge = false;
+    };
+    struct Row {
+        ModelId model;
+        std::optional<Analysis> analysis;  // none if the fit failed
+        std::string error;
+        double deltaAicc = std::numeric_limits<double>::quiet_NaN();
+        double akaikeWeight = std::numeric_limits<double>::quiet_NaN();
+        std::vector<FTest> tests;
+    };
+    std::vector<Row> rows;  // best (lowest AICc) first; failed fits last
+};
+// The equations an equation is compared with, itself included (for
+// example the four kinds of inhibition); just itself when there are none.
+std::vector<ModelId> rival_equations(ModelId model);
+// `request` with each rival in turn as its equation, with its default
+// settings (the chosen one keeps the request's).
+EquationComparison compare_equations(const AnalysisRequest& request);
+// The special case of `model` that its constant `param` at the upper (or
+// lower) bound of its range stands for: Kiu at its upper bound is
+// competitive inhibition, say. None if there is none.
+std::optional<ModelId> special_case_at_bound(ModelId model, int param, bool upper);
 
 // Valid points sorted by x then y.
 std::vector<Point> clean_data(const std::vector<Point>& data);

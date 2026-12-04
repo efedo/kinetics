@@ -273,10 +273,15 @@ LinearRegression regression_through_point(std::span<const Point> data, double in
 }
 
 ResidualTests residual_tests(ModelId model, std::span<const Point> data, std::span<const double> p) {
+    std::vector<double> r;
+    for (const auto& g : group_by_x(data)) r.push_back(g.meanY - evaluate(model, g.x, p));
+    return residual_tests(r);
+}
+
+ResidualTests residual_tests(std::span<const double> residuals) {
     ResidualTests rt;
     char last = ' ';
-    for (const auto& g : group_by_x(data)) {
-        const double z = g.meanY - evaluate(model, g.x, p);
+    for (const double z : residuals) {
         if (z > 0.0) {
             ++rt.positives;
             rt.sequence += '+';

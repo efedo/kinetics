@@ -147,17 +147,57 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
     if (a.request.params.size() != def.params.size()) a.request.params = default_param_settings(model);
     auto& params = a.request.params;
 
-    a.data = clean_data(request.data);
+    const bool levels = uses_level(model);
+    if (levels) {
+        // Each point with its run's level, in order of level, then x.
+        struct P3 {
+            double x, y, z;
+        };
+        std::vector<P3> pts;
+        for (size_t i = 0; i < request.data.size(); ++i) {
+            const double z = i < request.z.size() ? request.z[i] : NAN;
+            if (std::isfinite(request.data[i].x) && std::isfinite(request.data[i].y) && std::isfinite(z))
+                pts.push_back({request.data[i].x, request.data[i].y, z});
+        }
+        std::sort(pts.begin(), pts.end(), [](const P3& p, const P3& q) {
+            return p.z < q.z || (p.z == q.z && (p.x < q.x || (p.x == q.x && p.y < q.y)));
+        });
+        for (const auto& p : pts) {
+            a.data.push_back({p.x, p.y});
+            a.z.push_back(p.z);
+        }
+    } else {
+        a.data = clean_data(request.data);
+    }
     if (a.data.empty()) {
-        out.error = "No data entered.";
+        out.error = levels ? "No data with " + std::string(def.zName) + " entered: give each run its " +
+                                 std::string(def.zName) + " (Runs tab)."
+                           : "No data entered.";
         return out;
     }
-    a.xMin = a.data.front().x;
-    a.xMax = a.data.back().x;
+    a.xMin = a.xMax = a.data.front().x;
     a.yMin = a.yMax = a.data.front().y;
     for (const auto& pt : a.data) {
+        a.xMin = std::min(a.xMin, pt.x);
+        a.xMax = std::max(a.xMax, pt.x);
         a.yMin = std::min(a.yMin, pt.y);
         a.yMax = std::max(a.yMax, pt.y);
+    }
+    if (levels) {
+        // How many runs (levels) the equation needs to tell its constants apart.
+        std::vector<double> distinct(a.z);
+        std::sort(distinct.begin(), distinct.end());
+        distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+        const size_t need = model == ModelId::ProgressCurve ? 1 : 2;
+        if (distinct.size() < need) {
+            out.error = def.shortName.data() + std::string(" needs runs at two or more ") + std::string(def.zName) +
+                        ": give each run its " + std::string(def.zName) + " (Runs tab).";
+            return out;
+        }
+        if (model == ModelId::ProgressCurve && distinct.front() <= 0.0) {
+            out.error = "Every progress curve needs its starting [S]0, above 0 (Runs tab).";
+            return out;
+        }
     }
 
     // A fixed v0 is taken from the velocity measured without effector when
@@ -177,12 +217,24 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         }
     }
 
+    // Tight binding needs the enzyme's concentration: its fixed [E]t, or
+    // the one given under the equation.
+    if (const auto ie = param_index(model, Role::EnzymeConc)) {
+        auto& e = params[static_cast<size_t>(*ie)];
+        if (e.fixed && !(e.value > 0.0) && request.enzyme > 0.0) e.value = request.enzyme;
+        if (e.fixed && !(e.value > 0.0)) {
+            out.error = "Tight-binding inhibition needs the enzyme's concentration, in the units of [I]: enter "
+                        "[E]t under the equation.";
+            return out;
+        }
+    }
+
     const int nFree = free_param_count(model, params);
     const int n = static_cast<int>(a.data.size());
 
     // Weights (not for linear regression, which v3.51 solved directly).
     if (request.weighting != Weighting::None && def.family != Family::Linear) {
-        a.weights = point_weights(a.data, request.weighting, &out.error);
+        a.weights = point_weights(a.data, request.weighting, &out.error, a.z);
         if (a.weights.empty()) return out;
     }
 
@@ -217,8 +269,9 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
             return out;
         }
         std::vector<double> start;
-        if (request.guess == GuessMode::Automatic) {
-            start = automatic_guess(model, a.data, params);
+        const bool automatic = request.guess == GuessMode::Automatic;
+        if (automatic) {
+            start = automatic_guess(model, a.data, a.z, params);
         } else {
             for (const auto& s : params) start.push_back(std::clamp(s.value, s.min, s.max));
         }
@@ -228,7 +281,33 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         so.method = request.method;
         so.maxIterations = request.maxIterations;
         so.weights = a.weights;
+        so.z = a.z;
         a.fit = fit_nonlinear(model, a.data, start, params, so);
+        // Version 4's equations, from automatic estimates, are fitted from
+        // several starts around them as well (each free constant a quarter,
+        // once or four times its estimate; a pKa one unit either way), so
+        // that a poor estimate or a local minimum does not decide the result.
+        if (automatic && static_cast<int>(model) > static_cast<int>(ModelId::SubstrateInhibition)) {
+            std::vector<size_t> free;
+            for (size_t j = 0; j < params.size(); ++j)
+                if (!params[j].fixed) free.push_back(j);
+            int combos = 1;
+            for (size_t k = 0; k < free.size(); ++k) combos *= 3;
+            for (int c = 1; c < combos; ++c) {
+                auto s = start;
+                int code = c;
+                for (size_t k = 0; k < free.size(); ++k, code /= 3) {
+                    const int step = code % 3 - 1;  // -1, 0 or +1
+                    const size_t j = free[k];
+                    if (def.params[j].role == Role::Pka) s[j] += step;
+                    else s[j] *= std::pow(4.0, step);
+                }
+                auto f = fit_nonlinear(model, a.data, s, params, so);
+                const bool better = f.status != FitStatus::Failed &&
+                                    (a.fit.status == FitStatus::Failed || f.sse < a.fit.sse * (1.0 - 1e-9));
+                if (better) a.fit = std::move(f);
+            }
+        }
         if (a.fit.status == FitStatus::Failed) {
             out.error = a.fit.message;
             return out;
@@ -240,7 +319,7 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
     a.resid.resize(a.data.size());
     a.largeResidual.resize(a.data.size());
     for (size_t i = 0; i < a.data.size(); ++i) {
-        a.yhat[i] = evaluate(model, a.data[i].x, a.fit.p);
+        a.yhat[i] = evaluate(model, a.data[i].x, levels ? a.z[i] : 0.0, a.fit.p);
         a.resid[i] = a.data[i].y - a.yhat[i];
         // A perfect fit (SD 0) has no outliers; v3.51 flagged every point.
         // With weights, the residual counts in proportion to sqrt(weight).
@@ -266,7 +345,21 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         if (n - k - 1 > 0)
             a.aicc = n * std::log(std::max(a.fit.sse, 1e-300) / n) + 2.0 * k + 2.0 * k * (k + 1) / (n - k - 1);
     }
-    a.residualTests = residual_tests(model, a.data, a.fit.p);
+    if (levels) {
+        // One sign per point (replicates averaged), run by run in order of
+        // level, then x.
+        std::vector<double> r;
+        for (size_t i = 0; i < a.data.size();) {
+            size_t j = i;
+            double sum = 0.0;
+            while (j < a.data.size() && a.data[j].x == a.data[i].x && a.z[j] == a.z[i]) sum += a.resid[j++];
+            r.push_back(sum / static_cast<double>(j - i));
+            i = j;
+        }
+        a.residualTests = residual_tests(r);
+    } else {
+        a.residualTests = residual_tests(model, a.data, a.fit.p);
+    }
     a.description = model_description(model, params);
 
     if (!a.weights.empty())
@@ -341,19 +434,174 @@ std::vector<ParamRow> Analysis::derived_quantities() const {
         }
         return rows;
     }
+    // A ratio a/b of two constants, with its SD.
+    auto ratio_row = [&](const std::string& name, int i, int j, double scale, const std::string& unit,
+                         const std::string& about) {
+        const double a = p[static_cast<size_t>(i)], b = p[static_cast<size_t>(j)], value = a / b * scale;
+        const double rel = variance(i, i) / (a * a) + variance(j, j) / (b * b) - 2.0 * variance(i, j) / (a * b);
+        add(name, value, value * value * rel, unit, about);
+    };
+    // Ki from the I50 (or the apparent Ki of tight binding), given the
+    // assays' [S] and Km: Cheng-Prusoff.
+    const bool i50 = m == ModelId::InhibitionLinear || m == ModelId::InhibitionI50 || m == ModelId::TightBinding;
+    if (i50 && request.assaySubstrate > 0.0 && request.assayKm > 0.0) {
+        const int k = *param_index(m, Role::HalfSat);
+        const std::string name(model_def(m).params[static_cast<size_t>(k)].name);
+        const double r = request.assaySubstrate / request.assayKm, k0 = p[static_cast<size_t>(k)];
+        add("Ki if competitive", k0 / (1.0 + r), variance(k, k) / ((1.0 + r) * (1.0 + r)), "{x}",
+            name + " / (1 + [S]/Km), Cheng-Prusoff: for a competitive inhibitor");
+        add("Ki if uncompetitive", k0 / (1.0 + 1.0 / r), variance(k, k) / ((1.0 + 1.0 / r) * (1.0 + 1.0 / r)), "{x}",
+            name + " / (1 + Km/[S]): for an uncompetitive inhibitor (a noncompetitive one's Ki is the " + name + ")");
+    }
+    switch (m) {
+    case ModelId::TightBinding:
+        // Half the rate is left at [I] = Ki,app + [E]t/2.
+        add("IC50", p[0] + 0.5 * p[2], variance(0, 0) + 0.25 * variance(2, 2) + variance(0, 2), "{x}",
+            "Ki,app + [E]t/2: the [I] that halves the rate");
+        break;
+    case ModelId::PhBell:
+        add("pH optimum", 0.5 * (p[0] + p[1]), 0.25 * (variance(0, 0) + variance(1, 1) + 2.0 * variance(0, 1)), "",
+            "(pKa1 + pKa2)/2, where the rate is highest");
+        break;
+    case ModelId::Inactivation:
+        ratio_row("kinact/KI", 0, 1, 1.0, "", "The second-order rate constant of inactivation");
+        break;
+    case ModelId::ProgressCurve: {
+        // The initial rate of each curve: Vmax [S]0 / (Km + [S]0).
+        std::vector<double> starts(z);
+        std::sort(starts.begin(), starts.end());
+        starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
+        for (double s0 : starts) {
+            const double d = p[0] + s0, v0 = p[1] * s0 / d;
+            const double gk = -p[1] * s0 / (d * d), gv = s0 / d;
+            add("v0 at [S]0 = " + fmt_g(s0), v0,
+                gk * gk * variance(0, 0) + gv * gv * variance(1, 1) + 2.0 * gk * gv * variance(0, 1), "",
+                "The initial rate, Vmax [S]0 / (Km + [S]0)");
+        }
+        break;
+    }
+    default: break;
+    }
+
     const auto iV = param_index(m, Role::Vmax);
     if (!(e > 0.0) || !iV) return rows;
     const int v = *iV;
     const double vmax = p[static_cast<size_t>(v)];
     add("kcat", vmax / e * perSecond, variance(v, v) * std::pow(perSecond / e, 2), "1/s", "Vmax / [E]t" + per);
-    // kcat/Km, the specificity constant, where Km is one.
-    if (m != ModelId::MichaelisMenten && m != ModelId::SubstrateInhibition) return rows;
-    const int k = *param_index(m, Role::HalfSat);
-    const double km = p[static_cast<size_t>(k)];
-    const double value = vmax / (km * e) * perSecond;
-    const double rel = variance(v, v) / (vmax * vmax) + variance(k, k) / (km * km) - 2.0 * variance(v, k) / (vmax * km);
-    add("kcat/Km", value, value * value * rel, "1/s per {x}", "Vmax / (Km [E]t)" + per);
+    // kcat over each Km: the specificity constants.
+    const auto& def = model_def(m);
+    const bool hasKm = m == ModelId::MichaelisMenten || m == ModelId::SubstrateInhibition ||
+                       def.family == Family::InhibitionMechanism || def.family == Family::TwoSubstrates ||
+                       m == ModelId::ProgressCurve;
+    if (!hasKm) return rows;
+    for (size_t k = 0; k < def.params.size(); ++k) {
+        const Role r = def.params[k].role;
+        if (r != Role::HalfSat && r != Role::SecondHalfSat) continue;
+        const std::string km(def.params[k].name);
+        ratio_row("kcat/" + km, v, static_cast<int>(k), perSecond / e,
+                  r == Role::HalfSat ? "1/s per {x}" : "1/s per unit of " + std::string(def.zName),
+                  "Vmax / (" + km + " [E]t)" + per);
+    }
     return rows;
+}
+
+namespace {
+
+// The equations compared with one another.
+const std::vector<std::vector<ModelId>>& rival_groups() {
+    using M = ModelId;
+    static const std::vector<std::vector<ModelId>> groups = {
+        {M::MichaelisMenten, M::SubstrateInhibition, M::HillGt0},
+        {M::Competitive, M::Uncompetitive, M::Noncompetitive, M::MixedInhibition},
+        {M::PingPong, M::Sequential},
+        {M::InhibitionLinear, M::TightBinding},
+        {M::PhBell, M::PhAcidLimb, M::PhAlkalineLimb},
+    };
+    return groups;
+}
+
+// Special cases of more general equations, for the F test: (special,
+// general, on the edge of the general one's range, and if so the general
+// one's constant that is at the edge, and whether at its upper end).
+struct Nesting {
+    ModelId special, general;
+    bool edge;
+    int param = -1;
+    bool upper = false;
+};
+constexpr Nesting kNestings[] = {
+    {ModelId::MichaelisMenten, ModelId::SubstrateInhibition, true, 1, true},  // Ksi infinite
+    {ModelId::MichaelisMenten, ModelId::HillGt0, false},                      // h = 1
+    {ModelId::Competitive, ModelId::MixedInhibition, true, 2, true},          // Kiu infinite
+    {ModelId::Uncompetitive, ModelId::MixedInhibition, true, 1, true},        // Kic infinite
+    {ModelId::Noncompetitive, ModelId::MixedInhibition, false},               // Kic = Kiu
+    {ModelId::PingPong, ModelId::Sequential, true, 0, false},                 // KiA = 0
+    {ModelId::PhAcidLimb, ModelId::PhBell, true, 1, true},                    // pKa2 infinite
+    {ModelId::PhAlkalineLimb, ModelId::PhBell, true, 0, false},               // pKa1 minus infinity
+};
+
+}  // namespace
+
+std::optional<ModelId> special_case_at_bound(ModelId model, int param, bool upper) {
+    for (const auto& n : kNestings)
+        if (n.edge && n.general == model && n.param == param && n.upper == upper) return n.special;
+    return std::nullopt;
+}
+
+std::vector<ModelId> rival_equations(ModelId model) {
+    for (const auto& g : rival_groups())
+        if (std::find(g.begin(), g.end(), model) != g.end()) return g;
+    return {model};
+}
+
+EquationComparison compare_equations(const AnalysisRequest& request) {
+    EquationComparison out;
+    for (ModelId m : rival_equations(request.model)) {
+        EquationComparison::Row row;
+        row.model = m;
+        AnalysisRequest r = request;
+        r.model = m;
+        if (m != request.model) {
+            r.params = default_param_settings(m);
+            r.guess = GuessMode::Automatic;
+        }
+        auto outcome = analyse(r);
+        row.analysis = std::move(outcome.analysis);
+        row.error = std::move(outcome.error);
+        out.rows.push_back(std::move(row));
+    }
+    for (auto& row : out.rows) {
+        if (!row.analysis) continue;
+        for (const auto& n : kNestings) {
+            if (n.special != row.model) continue;
+            for (const auto& other : out.rows) {
+                if (other.model != n.general || !other.analysis) continue;
+                const auto& s = row.analysis->fit;
+                const auto& g = other.analysis->fit;
+                EquationComparison::FTest t{n.general, 0.0, 1.0, s.dof - g.dof, g.dof, n.edge};
+                if (t.dfn <= 0 || t.dfd <= 0 || !(g.sse > 0.0)) continue;
+                t.f = std::max(0.0, (s.sse - g.sse) / t.dfn) / (g.sse / t.dfd);
+                t.p = f_upper_p(t.f, t.dfn, t.dfd);
+                row.tests.push_back(t);
+            }
+        }
+    }
+    // Best first; a fit without an AICc, or none at all, goes last.
+    auto aicc = [](const EquationComparison::Row& r) { return r.analysis ? r.analysis->aicc : NAN; };
+    std::stable_sort(out.rows.begin(), out.rows.end(), [&](const auto& a, const auto& b) {
+        const bool na = std::isnan(aicc(a)), nb = std::isnan(aicc(b));
+        if (na != nb) return nb;
+        return !na && aicc(a) < aicc(b);
+    });
+    double sum = 0.0;
+    const double best = out.rows.empty() ? NAN : aicc(out.rows.front());
+    for (auto& row : out.rows) {
+        row.deltaAicc = aicc(row) - best;
+        if (std::isfinite(row.deltaAicc)) sum += std::exp(-0.5 * row.deltaAicc);
+    }
+    for (auto& row : out.rows)
+        if (std::isfinite(row.deltaAicc)) row.akaikeWeight = std::exp(-0.5 * row.deltaAicc) / sum;
+    return out;
 }
 
 std::vector<BoundHit> Analysis::parameters_at_bounds() const {
@@ -398,7 +646,9 @@ std::vector<std::string> Analysis::interpretation() const {
         }
         return out;
     }
-    if (def.family == Family::Arrhenius) return out;
+    if (def.family == Family::Arrhenius || def.family == Family::PhProfile || def.family == Family::Inactivation ||
+        def.family == Family::Progress)
+        return out;
 
     const auto iK = param_index(m, Role::HalfSat);
     const auto iV = param_index(m, Role::Vmax);

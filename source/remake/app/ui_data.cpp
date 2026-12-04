@@ -46,6 +46,22 @@ constexpr EquationInfo kEquations[] = {
      false},
     {kin::ModelId::InhibitionK50, "Non-linear inhibition (K50)", "v falling to a floor (vmin). Gives the mid-point K50.",
      false},
+    {kin::ModelId::TightBinding, "Tight-binding inhibition",
+     "Linear inhibition when [I] is near [E]t (Morrison). Needs [E]t.", false},
+    {kin::ModelId::MixedInhibition, "Mixed inhibition", "v against [S], a run at each [I]. Gives Kic and Kiu.", true},
+    {kin::ModelId::Competitive, "Competitive inhibition", "[I] raises the apparent Km only. Gives Kic.", false},
+    {kin::ModelId::Uncompetitive, "Uncompetitive inhibition", "[I] lowers Vmax and Km alike. Gives Kiu.", false},
+    {kin::ModelId::Noncompetitive, "Noncompetitive inhibition", "[I] lowers Vmax only (Kic = Kiu). Gives Ki.", false},
+    {kin::ModelId::Sequential, "Sequential", "v against [A], a run at each [B]: via a ternary complex.", true},
+    {kin::ModelId::PingPong, "Ping-pong", "As above, with no ternary complex: parallel reciprocal lines.", false},
+    {kin::ModelId::PhBell, "pH profile (bell)", "v against pH, rising then falling. Gives pKa1 and pKa2.", true},
+    {kin::ModelId::PhAcidLimb, "pH profile (acid limb)", "v against pH, rising to a plateau. Gives pKa1.", false},
+    {kin::ModelId::PhAlkalineLimb, "pH profile (alkaline limb)", "v against pH, falling from a plateau. Gives pKa2.",
+     false},
+    {kin::ModelId::Inactivation, "Time-dependent inactivation",
+     "Activity against time, a run at each [I]. Gives kinact and KI.", false},
+    {kin::ModelId::ProgressCurve, "Progress curves", "Product against time, a run at each [S]0. Gives Km and Vmax.",
+     false},
     {kin::ModelId::Arrhenius, "Arrhenius", "log10(v) against temperature in \xC2\xB0" "C. Gives Ea.", false},
     {kin::ModelId::Linear, "Linear regression", "A straight line, Y against X.", false},
 };
@@ -65,6 +81,11 @@ constexpr EquationGroup kGroups[] = {
     {"Substrate saturation", kin::Family::MichaelisMenten, kin::Family::Hill},
     {"Activators", kin::Family::Activation, kin::Family::Activation},
     {"Inhibitors", kin::Family::Inhibition, kin::Family::Inhibition},
+    {"Kinds of inhibition: runs at several [I], fitted together", kin::Family::InhibitionMechanism,
+     kin::Family::InhibitionMechanism},
+    {"Two substrates: runs at several [B], fitted together", kin::Family::TwoSubstrates, kin::Family::TwoSubstrates},
+    {"pH", kin::Family::PhProfile, kin::Family::PhProfile},
+    {"Time courses: runs fitted together", kin::Family::Inactivation, kin::Family::Progress},
     {"Other", kin::Family::Arrhenius, kin::Family::Linear},
 };
 
@@ -86,6 +107,22 @@ double thumbnail_y(kin::ModelId id, double x) {
     case M::InhibitionK50: return 0.95 - 0.7 * h2;
     case M::Arrhenius: return 0.1 + 0.8 * std::pow(x / 4.0, 1.4);
     case M::Linear: return 0.1 + 0.8 * x / 4.0;
+    case M::TightBinding: {
+        // Morrison's curve: nearly straight down to [I] = [E]t, then a tail.
+        const double e = 1.6, k = 0.05, b = e + x + k;
+        return 0.95 * (1.0 - (b - std::sqrt(b * b - 4.0 * e * x)) / (2.0 * e));
+    }
+    case M::Competitive: return 0.95 * x / (1.4 + x);
+    case M::Uncompetitive: return 0.6 * x / (0.3 + x);
+    case M::Noncompetitive: return 0.6 * x / (0.6 + x);
+    case M::MixedInhibition: return 0.75 * x / (1.0 + x);
+    case M::PingPong:
+    case M::Sequential: return 0.9 * x / (0.8 + x);
+    case M::PhBell: return 1.0 / (1.0 + std::pow(10.0, 1.0 - 1.6 * x) + std::pow(10.0, 1.6 * x - 5.4));
+    case M::PhAcidLimb: return 0.95 / (1.0 + std::pow(10.0, 2.5 - 1.6 * x));
+    case M::PhAlkalineLimb: return 0.95 / (1.0 + std::pow(10.0, 1.6 * x - 4.0));
+    case M::Inactivation: return 0.95 * std::exp(-0.7 * x);
+    case M::ProgressCurve: return 0.9 * (1.0 - std::exp(-0.9 * x));
     }
     return 0.0;
 }
@@ -160,13 +197,17 @@ void App::draw_run_row() {
 }
 
 bool App::levels_shown() const {
-    if (!levelName_.empty()) return true;
+    if (!levelName_.empty() || kin::uses_level(model_)) return true;
     for (const auto& r : runs_)
         if (!r.level.empty()) return true;
     return false;
 }
 
-std::string App::level_heading() const { return levelName_.empty() ? "Level" : levelName_; }
+std::string App::level_heading() const {
+    if (!levelName_.empty()) return levelName_;
+    // The equation's name for it, when it has one.
+    return kin::uses_level(model_) ? std::string(kin::model_def(model_).zName) : "Level";
+}
 
 // The run's second concentration, when the runs differ in one.
 void App::draw_level_row() {
@@ -174,10 +215,15 @@ void App::draw_level_row() {
     const float fs = ImGui::GetFontSize();
     field_label(level_heading() + " in this run");
     ImGui::SetNextItemWidth(fs * 5.5f);
-    ImGui::InputTextWithHint("##runlevel", "none", &runs_[static_cast<size_t>(current_)].level,
-                             ImGuiInputTextFlags_CharsScientific);
-    item_tooltip("The concentration of what changes from run to run (named on the Runs tab), at which this "
-                 "run was measured: for example its inhibitor concentration. Saved with the analysis.");
+    if (ImGui::InputTextWithHint("##runlevel", "none", &runs_[static_cast<size_t>(current_)].level,
+                                 ImGuiInputTextFlags_CharsScientific))
+        level_changed();
+    item_tooltip(kin::uses_level(model_)
+                     ? "The " + level_heading() + " at which this run was measured. The equation fits all the runs "
+                                                  "together, each at its own value. Saved with the analysis."
+                     : std::string("The concentration of what changes from run to run (named on the Runs tab), at "
+                                   "which this run was measured: for example its inhibitor concentration. Saved "
+                                   "with the analysis."));
 }
 
 void App::section_fold_heading(Section s, const char* title, bool& open, bool first) {
@@ -215,9 +261,9 @@ void App::draw_model_section() {
         const ImVec2 thumb(fs * 2.2f, lineH * 1.5f);
         for (const auto& g : kGroups) {
             ImGui::SeparatorText(g.title);
-            for (const auto& m : kin::all_models()) {
+            for (const auto& info : kEquations) {
+                const auto& m = kin::model_def(info.id);
                 if (m.family != g.a && m.family != g.b) continue;
-                const auto& info = equation_info(m.id);
                 const bool selected = m.id == model_;
                 ImGui::PushID(static_cast<int>(m.id));
                 // Two lines: the name (and "start here"), then when to use it.
@@ -252,7 +298,7 @@ void App::draw_model_section() {
         }
         ImGui::EndCombo();
     }
-    const char* letters = "Alt+T. Letters a to l choose an equation while the list is open (a to k are v3.51's menu).";
+    const char* letters = "Alt+T. Letters a to x choose an equation while the list is open (a to k are v3.51's menu).";
     item_tooltip(shortWindow ? std::string(def.equation) + "\n\n" + letters : std::string(letters));
     if (!shortWindow) {
         ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
@@ -260,20 +306,26 @@ void App::draw_model_section() {
         ImGui::PopStyleColor();
     }
     draw_enzyme_row();
+    draw_assay_row();
 }
 
 void App::draw_enzyme_row() {
     const bool arrhenius = model_ == kin::ModelId::Arrhenius;
-    if (!arrhenius && !kin::param_index(model_, kin::Role::Vmax)) return;
+    const bool tight = kin::param_index(model_, kin::Role::EnzymeConc).has_value();
+    if (!arrhenius && !tight && !kin::param_index(model_, kin::Role::Vmax)) return;
     const float fs = ImGui::GetFontSize();
     field_label("[E]t");
     ImGui::SetNextItemWidth(fs * 5.5f);
-    if (ImGui::InputTextWithHint("##enzyme", "optional", &enzymeText_, ImGuiInputTextFlags_CharsScientific))
+    if (ImGui::InputTextWithHint("##enzyme", tight ? "needed" : "optional", &enzymeText_,
+                                 ImGuiInputTextFlags_CharsScientific))
         enzyme_changed();
-    item_tooltip(arrhenius ? "The enzyme's total concentration, in the concentration unit of the rates, for the "
-                             "activation entropy and free energy (the enthalpy and Q10 need none). Blank for none."
-                           : "The enzyme's total concentration, in the concentration unit of v, for kcat and "
-                             "kcat/Km. Blank for none.");
+    item_tooltip(tight       ? "The enzyme's total concentration in the assays, in the units of [I]. Tight-binding "
+                               "inhibition is fitted with it (or with [E]t fixed under Fitting options)."
+                 : arrhenius ? "The enzyme's total concentration, in the concentration unit of the rates, for the "
+                               "activation entropy and free energy (the enthalpy and Q10 need none). Blank for none."
+                             : "The enzyme's total concentration, in the concentration unit of v, for kcat and "
+                               "kcat/Km. Blank for none.");
+    if (tight) return;  // the rates' time unit is for kcat
     const char* per = "rates per";
     same_line_if_fits(ImGui::CalcTextSize(per).x + fs * 6.5f);
     field_label(per);
@@ -288,6 +340,26 @@ void App::draw_enzyme_row() {
         ImGui::EndCombo();
     }
     item_tooltip("The time unit of the rates: kcat is given per second.");
+}
+
+void App::draw_assay_row() {
+    const bool i50 = model_ == kin::ModelId::InhibitionLinear || model_ == kin::ModelId::InhibitionI50 ||
+                     model_ == kin::ModelId::TightBinding;
+    if (!i50) return;
+    const float fs = ImGui::GetFontSize();
+    const char* tip = "For Ki from the inhibitor's I50 (Cheng-Prusoff): the substrate's concentration in these assays "
+                      "and its Km, in the units of [I]. Blank for none.";
+    field_label("Assay [S]");
+    ImGui::SetNextItemWidth(fs * 5.0f);
+    if (ImGui::InputTextWithHint("##assays", "optional", &assaySubstrateText_, ImGuiInputTextFlags_CharsScientific))
+        enzyme_changed();
+    item_tooltip(tip);
+    same_line_if_fits(ImGui::CalcTextSize("Km").x + fs * 6.0f);
+    field_label("Km");
+    ImGui::SetNextItemWidth(fs * 5.0f);
+    if (ImGui::InputTextWithHint("##assaykm", "optional", &assayKmText_, ImGuiInputTextFlags_CharsScientific))
+        enzyme_changed();
+    item_tooltip(tip);
 }
 
 void App::draw_parameter_table() {
@@ -589,11 +661,17 @@ void App::draw_data_table() {
     int hoverRow = -1;
     if (hoveredPoint_ >= 0 && analysis_ && static_cast<size_t>(hoveredPoint_) < analysis_->data.size()) {
         const auto& data = analysis_->data;
-        const kin::Point target = data[static_cast<size_t>(hoveredPoint_)];
+        const auto& zs = analysis_->z;  // with the runs fitted together, each point's level
+        const auto h = static_cast<size_t>(hoveredPoint_);
+        const kin::Point target = data[h];
+        double level = 0.0;
+        const bool here = zs.empty() || (parse_cell(runs_[static_cast<size_t>(current_)].level, level) ==
+                                             CellState::Number &&
+                                         zs[h] == level);
         int nth = 0;
-        for (int k = 0; k < hoveredPoint_; ++k)
-            nth += data[static_cast<size_t>(k)].x == target.x && data[static_cast<size_t>(k)].y == target.y;
-        for (size_t r = 0; r < rows_.size() && hoverRow < 0; ++r) {
+        for (size_t k = 0; k < h; ++k)
+            nth += data[k].x == target.x && data[k].y == target.y && (zs.empty() || zs[k] == zs[h]);
+        for (size_t r = 0; here && r < rows_.size() && hoverRow < 0; ++r) {
             double x = 0.0, y = 0.0;
             if (parse_cell(rows_[r].x, x) == CellState::Number && parse_cell(rows_[r].y, y) == CellState::Number &&
                 x == target.x && y == target.y && nth-- == 0)

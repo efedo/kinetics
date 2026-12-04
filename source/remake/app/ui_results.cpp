@@ -65,7 +65,11 @@ std::vector<PlainLine> plain_interpretation(const kin::Analysis& a) {
                            lr.pLackOfFit < 0.05});
         return out;
     }
-    if (def.family == kin::Family::Arrhenius) return out;
+    // The ranges below are of a concentration against its constant: not for
+    // temperatures, pH or time.
+    if (def.family == kin::Family::Arrhenius || def.family == kin::Family::PhProfile ||
+        def.family == kin::Family::Inactivation || def.family == kin::Family::Progress)
+        return out;
 
     const auto iK = kin::param_index(m, kin::Role::HalfSat);
     const auto iV = kin::param_index(m, kin::Role::Vmax);
@@ -73,7 +77,8 @@ std::vector<PlainLine> plain_interpretation(const kin::Analysis& a) {
     const auto ih = kin::param_index(m, kin::Role::HillCoeff);
     const bool inhibition = def.family == kin::Family::Inhibition;
     const std::string xName(def.xName);
-    if (iK) {
+    // (Tight binding's range is set by [E]t rather than by Ki,app.)
+    if (iK && m != kin::ModelId::TightBinding) {
         const double K = p[static_cast<size_t>(*iK)];
         const std::string k(def.params[static_cast<size_t>(*iK)].name);
         out.push_back({xName + " spans " + range_text(a.xMin / K, a.xMax / K) + " \xC3\x97 " + k +
@@ -123,7 +128,8 @@ bool judged_by_relative_sd(kin::Role role, kin::Family family) {
     switch (role) {
     case kin::Role::Vmin:
     case kin::Role::Intercept:
-    case kin::Role::LogA: return false;
+    case kin::Role::LogA:
+    case kin::Role::Pka: return false;  // a pKa's SD is in pH units, not a fraction of it
     case kin::Role::V0: return family == kin::Family::Inhibition;
     default: return true;
     }
@@ -137,7 +143,8 @@ std::string precision_advice(const kin::Analysis& a, kin::Role role) {
     const std::string x(def.xName);
     const auto iK = kin::param_index(m, kin::Role::HalfSat);
     const std::string generic = "More points, or replicates, would help.";
-    if (!iK) return generic;
+    // A progress curve's Km is a concentration, but its x is time.
+    if (!iK || m == kin::ModelId::ProgressCurve) return generic;
     const double K = a.fit.p[static_cast<size_t>(*iK)];
     if (!(K > 0.0)) return generic;
     const std::string k(def.params[static_cast<size_t>(*iK)].name);
@@ -192,6 +199,15 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
                                    " equation with h > 0."});
             continue;
         }
+        // A constant at the end of its range that makes a simpler equation
+        // (Kiu at its upper limit: competitive inhibition).
+        if (const auto special = kin::special_case_at_bound(m, h.index, h.upper)) {
+            caution.push_back({VerdictLevel::Caution,
+                               name(j) + " went to its " + (h.upper ? "upper" : "lower") + " limit, which makes this "
+                                   "equation " + equation_name(*special) + ".",
+                               "Compare equations, below, says whether that fits as well; Use there chooses it."});
+            continue;
+        }
         bad.push_back({VerdictLevel::Bad,
                        name(j) + " could not be determined: it reached its " + (h.upper ? "upper" : "lower") +
                            " limit of " + kin::fmt_g(h.bound, 3) + ".",
@@ -233,7 +249,8 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
                           join_names(loosePct) + ").",
                       precision_advice(a, worstRole)};
         (none ? bad : caution).push_back(v);
-    } else if (const auto iK = kin::param_index(m, kin::Role::HalfSat); iK && !atBound[static_cast<size_t>(*iK)]) {
+    } else if (const auto iK = kin::param_index(m, kin::Role::HalfSat);
+               iK && !atBound[static_cast<size_t>(*iK)] && m != kin::ModelId::ProgressCurve) {
         // Precise, but only because the curve is extrapolated beyond the data.
         const auto jK = static_cast<size_t>(*iK);
         const double K = f.p[jK];
@@ -353,7 +370,6 @@ void App::draw_right_panel() {
         tab("Results", Tab::Results, &App::draw_results_tab);
         tab("Report", Tab::Report, &App::draw_report_tab);
     }
-    if (showMechanisms_) tab("Mechanisms (prototype)", Tab::Mechanisms, &App::draw_mechanisms_tab, &showMechanisms_);
     requestedTab_.reset();
     ImGui::EndTabBar();
 }
@@ -486,6 +502,7 @@ void App::draw_results_tab() {
     }
     const float top = ImGui::GetCursorPosY();
     ImGui::Spacing();
+    draw_comparison_section(a);
     draw_residuals_section(a);
     draw_history_section(a);
     resultsFooterHeight_ = ImGui::GetCursorPosY() - top;
@@ -500,7 +517,9 @@ void App::draw_results_summary(const kin::Analysis& a, bool twoColumns) {
     for (const auto& v : fit_verdict(a)) draw_verdict(v);
     ImGui::Dummy(ImVec2(0.0f, vgap * 0.5f));
     const float gap = fs * 1.5f;
-    const float boxW = prediction_box_width(a);  // the Calculate box
+    // The Calculate box, for a curve of one variable.
+    const bool calc = !kin::uses_level(a.model());
+    const float boxW = calc ? prediction_box_width(a) : 0.0f;
     if (twoColumns) {
         ImGui::BeginGroup();
         draw_parameter_values(a);
@@ -509,12 +528,12 @@ void App::draw_results_summary(const kin::Analysis& a, bool twoColumns) {
         // The notes, and the Calculate box beside them when there is room
         // for both; otherwise under them, in their column.
         const float notesW = ImGui::GetContentRegionAvail().x;
-        const bool boxBeside = notesW >= fs * 14.0f + gap + boxW;
+        const bool boxBeside = calc && notesW >= fs * 14.0f + gap + boxW;
         ImGui::BeginGroup();
         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + (boxBeside ? notesW - gap - boxW : notesW));
         draw_result_notes(a);
         ImGui::PopTextWrapPos();
-        if (!boxBeside) {
+        if (!boxBeside && calc) {
             ImGui::Dummy(ImVec2(0.0f, vgap));
             draw_prediction_box(a, std::min(boxW, notesW));
         }
@@ -528,6 +547,7 @@ void App::draw_results_summary(const kin::Analysis& a, bool twoColumns) {
     draw_parameter_values(a);
     ImGui::Dummy(ImVec2(0.0f, vgap));
     draw_result_notes(a);
+    if (!calc) return;
     ImGui::Dummy(ImVec2(0.0f, vgap));
     draw_prediction_box(a, std::min(boxW, ImGui::GetContentRegionAvail().x));
 }
@@ -548,6 +568,15 @@ void App::draw_result_notes(const kin::Analysis& a) {
         ImGui::PopStyleColor();
         ImGui::Unindent(fs);
     };
+    // The runs fitted together: how many, at how many levels.
+    if (!a.z.empty()) {
+        std::vector<double> levels(a.z);
+        levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+        const std::string z(kin::model_def(a.model()).zName);
+        note(std::string(joint_ ? "All the runs" : "The runs") + " fitted together: " + std::to_string(levels.size()) +
+                 " value" + (levels.size() == 1 ? "" : "s") + " of " + z + ", each run at its own.",
+             false);
+    }
     for (const auto& line : plain_interpretation(a)) note(line.text, line.warn);
     // The notes the verdict above does not already cover (e.g. how a fixed
     // v0 was set); the report lists them all.
@@ -783,7 +812,9 @@ void App::draw_residuals_section(const kin::Analysis& a) {
     if (!open) return;
 
     // The two randomness tests, in plain words (the report keeps v3.51's).
-    ImGui::Text("Signs of the residuals, in order of %s:  %s", std::string(def.xName).c_str(), rt.sequence.c_str());
+    const std::string order = a.z.empty() ? std::string(def.xName)
+                                          : std::string(def.zName) + ", then " + std::string(def.xName);
+    ImGui::Text("Signs of the residuals, in order of %s:  %s", order.c_str(), rt.sequence.c_str());
     item_tooltip("One sign per distinct " + std::string(def.xName) + " (replicates are averaged). A good fit scatters "
                  "the points on both sides of the curve with no pattern.");
     const std::string another = " Another equation may fit better.";
@@ -822,6 +853,131 @@ void App::draw_residuals_section(const kin::Analysis& a) {
                          .c_str(),
                      "Shown in amber in the strip of residuals under the graph.");
     ImGui::Spacing();
+}
+
+const kin::EquationComparison& App::comparison_of(const kin::Analysis& a) {
+    // What the comparison was made for: made again when that changes.
+    std::vector<double> key = {static_cast<double>(a.model()), static_cast<double>(a.data.size()), a.fit.sse,
+                               static_cast<double>(a.request.weighting), a.request.enzyme};
+    key.insert(key.end(), a.fit.p.begin(), a.fit.p.end());
+    for (double& v : key)
+        if (std::isnan(v)) v = -1e300;  // NaN would never compare equal
+    if (!comparison_ || key != comparisonKey_) {
+        comparison_ = kin::compare_equations(a.request);
+        comparisonKey_ = std::move(key);
+    }
+    return *comparison_;
+}
+
+void App::use_compared(const kin::EquationComparison::Row& row) {
+    if (!row.analysis) return;
+    // The equation, with the default settings it was compared with, and
+    // its fit: no need to fit again.
+    kin::AnalysisOutcome outcome;
+    outcome.analysis = row.analysis;
+    const bool together = joint_;
+    set_model(row.model);
+    apply_analysis(std::move(outcome), analysisRun_, together);
+    info(std::string("Now using ") + equation_name(row.model) + ".");
+}
+
+void App::draw_comparison_section(const kin::Analysis& a) {
+    if (a.linear || kin::rival_equations(a.model()).size() < 2) return;
+    const auto& cmp = comparison_of(a);
+    int fitted = 0;
+    for (const auto& r : cmp.rows) fitted += r.analysis.has_value();
+    if (fitted < 2) return;  // nothing to compare with (tight binding without [E]t, say)
+
+    // The header names the best: in amber when it is clearly not the one shown.
+    const auto& best = cmp.rows.front();
+    double shownDelta = 0.0;
+    for (const auto& r : cmp.rows)
+        if (r.model == a.model()) shownDelta = r.deltaAicc;
+    const bool other = best.model != a.model() && !(shownDelta < 2.0);
+    const std::string label = std::string("Compare equations: ") + equation_name(best.model) + " fits best###compare";
+    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
+    if (other) ImGui::PushStyleColor(ImGuiCol_Text, palette().warning);
+    const bool open = ImGui::CollapsingHeader(label.c_str(), ImGuiTreeNodeFlags_AllowOverlap);
+    if (other) ImGui::PopStyleColor();
+    help_link(HelpId::Equation);
+    if (!open) return;
+
+    ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
+    ImGui::TextWrapped("Each equation fitted to the same data, best first. The lower the AICc, the better the fit "
+                       "for its number of constants; a difference under 2 is no real preference. The F test asks "
+                       "whether a more general equation fits significantly better than its special case.");
+    ImGui::PopStyleColor();
+    if (cmp.rows.size() > 1 && cmp.rows[1].analysis && cmp.rows[1].deltaAicc < 2.0)
+        warning_text(("These data cannot tell " + std::string(equation_name(best.model)) + " from " +
+                      equation_name(cmp.rows[1].model) + " (AICc within 2).")
+                         .c_str(),
+                     "More points, a wider range of concentrations, or replicates, would help.");
+
+    int useAt = -1;
+    if (ImGui::BeginTable("##compare", 7, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_RowBg |
+                                              ImGuiTableFlags_BordersInnerH | ImGuiTableFlags_NoHostExtendX)) {
+        ImGui::TableSetupColumn("Equation");
+        ImGui::TableSetupColumn("Constants");
+        ImGui::TableSetupColumn("Residual SD");
+        ImGui::TableSetupColumn("\xCE\x94" "AICc");
+        ImGui::TableSetupColumn("Akaike weight");
+        ImGui::TableSetupColumn("F test");
+        ImGui::TableSetupColumn("");
+        ImGui::TableHeadersRow();
+        for (size_t i = 0; i < cmp.rows.size(); ++i) {
+            const auto& r = cmp.rows[i];
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TableNextRow();
+            ImGui::TableNextColumn();
+            const bool shown = r.model == a.model();
+            ImGui::AlignTextToFramePadding();
+            ImGui::Text("%s%s", equation_name(r.model), shown ? " (shown)" : "");
+            ImGui::SetItemTooltip("%s", std::string(kin::model_def(r.model).equation).c_str());
+            if (!r.analysis) {
+                ImGui::TableNextColumn();
+                ImGui::TextDisabled("could not be fitted");
+                item_tooltip(r.error);
+                ImGui::PopID();
+                continue;
+            }
+            const auto& f = r.analysis->fit;
+            ImGui::TableNextColumn();
+            ImGui::Text("%d", f.nFree);
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(kin::fmt_g(f.stdDev, 3).c_str());
+            ImGui::TableNextColumn();
+            ImGui::TextUnformatted(std::isfinite(r.deltaAicc) ? kin::fmt_g(r.deltaAicc, 3).c_str() : "");
+            ImGui::TableNextColumn();
+            if (std::isfinite(r.akaikeWeight)) ImGui::Text("%.2f", r.akaikeWeight);
+            ImGui::SetItemTooltip("The chance that this is the best of these equations for these data, by AICc");
+            ImGui::TableNextColumn();
+            std::string tests, why;
+            for (const auto& t : r.tests) {
+                const std::string general = equation_name(t.against);
+                tests += (tests.empty() ? "" : "; ") + general + (t.p < 0.05 ? " fits better (" : " no better (") +
+                         p_text(t.p) + ")";
+                why += (why.empty() ? "" : "\n") + general + ": F = " + kin::fmt_g(t.f, 4) + " (" +
+                       std::to_string(t.dfn) + " and " + std::to_string(t.dfd) + " df), " + p_text(t.p) + "." +
+                       (t.edge ? " This equation is the general one with a constant at the edge of its range (zero "
+                                 "or infinite), where the P value is conservative."
+                               : "");
+            }
+            if (!tests.empty()) {
+                ImGui::TextUnformatted(tests.c_str());
+                item_tooltip(why);
+            }
+            ImGui::TableNextColumn();
+            if (!shown && ImGui::SmallButton("Use")) useAt = static_cast<int>(i);
+            if (!shown)
+                ImGui::SetItemTooltip("Choose %s, with this fit, in place of %s", equation_name(r.model),
+                                      equation_name(a.model()));
+            ImGui::PopID();
+        }
+        ImGui::EndTable();
+    }
+    ImGui::Spacing();
+    // After the table, which reads the comparison that this replaces.
+    if (useAt >= 0) use_compared(kin::EquationComparison::Row(cmp.rows[static_cast<size_t>(useAt)]));
 }
 
 void App::draw_history_section(const kin::Analysis& a) {

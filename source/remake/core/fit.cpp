@@ -4,6 +4,7 @@
 #include <cmath>
 #include <limits>
 #include <map>
+#include <utility>
 
 #include "core/linalg.hpp"
 
@@ -18,7 +19,9 @@ struct Problem {
     const std::vector<ParamSetting>& settings;
     std::vector<int> free;  // indices of the parameters being fitted
     const std::vector<double>& weights;  // empty for none
+    const std::vector<double>& z;        // empty for none
     double weight(size_t i) const { return weights.empty() ? 1.0 : weights[i]; }
+    double level(size_t i) const { return z.empty() ? 0.0 : z[i]; }
 };
 
 double clamp_param(const Problem& pr, int j, double v) {
@@ -29,7 +32,7 @@ double clamp_param(const Problem& pr, int j, double v) {
 double sum_of_squares(const Problem& pr, const std::vector<double>& p) {
     double sse = 0.0;
     for (size_t i = 0; i < pr.data.size(); ++i) {
-        const double r = pr.data[i].y - evaluate(pr.model, pr.data[i].x, p);
+        const double r = pr.data[i].y - evaluate(pr.model, pr.data[i].x, pr.level(i), p);
         if (!std::isfinite(r)) return INFINITY;
         sse += pr.weight(i) * r * r;
     }
@@ -48,8 +51,8 @@ double normal_equations(const Problem& pr, const std::vector<double>& p, Matrix&
     for (size_t i = 0; i < pr.data.size(); ++i) {
         const auto& pt = pr.data[i];
         const double w = pr.weight(i);
-        const double r = pt.y - evaluate(pr.model, pt.x, p);
-        if (!std::isfinite(r) || !gradient(pr.model, pt.x, p, d)) return INFINITY;
+        const double r = pt.y - evaluate(pr.model, pt.x, pr.level(i), p);
+        if (!std::isfinite(r) || !gradient(pr.model, pt.x, pr.level(i), p, d)) return INFINITY;
         for (int j = 0; j < m; ++j) {
             const double dj = d[static_cast<size_t>(pr.free[static_cast<size_t>(j)])];
             g[static_cast<size_t>(j)] += w * r * dj;
@@ -353,7 +356,8 @@ const char* weighting_name(Weighting w) {
     return "none";  // GCOV_EXCL_LINE: every weighting is handled above
 }
 
-std::vector<double> point_weights(std::span<const Point> data, Weighting w, std::string* error) {
+std::vector<double> point_weights(std::span<const Point> data, Weighting w, std::string* error,
+                                  std::span<const double> z) {
     std::vector<double> out(data.size(), 1.0);
     auto fail = [&](const char* why) {
         if (error) *error = why;
@@ -367,18 +371,19 @@ std::vector<double> point_weights(std::span<const Point> data, Weighting w, std:
             out[i] = w == Weighting::InverseY ? 1.0 / y : 1.0 / (y * y);
         }
     } else {
-        std::map<double, std::vector<double>> groups;
-        for (const auto& pt : data) groups[pt.x].push_back(pt.y);
-        std::map<double, double> weight;
-        for (const auto& [x, ys] : groups) {
+        auto key = [&](size_t i) { return std::pair(data[i].x, i < z.size() ? z[i] : 0.0); };
+        std::map<std::pair<double, double>, std::vector<double>> groups;
+        for (size_t i = 0; i < data.size(); ++i) groups[key(i)].push_back(data[i].y);
+        std::map<std::pair<double, double>, double> weight;
+        for (const auto& [where, ys] : groups) {
             if (ys.size() < 2) return fail("Weights 1/SD^2 need at least two replicates at every X.");
             double mean = 0.0, ss = 0.0;
             for (double y : ys) mean += y / static_cast<double>(ys.size());
             for (double y : ys) ss += (y - mean) * (y - mean);
             if (ss <= 0.0) return fail("Some replicates are identical, so they have no SD to weight by.");
-            weight[x] = static_cast<double>(ys.size() - 1) / ss;
+            weight[where] = static_cast<double>(ys.size() - 1) / ss;
         }
-        for (size_t i = 0; i < data.size(); ++i) out[i] = weight[data[i].x];
+        for (size_t i = 0; i < data.size(); ++i) out[i] = weight[key(i)];
     }
     double sum = 0.0;
     for (double v : out) sum += v;
@@ -393,6 +398,9 @@ std::vector<ParamSetting> default_param_settings(ModelId id) {
         s.min = def.min;
         s.max = def.max;
         s.value = (def.role == Role::HillCoeff) ? 1.0 : 0.0;
+        // Tight binding's [E]t is known, not fitted: the enzyme's
+        // concentration given under the equation, unless set here.
+        s.fixed = def.role == Role::EnzymeConc;
         out.push_back(s);
     }
     return out;
@@ -404,7 +412,7 @@ FitResult fit_nonlinear(ModelId model, const std::vector<Point>& data,
     FitResult res;
     res.method = options.method;
     res.fixed.resize(settings.size());
-    Problem pr{model, data, settings, {}, options.weights};
+    Problem pr{model, data, settings, {}, options.weights, options.z};
     for (size_t j = 0; j < settings.size(); ++j) {
         res.fixed[j] = settings[j].fixed;
         if (!settings[j].fixed) pr.free.push_back(static_cast<int>(j));

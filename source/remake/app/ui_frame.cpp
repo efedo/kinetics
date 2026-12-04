@@ -414,6 +414,29 @@ void App::draw_menu_bar() {
             if (ImGui::MenuItem("Arrhenius data table")) open_example(Example::Arrhenius);
             if (ImGui::MenuItem("Hill data table with four runs")) open_example(Example::HillRuns);
             ImGui::SetItemTooltip("A table with a run in each column, as a spreadsheet saves it");
+            // Simulated data whose true constants are known.
+            ImGui::SeparatorText("Simulated, version 4");
+            struct Item {
+                const char* name;
+                Example example;
+                const char* about;
+            };
+            static const Item items[] = {
+                {"Kinds of inhibition: four runs at different [I]", Example::Inhibition,
+                 "Mixed inhibition, Km 2, Kic 3, Kiu 9, Vmax 10. The runs are fitted together, and compared with "
+                 "the other kinds of inhibition."},
+                {"Two substrates: four runs at different [B]", Example::TwoSubstrates,
+                 "Ping-pong, KmA 1.5, KmB 3, Vmax 10, opened with the sequential equation to compare them"},
+                {"Tight-binding inhibition", Example::TightBinding, "Ki,app 3 with [E]t 40, v0 10"},
+                {"pH profile", Example::PhProfile, "A bell: pKa 5.8 and 8.6, Vmax 10"},
+                {"Inactivation: activity over time at five [I]", Example::Inactivation,
+                 "kinact 0.25 per minute, KI 6, A0 100"},
+                {"Progress curves at three starting [S]", Example::Progress, "Km 4, Vmax 1.5"},
+            };
+            for (const auto& it : items) {
+                if (ImGui::MenuItem(it.name)) open_example(it.example);
+                ImGui::SetItemTooltip("%s", it.about);
+            }
             ImGui::EndMenu();
         }
         ImGui::Separator();
@@ -502,7 +525,6 @@ void App::draw_menu_bar() {
         if (ImGui::MenuItem("Graph", "Alt+G", false, haveFit)) show_window("graph");
         if (ImGui::MenuItem("Residuals", "Alt+I", false, haveFit)) show_window("residuals");
         if (ImGui::MenuItem("Report", nullptr, false, haveReport)) requestedTab_ = Tab::Report;
-        if (ImGui::MenuItem("Mechanisms (prototype)")) select_tab(Tab::Mechanisms);
         ImGui::Separator();
         if (ImGui::MenuItem("Classic interface (v3.51)", "Ctrl+F12")) classicRequested_ = true;
         if (ImGui::BeginMenu("Text size")) {

@@ -65,23 +65,34 @@ void App::draw_runs_tab() {
     if (levels || n > 1) {
         field_label("Runs differ in");
         ImGui::SetNextItemWidth(fs * 6.0f);
-        ImGui::InputTextWithHint("##levelname", "e.g. [I]", &levelName_);
+        const std::string hint = kin::uses_level(model_) ? std::string(kin::model_def(model_).zName) : "e.g. [I]";
+        ImGui::InputTextWithHint("##levelname", hint.c_str(), &levelName_);
         item_tooltip("What changes from run to run, such as the inhibitor's concentration, [I]: its name here, and "
                      "each run's value in the table. Saved with the analysis, and read from headings such as "
                      "\"[I] = 5\" or \"5\" when runs are imported.");
     }
 
     ImGui::Spacing();
-    if (primary_button("Fit all runs")) fit_all_runs();
-    ImGui::SetItemTooltip("Fit every run with the equation and options on the left (Alt+A). To fit one run, "
-                          "right-click it, or show it and press Fit (F5).");
+    // An equation with a second variable fits the runs together, each at
+    // its level: one set of constants for them all.
+    const bool together = kin::uses_level(model_);
+    if (primary_button(together ? "Fit all runs together" : "Fit all runs")) fit_all_runs();
+    if (together)
+        ImGui::SetItemTooltip("Fit the equation on the left to every run at once, each at its %s (Alt+A, or Fit, "
+                              "F5): one set of constants, on the Results tab.",
+                              level_heading().c_str());
+    else
+        ImGui::SetItemTooltip("Fit every run with the equation and options on the left (Alt+A). To fit one run, "
+                              "right-click it, or show it and press Fit (F5).");
     ImGui::Spacing();
 
-    // The runs and their results.
+    // The runs and their results (the constants of the runs together are
+    // on the Results tab).
     const auto& def = kin::model_def(model_);
     std::vector<std::string> names;
-    for (const auto& p : def.params) names.emplace_back(p.name);
-    const int cols = 4 + (levels ? 1 : 0) + static_cast<int>(names.size());
+    if (!joint_)
+        for (const auto& p : def.params) names.emplace_back(p.name);
+    const int cols = (joint_ ? 3 : 4) + (levels ? 1 : 0) + static_cast<int>(names.size());
     int selectAt = -1, fitAt = -1, deleteAt = -1;
     if (ImGui::BeginTable("##runs", cols, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("Run");
@@ -90,7 +101,7 @@ void App::draw_runs_tab() {
         ImGui::TableSetupColumn("Points");
         ImGui::TableSetupColumn("Status");
         for (const auto& nm : names) ImGui::TableSetupColumn(nm.c_str());
-        ImGui::TableSetupColumn("Residual SD");
+        if (!joint_) ImGui::TableSetupColumn("Residual SD");
         ImGui::TableHeadersRow();
         for (int k = 0; k < n; ++k) {
             ImGui::PushID(k);
@@ -104,8 +115,10 @@ void App::draw_runs_tab() {
             else
                 ImGui::SetItemTooltip("Click to show this run; right-click to fit, rename or delete it");
             if (ImGui::BeginPopupContextItem("##runmenu")) {
-                if (ImGui::MenuItem("Fit this run")) fitAt = k;
-                ImGui::Separator();
+                if (!together) {
+                    if (ImGui::MenuItem("Fit this run")) fitAt = k;
+                    ImGui::Separator();
+                }
                 field_label("Name");
                 ImGui::SetNextItemWidth(fs * 12.0f);
                 ImGui::InputText("##name", &runs_[static_cast<size_t>(k)].name);
@@ -115,8 +128,9 @@ void App::draw_runs_tab() {
                 if (levels) {
                     field_label(heading);
                     ImGui::SetNextItemWidth(fs * 6.0f);
-                    ImGui::InputTextWithHint("##level", "none", &runs_[static_cast<size_t>(k)].level,
-                                             ImGuiInputTextFlags_CharsScientific);
+                    if (ImGui::InputTextWithHint("##level", "none", &runs_[static_cast<size_t>(k)].level,
+                                                 ImGuiInputTextFlags_CharsScientific))
+                        level_changed();
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Delete this run", nullptr, false, n > 1)) deleteAt = k;
@@ -145,6 +159,11 @@ void App::draw_runs_tab() {
             } else if (run_stale(k)) {
                 ImGui::TextColored(palette().warning, "out of date");
                 ImGui::SetItemTooltip("The equation or options have changed since this run was fitted");
+            } else if (joint_) {
+                ImGui::TextUnformatted(run_point_count(k) > 0 ? "fitted together" : "no data");
+                ImGui::SetItemTooltip("All the runs were fitted at once, each at its %s: their constants and the "
+                                      "verdict are on the Results tab.",
+                                      level_heading().c_str());
             } else {
                 // The Results tab's verdict, in a word, with its lines in the tooltip.
                 const auto verdict = fit_verdict(*a);
@@ -165,8 +184,10 @@ void App::draw_runs_tab() {
                 ImGui::TextUnformatted(format_value_pm(a->fit.p[j], a->fit.sd[j]).c_str());
                 ImGui::SetItemTooltip("%s \xC2\xB1 %s", kin::fmt_g(a->fit.p[j]).c_str(), kin::fmt_g(a->fit.sd[j]).c_str());
             }
-            ImGui::TableNextColumn();
-            if (a) ImGui::TextUnformatted(kin::fmt_g(a->fit.stdDev, 3).c_str());
+            if (!joint_) {
+                ImGui::TableNextColumn();
+                if (a) ImGui::TextUnformatted(kin::fmt_g(a->fit.stdDev, 3).c_str());
+            }
             if (dim) ImGui::PopStyleVar();
             ImGui::PopID();
         }

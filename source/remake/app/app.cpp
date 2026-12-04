@@ -253,6 +253,7 @@ App::TableSnapshot App::snapshot_table() const {
     s.analysis = analysis_;
     s.analysisRun = analysisRun_;
     s.stale = stale_;
+    s.joint = joint_;
     return s;
 }
 
@@ -266,6 +267,7 @@ void App::restore_table(TableSnapshot s) {
     analysis_ = std::move(s.analysis);
     analysisRun_ = s.analysisRun;
     stale_ = s.stale;
+    joint_ = s.joint && analysis_.has_value();
     reportWritten_ = false;
     refitPlot_ = true;
 }
@@ -328,14 +330,48 @@ void App::open_example(Example e) {
             requestedTab_ = home_tab();
         });
     };
+    using M = kin::ModelId;
     switch (e) {
-    case Example::MichaelisMenten: table(kin::ModelId::MichaelisMenten, ex / "michaelis_menten.csv"); break;
-    case Example::SubstrateInhibition:
-        table(kin::ModelId::SubstrateInhibition, ex / "substrate_inhibition.csv");
+    case Example::MichaelisMenten: table(M::MichaelisMenten, ex / "michaelis_menten.csv"); break;
+    case Example::SubstrateInhibition: table(M::SubstrateInhibition, ex / "substrate_inhibition.csv"); break;
+    case Example::Arrhenius: table(M::Arrhenius, ex / "arrhenius.csv"); break;
+    case Example::HillRuns: import_runs_file(ex / "runs_in_columns.csv", true, M::HillGt0); break;
+    // Runs at several levels, which the headings give ("[I] = 5").
+    case Example::Inhibition: import_runs_file(ex / "inhibition_runs.csv", true, M::MixedInhibition); break;
+    case Example::TwoSubstrates: import_runs_file(ex / "two_substrate_runs.csv", true, M::Sequential); break;
+    case Example::Inactivation: import_runs_file(ex / "inactivation_runs.csv", true, M::Inactivation); break;
+    case Example::Progress: import_runs_file(ex / "progress_curves.csv", true, M::ProgressCurve); break;
+    case Example::PhProfile: table(M::PhBell, ex / "ph_profile.csv"); break;
+    case Example::TightBinding:
+        // Simulated with [E]t 40, in the units of [I].
+        confirm_replace("Opening the example", [this, path = ex / "tight_binding.csv"]() {
+            replace_runs({});
+            analysisPath_.clear();
+            set_model(M::TightBinding);
+            enzymeText_ = "40";
+            enzyme_changed();
+            open_table_file(path);
+            notice_.reset();
+            requestedTab_ = home_tab();
+        });
         break;
-    case Example::Arrhenius: table(kin::ModelId::Arrhenius, ex / "arrhenius.csv"); break;
-    case Example::HillRuns: import_runs_file(ex / "runs_in_columns.csv", true, kin::ModelId::HillGt0); break;
     }
+}
+
+bool App::open_example_named(const std::string& name) {
+    static const std::pair<const char*, Example> names[] = {
+        {"michaelis-menten", Example::MichaelisMenten}, {"substrate-inhibition", Example::SubstrateInhibition},
+        {"arrhenius", Example::Arrhenius},               {"hill-runs", Example::HillRuns},
+        {"inhibition", Example::Inhibition},             {"two-substrates", Example::TwoSubstrates},
+        {"tight-binding", Example::TightBinding},        {"ph", Example::PhProfile},
+        {"inactivation", Example::Inactivation},         {"progress", Example::Progress},
+    };
+    for (const auto& [n, e] : names)
+        if (name == n) {
+            open_example(e);
+            return true;
+        }
+    return false;
 }
 
 void App::save_table(const std::filesystem::path& path) {
@@ -384,39 +420,88 @@ kin::AnalysisRequest App::make_request(std::vector<kin::Point> data) const {
     r.weighting = weighting_;
     r.enzyme = enzyme();
     r.rateTime = rateTime_;
+    r.assaySubstrate = assay_substrate();
+    r.assayKm = assay_km();
     return r;
 }
 
-double App::enzyme() const {
+namespace {
+
+// A run's points from its table rows (see App::table_points).
+std::vector<kin::Point> points_of(const std::vector<DataRow>& rows, int* invalidCells = nullptr);
+
+double positive_or_zero(const std::string& text) {
     double v = 0.0;
-    return parse_cell(enzymeText_, v) == CellState::Number && v > 0.0 ? v : 0.0;
+    return parse_cell(text, v) == CellState::Number && v > 0.0 ? v : 0.0;
 }
 
+}  // namespace
+
+double App::enzyme() const { return positive_or_zero(enzymeText_); }
+double App::assay_substrate() const { return positive_or_zero(assaySubstrateText_); }
+double App::assay_km() const { return positive_or_zero(assayKmText_); }
+
 void App::enzyme_changed() {
-    // Only derived quantities depend on them: every run's results take the
-    // new values at once.
+    // Only derived quantities depend on them (tight binding's [E]t aside,
+    // which is fitted with): every run's results take the new values at once.
+    auto update = [this](kin::Analysis& a) {
+        a.request.enzyme = enzyme();
+        a.request.rateTime = rateTime_;
+        a.request.assaySubstrate = assay_substrate();
+        a.request.assayKm = assay_km();
+    };
     for (auto& r : runs_)
-        if (r.analysis) {
-            r.analysis->request.enzyme = enzyme();
-            r.analysis->request.rateTime = rateTime_;
-        }
-    if (analysis_) {
-        analysis_->request.enzyme = enzyme();
-        analysis_->request.rateTime = rateTime_;
-    }
+        if (r.analysis) update(*r.analysis);
+    if (analysis_) update(*analysis_);
+    // Tight binding's results were fitted with [E]t: no longer, once it changes.
+    if (kin::param_index(model_, kin::Role::EnzymeConc)) mark_stale();
 }
 
 bool App::prepare_for_classic() {
     commit_run();
-    if (kin::in_v351(model_)) return true;
-    error(std::string("The classic interface has v3.51's equations only (a to k). Choose one of them to use it; ") +
-          equation_name(model_) + " was added in version 4.");
+    const auto shown = analysis_ ? analysis_->model() : model_;
+    if (kin::in_v351(model_) && kin::in_v351(shown)) return true;
+    const auto added = kin::in_v351(model_) ? shown : model_;
+    error(std::string("The classic interface has v3.51's equations only (a to k). Choose one of them, and fit, to use "
+                      "it; ") +
+          equation_name(added) + " was added in version 4.");
     return false;
 }
 
+kin::AnalysisRequest App::joint_request(int* unlevelled) const {
+    auto request = make_request({});
+    int missing = 0;
+    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+        const auto& r = runs_[static_cast<size_t>(k)];
+        const auto pts = kin::clean_data(points_of(k == current_ ? rows_ : r.rows));
+        if (pts.empty()) continue;
+        double level = 0.0;
+        if (parse_cell(r.level, level) != CellState::Number) {
+            ++missing;
+            continue;
+        }
+        for (const auto& p : pts) {
+            request.data.push_back(p);
+            request.z.push_back(level);
+        }
+    }
+    if (unlevelled) *unlevelled = missing;
+    return request;
+}
+
 void App::request_fit() {
-    // F5 fits the run shown (Fit all runs, on the Runs tab, fits them all).
-    const auto pts = kin::clean_data(table_points());
+    // F5 fits the run shown (Fit all runs, on the Runs tab, fits them all),
+    // or, with an equation that has a second variable, all the runs at once.
+    const bool together = kin::uses_level(model_);
+    int unlevelled = 0;
+    const auto pts = together ? joint_request(&unlevelled).data : kin::clean_data(table_points());
+    if (unlevelled > 0) {
+        const std::string z(kin::model_def(model_).zName);
+        error("Each run needs its " + z + " to fit them together: " + std::to_string(unlevelled) + " run" +
+              (unlevelled == 1 ? " has" : "s have") + " none. Enter it above the table, or on the Runs tab.");
+        requestedTab_ = Tab::Runs;
+        return;
+    }
     if (pts.empty()) {
         // A note above the table says what to do, and the cursor goes there.
         showEmptyHint_ = true;
@@ -430,15 +515,37 @@ void App::request_fit() {
     fit_now();
 }
 
-void App::fit_now() { apply_analysis(kin::analyse(make_request(table_points())), dataRun_); }
+void App::fit_now() {
+    if (kin::uses_level(model_)) apply_analysis(kin::analyse(joint_request()), std::nullopt, true);
+    else apply_analysis(kin::analyse(make_request(table_points())), dataRun_);
+}
 
-void App::apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNumber) {
+void App::level_changed() {
+    if (!joint_) return;
+    // The results of the runs together no longer describe them.
+    analysis_.reset();
+    joint_ = false;
+    stale_ = false;
+    reportWritten_ = false;
+    refitPlot_ = true;
+}
+
+void App::apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNumber, bool together) {
     auto& run = runs_[static_cast<size_t>(current_)];
     if (!outcome.analysis) {
-        run.error = outcome.error;
+        if (!together) run.error = outcome.error;
         error(outcome.error);
         return;
     }
+    // A fit of the runs together replaces every run's results; a fit of one
+    // run replaces those of the runs together, which no other run has then.
+    if (together)
+        for (auto& r : runs_) {
+            r.analysis.reset();
+            r.stale = false;
+            r.error.clear();
+        }
+    joint_ = together;
     run.error.clear();
     analysis_ = std::move(outcome.analysis);
     analysisRun_ = runNumber;
@@ -459,8 +566,7 @@ void App::apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNum
 
 namespace {
 
-// A run's points from its table rows (see App::table_points).
-std::vector<kin::Point> points_of(const std::vector<DataRow>& rows, int* invalidCells = nullptr) {
+std::vector<kin::Point> points_of(const std::vector<DataRow>& rows, int* invalidCells) {
     std::vector<kin::Point> pts;
     int invalid = 0;
     for (const auto& r : rows) {
@@ -490,8 +596,9 @@ void App::commit_run() {
     auto& r = runs_[static_cast<size_t>(current_)];
     r.rows = rows_;
     r.source = dataSource_;
-    r.analysis = analysis_;
-    r.stale = stale_;
+    // The results of the runs together stay in analysis_, for every run.
+    r.analysis = joint_ ? std::nullopt : analysis_;
+    r.stale = !joint_ && stale_;
 }
 
 void App::load_run(int k) {
@@ -500,8 +607,10 @@ void App::load_run(int k) {
     rows_ = r.rows;
     if (rows_.empty() || !rows_.back().x.empty() || !rows_.back().y.empty()) rows_.push_back({});
     dataSource_ = r.source;
-    analysis_ = r.analysis;
-    stale_ = r.stale;
+    if (!joint_) {
+        analysis_ = r.analysis;
+        stale_ = r.stale;
+    }
     dataRun_.reset();
     analysisRun_.reset();
     reportWritten_ = false;
@@ -535,6 +644,11 @@ void App::add_run() {
 void App::delete_run(int k) {
     if (runs_.size() < 2 || k < 0 || k >= static_cast<int>(runs_.size())) return;
     commit_run();
+    // The results of the runs together no longer describe them.
+    if (joint_) {
+        analysis_.reset();
+        joint_ = false;
+    }
     const int shown = current_;
     const std::string label = run_label(k);
     Run removed = runs_[static_cast<size_t>(k)];
@@ -566,9 +680,12 @@ void App::clear_all_runs() {
         std::string calcInput;
         bool calcInputIsX;
         std::string levelName;
+        std::optional<kin::Analysis> joint;  // the results of the runs together
+        bool jointStale;
     };
     auto before = std::make_shared<Saved>(Saved{runs_, current_, runsFile_, runsText_, runsTable_, runsInRows_,
-                                                runsAsImported_, calcInput_, calcInputIsX_, levelName_});
+                                                runsAsImported_, calcInput_, calcInputIsX_, levelName_,
+                                                joint_ ? analysis_ : std::nullopt, stale_});
     replace_runs({});
     requestedTab_ = Tab::Runs;
     Notice n;
@@ -584,6 +701,9 @@ void App::clear_all_runs() {
         calcInput_ = before->calcInput;
         calcInputIsX_ = before->calcInputIsX;
         levelName_ = before->levelName;
+        joint_ = before->joint.has_value();
+        analysis_ = before->joint;
+        stale_ = before->jointStale;
         load_run(before->shown);
     };
     notice_ = std::move(n);  // after replace_runs, which dismisses messages
@@ -597,7 +717,16 @@ void App::fit_run(int k) {
 }
 
 void App::fit_all_runs() {
+    // An equation with a second variable fits them all at once.
+    if (kin::uses_level(model_)) {
+        request_fit();
+        return;
+    }
     commit_run();
+    if (joint_) {
+        analysis_.reset();
+        joint_ = false;
+    }
     const auto tmpl = make_request({});
     int fitted = 0, failed = 0, empty = 0;
     for (auto& r : runs_) {
@@ -656,12 +785,14 @@ int App::run_point_count(int k) const {
 }
 
 const kin::Analysis* App::run_analysis(int k) const {
-    if (k == current_) return analysis_ ? &*analysis_ : nullptr;
+    if (k == current_ || joint_) return analysis_ ? &*analysis_ : nullptr;
     const auto& a = runs_[static_cast<size_t>(k)].analysis;
     return a ? &*a : nullptr;
 }
 
-bool App::run_stale(int k) const { return k == current_ ? stale_ : runs_[static_cast<size_t>(k)].stale; }
+bool App::run_stale(int k) const {
+    return k == current_ || joint_ ? stale_ : runs_[static_cast<size_t>(k)].stale;
+}
 
 bool App::any_results() const {
     for (int k = 0; k < static_cast<int>(runs_.size()); ++k)
@@ -685,6 +816,8 @@ void App::replace_runs(std::vector<Run> runs) {
     if (runs.empty()) runs.push_back(new_run(1));
     runs_ = std::move(runs);
     levelName_.clear();  // what replaces them says, if anything
+    joint_ = false;
+    analysis_.reset();
     load_run(0);
     runsFile_.clear();
     runsText_.clear();
@@ -831,13 +964,16 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
         weighting_ = p.weighting;
         enzymeText_ = p.enzyme > 0.0 ? number_text(p.enzyme) : std::string();
         rateTime_ = p.rateTime;
+        assaySubstrateText_ = p.assaySubstrate > 0.0 ? number_text(p.assaySubstrate) : std::string();
+        assayKmText_ = p.assayKm > 0.0 ? number_text(p.assayKm) : std::string();
         xUnit_ = p.xUnit;
         yUnit_ = p.yUnit;
         fitOpen_ = !fit_settings_are_default();
         // The runs that had results have them again: the same data and
         // settings give the same fit.
+        const bool together = kin::uses_level(model_);
         const auto tmpl = make_request({});
-        for (size_t k = 0; k < runs_.size(); ++k) {
+        for (size_t k = 0; k < runs_.size() && !together; ++k) {
             if (!fitted[k]) continue;
             auto request = tmpl;
             request.data = points_of(runs_[k].rows);
@@ -846,6 +982,8 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
             else runs_[k].error = outcome.error;
         }
         load_run(0);
+        if (together && std::find(fitted.begin(), fitted.end(), true) != fitted.end())
+            apply_analysis(kin::analyse(joint_request()), std::nullopt, true);
         analysisPath_ = path;
         requestedTab_ = results_or_home();
         save_settings();
@@ -866,13 +1004,16 @@ void App::save_analysis(const std::filesystem::path& path) {
     p.weighting = weighting_;
     p.enzyme = enzyme();
     p.rateTime = rateTime_;
+    p.assaySubstrate = assay_substrate();
+    p.assayKm = assay_km();
     p.levelName = levelName_;
     p.xUnit = xUnit_;
     p.yUnit = yUnit_;
     for (const auto& r : runs_) {
         double level = 0.0;
         const bool hasLevel = parse_cell(r.level, level) == CellState::Number;
-        p.runs.push_back(kin::ProjectRun{r.name, points_of(r.rows), r.analysis.has_value(),
+        // With results of the runs together, every run had results.
+        p.runs.push_back(kin::ProjectRun{r.name, points_of(r.rows), r.analysis.has_value() || (joint_ && analysis_),
                                          hasLevel ? std::optional<double>(level) : std::nullopt});
     }
     if (!kin::write_text_file(path, kin::format_project(p), false)) {
@@ -979,10 +1120,11 @@ std::string App::current_report_text(bool forFile) const {
                                : true;
     std::string text;
     int n = 0;
-    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+    // The results of the runs together are one report.
+    for (int k = 0; k < (joint_ ? 1 : static_cast<int>(runs_.size())); ++k) {
         const auto* a = run_analysis(k);
         if (!a) continue;
-        auto ctx = report_context(report_run_number(k), first && n == 0);
+        auto ctx = report_context(joint_ ? std::nullopt : report_run_number(k), first && n == 0);
         ctx.sequenceNumber = report_.nextNumber + n;
         text += kin::format_report(*a, report_.options, ctx);
         ++n;
@@ -1019,12 +1161,12 @@ void App::write_report() {
         choose_report_file();
         return;
     }
-    // Every run with results, in order.
+    // Every run with results, in order; or the one result of the runs together.
     int written = 0;
-    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+    for (int k = 0; k < (joint_ ? 1 : static_cast<int>(runs_.size())); ++k) {
         const auto* a = run_analysis(k);
         if (!a) continue;
-        if (!append_report(*a, report_run_number(k), written == 0)) return;
+        if (!append_report(*a, joint_ ? std::nullopt : report_run_number(k), written == 0)) return;
         ++written;
     }
     report_.status = (written == 1 ? std::string("Report") : std::to_string(written) + " reports") + " written to " +
@@ -1051,7 +1193,9 @@ void App::copy_results() {
     const auto& def = kin::model_def(a.model());
     // A short table with every digit, tab-separated for a spreadsheet.
     std::string t = plain_model_label(a.model(), a.request.params) + ", " + std::to_string(a.fit.n) + " points";
-    if (runs_.size() > 1) t += ", " + run_label(current_);
+    const bool levels = !a.z.empty();
+    if (joint_) t += ", all runs fitted together";
+    else if (runs_.size() > 1) t += ", " + run_label(current_);
     else if (analysisRun_) t += ", run #" + std::to_string(*analysisRun_);
     t += "\nParameter\tValue\tSD\tRelative SD (%)\tUnit\n";
     auto rows = a.parameter_rows();
@@ -1069,10 +1213,11 @@ void App::copy_results() {
     }
     t += "Residual SD\t" + kin::fmt_g(a.fit.stdDev) + "\t\t\t" + (def.family == kin::Family::Arrhenius ? "" : yUnit_) + "\n";
     // Then each point with its fitted value and residual.
-    t += "\nPoint\t" + x_heading(a.model()) + "\t" + y_heading(a.model()) + "\tFitted " + std::string(def.yName) +
-         "\tResidual\n";
+    t += "\nPoint\t" + x_heading(a.model()) + "\t" + (levels ? std::string(def.zName) + "\t" : "") +
+         y_heading(a.model()) + "\tFitted " + std::string(def.yName) + "\tResidual\n";
     for (size_t i = 0; i < a.data.size(); ++i) {
-        t += std::to_string(i + 1) + "\t" + kin::fmt_g(a.data[i].x) + "\t" + kin::fmt_g(a.data[i].y) + "\t";
+        t += std::to_string(i + 1) + "\t" + kin::fmt_g(a.data[i].x) + "\t" +
+             (levels ? kin::fmt_g(a.z[i]) + "\t" : "") + kin::fmt_g(a.data[i].y) + "\t";
         if (i < a.yhat.size()) t += kin::fmt_g(a.yhat[i]);
         t += "\t";
         if (i < a.resid.size()) t += kin::fmt_g(a.resid[i]);

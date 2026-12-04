@@ -119,6 +119,7 @@ double ref_v(ModelId m, const Vec& p, double x) {
         case ModelId::Arrhenius: return p[0] - p[1] / (kLn10R * (x + 273.15));
         case ModelId::Linear: return p[0] + p[1] * x;
         case ModelId::SubstrateInhibition: return p[2] * x / (p[0] + x + x * x / p[1]);
+        default: break;  // the rest are version 4's (test_version4_fits.cpp)
     }
     return kNaN;
 }

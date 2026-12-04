@@ -5,6 +5,8 @@
 #include <limits>
 #include <stdexcept>
 
+#include "core/autodiff.hpp"
+
 namespace kin {
 namespace {
 
@@ -17,49 +19,49 @@ constexpr double kHi = 1e6;
 const std::vector<ModelDef>& models() {
     static const std::vector<ModelDef> defs = {
         {ModelId::MichaelisMenten, 'a', "Michaelis-Menten equation", "Michaelis-Menten",
-         "v = Vmax·[S] / (Km + [S])", Family::MichaelisMenten, "[S]", "v",
+         "v = Vmax·[S] / (Km + [S])", Family::MichaelisMenten, "[S]", "v", "",
          {{"Km", Role::HalfSat, kLo, kHi, true}, {"Vmax", Role::Vmax, kLo, kHi, true}}},
 
         {ModelId::HillGt0, 'b', "Hill equation with h > 0", "Hill eqn (>0)",
-         "v = Vmax·[S]^h / (Km^h + [S]^h)", Family::Hill, "[S]", "v",
+         "v = Vmax·[S]^h / (Km^h + [S]^h)", Family::Hill, "[S]", "v", "",
          {{"Km", Role::HalfSat, kLo, kHi, true},
           {"h", Role::HillCoeff, 0.01, 20.0, true},
           {"Vmax", Role::Vmax, kLo, kHi, true}}},
 
         {ModelId::HillGe1, 'c', "Hill equation with h ≥ 1", "Hill eqn (≥1)",
-         "v = Vmax·[S]^h / (Km^h + [S]^h),  h ≥ 1", Family::Hill, "[S]", "v",
+         "v = Vmax·[S]^h / (Km^h + [S]^h),  h ≥ 1", Family::Hill, "[S]", "v", "",
          {{"Km", Role::HalfSat, kLo, kHi, true},
           {"h", Role::HillCoeff, 1.0, 20.0, true},
           {"Vmax", Role::Vmax, kLo, kHi, true}}},
 
         {ModelId::ActivatorGt0, 'd', "Activator equation with h > 0", "Activation eqn (>0)",
-         "v = v0 + (Vmax − v0)·[A]^h / (Ka^h + [A]^h)", Family::Activation, "[A]", "v",
+         "v = v0 + (Vmax − v0)·[A]^h / (Ka^h + [A]^h)", Family::Activation, "[A]", "v", "",
          {{"Ka", Role::HalfSat, kLo, kHi, true},
           {"h", Role::HillCoeff, 0.01, 20.0, true},
           {"Vmax", Role::Vmax, kLo, kHi, true},
           {"v0", Role::V0, kLo, kHi, true}}},
 
         {ModelId::ActivatorGe1, 'e', "Activator equation with h ≥ 1", "Activation eqn (≥1)",
-         "v = v0 + (Vmax − v0)·[A]^h / (Ka^h + [A]^h),  h ≥ 1", Family::Activation, "[A]", "v",
+         "v = v0 + (Vmax − v0)·[A]^h / (Ka^h + [A]^h),  h ≥ 1", Family::Activation, "[A]", "v", "",
          {{"Ka", Role::HalfSat, kLo, kHi, true},
           {"h", Role::HillCoeff, 1.0, 20.0, true},
           {"Vmax", Role::Vmax, kLo, kHi, true},
           {"v0", Role::V0, kLo, kHi, true}}},
 
         {ModelId::ActivatorEq1, 'f', "Activator equation with h = 1", "Activation eqn (=1)",
-         "v = v0 + (Vmax − v0)·[A] / (Ka + [A])", Family::Activation, "[A]", "v",
+         "v = v0 + (Vmax − v0)·[A] / (Ka + [A])", Family::Activation, "[A]", "v", "",
          {{"Ka", Role::HalfSat, kLo, kHi, true},
           {"Vmax", Role::Vmax, kLo, kHi, true},
           {"v0", Role::V0, kLo, kHi, true}}},
 
         {ModelId::InhibitionLinear, 'g', "Linear inhibition equation", "Linear inhibition",
-         "v = v0·I50 / (I50 + [I])", Family::Inhibition, "[I]", "v",
+         "v = v0·I50 / (I50 + [I])", Family::Inhibition, "[I]", "v", "",
          {{"I50", Role::HalfSat, kLo, kHi, true}, {"v0", Role::V0, kLo, kHi, true}}},
 
         {ModelId::InhibitionI50, 'h', "Non-linear inhibition equation: gives I50",
          "Non-linear inhibition (I50)",
          "v = v0 − (v0 − vmin)·[I]^h / ([I]^h + I50^h·(1 − 2·vmin/v0))", Family::Inhibition,
-         "[I]", "v",
+         "[I]", "v", "",
          {{"I50", Role::HalfSat, kLo, kHi, true},
           {"h", Role::HillCoeff, 0.01, 20.0, true},
           {"vmin", Role::Vmin, kLo, kHi, true},
@@ -67,7 +69,7 @@ const std::vector<ModelDef>& models() {
 
         {ModelId::InhibitionK50, 'i', "Non-linear inhibition equation: gives K50",
          "Non-linear inhibition (K50)",
-         "v = v0 − (v0 − vmin)·[I]^h / (K50^h + [I]^h)", Family::Inhibition, "[I]", "v",
+         "v = v0 − (v0 − vmin)·[I]^h / (K50^h + [I]^h)", Family::Inhibition, "[I]", "v", "",
          {{"K50", Role::HalfSat, kLo, kHi, true},
           {"h", Role::HillCoeff, 0.01, 20.0, true},
           {"vmin", Role::Vmin, kLo, kHi, true},
@@ -77,12 +79,12 @@ const std::vector<ModelDef>& models() {
         // whenever velocities were measured in large units; widened here.
         {ModelId::Arrhenius, 'j', "Arrhenius equation (temperature curve)", "Arrhenius eqn",
          "log10(v) = log10(A) − Ea / (2.303·R·(T + 273.15))", Family::Arrhenius, "T (°C)",
-         "log10(v)",
+         "log10(v)", "",
          {{"log10(A)", Role::LogA, -100.0, 100.0, false},
           {"Ea (kcal/mol)", Role::Ea, kLo, 200.0, false}}},
 
         {ModelId::Linear, 'k', "Linear regression (Y vs. X)", "Linear regression",
-         "Y = Intercept + Slope·X", Family::Linear, "X", "Y",
+         "Y = Intercept + Slope·X", Family::Linear, "X", "Y", "",
          {{"Intercept", Role::Intercept, -kHi, kHi, true},
           {"Slope", Role::Slope, -kHi, kHi, false}}},
 
@@ -90,9 +92,85 @@ const std::vector<ModelDef>& models() {
         // the enzyme-substrate complex and stops it, with dissociation
         // constant Ksi. Large Ksi gives the Michaelis-Menten equation.
         {ModelId::SubstrateInhibition, 'l', "Substrate inhibition equation", "Substrate inhibition",
-         "v = Vmax·[S] / (Km + [S]·(1 + [S]/Ksi))", Family::MichaelisMenten, "[S]", "v",
+         "v = Vmax·[S] / (Km + [S]·(1 + [S]/Ksi))", Family::MichaelisMenten, "[S]", "v", "",
          {{"Km", Role::HalfSat, kLo, kHi, true},
           {"Ksi", Role::SubstrateKi, kLo, kHi, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+
+        // Version 4: the kinds of inhibition, fitted to runs over [S] at
+        // several [I] (each run's level).
+        {ModelId::Competitive, 'm', "Competitive inhibition (runs at several [I])", "Competitive inhibition",
+         "v = Vmax·[S] / (Km·(1 + [I]/Kic) + [S])", Family::InhibitionMechanism, "[S]", "v", "[I]",
+         {{"Km", Role::HalfSat, kLo, kHi, true},
+          {"Kic", Role::InhibitorConst, kLo, kHi, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+        {ModelId::Uncompetitive, 'n', "Uncompetitive inhibition (runs at several [I])", "Uncompetitive inhibition",
+         "v = Vmax·[S] / (Km + [S]·(1 + [I]/Kiu))", Family::InhibitionMechanism, "[S]", "v", "[I]",
+         {{"Km", Role::HalfSat, kLo, kHi, true},
+          {"Kiu", Role::InhibitorConst, kLo, kHi, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+        {ModelId::Noncompetitive, 'o', "Noncompetitive inhibition (runs at several [I])", "Noncompetitive inhibition",
+         "v = Vmax·[S] / ((Km + [S])·(1 + [I]/Ki))", Family::InhibitionMechanism, "[S]", "v", "[I]",
+         {{"Km", Role::HalfSat, kLo, kHi, true},
+          {"Ki", Role::InhibitorConst, kLo, kHi, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+        {ModelId::MixedInhibition, 'p', "Mixed inhibition (runs at several [I])", "Mixed inhibition",
+         "v = Vmax·[S] / (Km·(1 + [I]/Kic) + [S]·(1 + [I]/Kiu))", Family::InhibitionMechanism, "[S]", "v", "[I]",
+         {{"Km", Role::HalfSat, kLo, kHi, true},
+          {"Kic", Role::InhibitorConst, kLo, kHi, true},
+          {"Kiu", Role::InhibitorConst, kLo, kHi, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+
+        // Two substrates: runs over [A] at several [B].
+        {ModelId::PingPong, 'q', "Ping-pong, two substrates (runs at several [B])", "Ping-pong",
+         "v = Vmax·[A]·[B] / (KmB·[A] + KmA·[B] + [A]·[B])", Family::TwoSubstrates, "[A]", "v", "[B]",
+         {{"KmA", Role::HalfSat, kLo, kHi, true},
+          {"KmB", Role::SecondHalfSat, kLo, kHi, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+        {ModelId::Sequential, 'r', "Sequential, two substrates (runs at several [B])", "Sequential",
+         "v = Vmax·[A]·[B] / (KiA·KmB + KmB·[A] + KmA·[B] + [A]·[B])", Family::TwoSubstrates, "[A]", "v", "[B]",
+         {{"KiA", Role::Dissociation, kLo, kHi, true},
+          {"KmA", Role::HalfSat, kLo, kHi, true},
+          {"KmB", Role::SecondHalfSat, kLo, kHi, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+
+        // An inhibitor that binds so tightly that it depletes: Morrison's
+        // equation, with the enzyme's concentration (held fixed by default).
+        {ModelId::TightBinding, 's', "Tight-binding inhibition (Morrison)", "Tight-binding inhibition",
+         "v = v0·(1 − ((E + [I] + K) − √((E + [I] + K)² − 4·E·[I])) / (2·E)),  K = Ki,app, E = [E]t",
+         Family::Inhibition, "[I]", "v", "",
+         {{"Ki,app", Role::HalfSat, kLo, kHi, true},
+          {"v0", Role::V0, kLo, kHi, true},
+          {"[E]t", Role::EnzymeConc, 0.0, kHi, true}}},
+
+        // Rate over pH: one or two ionisations that stop the enzyme.
+        {ModelId::PhBell, 't', "pH profile (bell)", "pH profile",
+         "v = Vmax / (1 + 10^(pKa1 − pH) + 10^(pH − pKa2))", Family::PhProfile, "pH", "v", "",
+         {{"pKa1", Role::Pka, -2.0, 16.0, true},
+          {"pKa2", Role::Pka, -2.0, 16.0, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+        {ModelId::PhAcidLimb, 'u', "pH profile, acid limb only", "pH profile (acid limb)",
+         "v = Vmax / (1 + 10^(pKa1 − pH))", Family::PhProfile, "pH", "v", "",
+         {{"pKa1", Role::Pka, -2.0, 16.0, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+        {ModelId::PhAlkalineLimb, 'v', "pH profile, alkaline limb only", "pH profile (alkaline limb)",
+         "v = Vmax / (1 + 10^(pH − pKa2))", Family::PhProfile, "pH", "v", "",
+         {{"pKa2", Role::Pka, -2.0, 16.0, true},
+          {"Vmax", Role::Vmax, kLo, kHi, true}}},
+
+        // Activity left after time t with an inactivator: runs over time at
+        // several [I].
+        {ModelId::Inactivation, 'w', "Time-dependent inactivation (runs at several [I])", "Inactivation",
+         "A = A0·exp(−kinact·[I]·t / (KI + [I]))", Family::Inactivation, "t", "A", "[I]",
+         {{"kinact", Role::RateConst, kLo, kHi, true},
+          {"KI", Role::InhibitorConst, kLo, kHi, true},
+          {"A0", Role::V0, kLo, kHi, true}}},
+
+        // Product over time: the integrated Michaelis-Menten equation, runs
+        // at several starting [S].
+        {ModelId::ProgressCurve, 'x', "Progress curves (runs at several [S]0)", "Progress curve",
+         "P = [S]0 − Km·W(([S]0/Km)·exp(([S]0 − Vmax·t)/Km)),  W: Lambert's", Family::Progress, "t", "P", "[S]0",
+         {{"Km", Role::HalfSat, kLo, kHi, true},
           {"Vmax", Role::Vmax, kLo, kHi, true}}},
     };
     return defs;
@@ -120,6 +198,49 @@ HillTerms hill_terms(double x, double K, double h) {
     t.dz2 = h * std::pow(K, h - 1.0);
     return t;
 }
+
+// Version 4's equations, once, for values (T = double) and for values with
+// their derivatives (T = Dual).
+template <class T>
+T pow10(const T& a) {
+    using std::exp;
+    return exp(a * kLn10);
+}
+
+template <class T>
+T version4(ModelId id, double x, double z, const T* p) {
+    using std::exp;
+    using std::log;
+    using std::sqrt;
+    switch (id) {
+    case ModelId::Competitive: return p[2] * x / (p[0] * (1.0 + z / p[1]) + x);
+    case ModelId::Uncompetitive: return p[2] * x / (p[0] + x * (1.0 + z / p[1]));
+    case ModelId::Noncompetitive: return p[2] * x / ((p[0] + x) * (1.0 + z / p[1]));
+    case ModelId::MixedInhibition: return p[3] * x / (p[0] * (1.0 + z / p[1]) + x * (1.0 + z / p[2]));
+    case ModelId::PingPong: return p[2] * (x * z) / (p[1] * x + p[0] * z + x * z);
+    case ModelId::Sequential: return p[3] * (x * z) / (p[0] * p[2] + p[2] * x + p[1] * z + x * z);
+    case ModelId::TightBinding: {
+        // The fraction of enzyme bound, 2[I] / (s + sqrt(s^2 - 4 E [I])), is
+        // ((s - sqrt(...)) / 2E) without the loss of digits when K is large.
+        const T s = p[2] + x + p[0];
+        return p[1] * (1.0 - 2.0 * x / (s + sqrt(s * s - 4.0 * p[2] * x)));
+    }
+    case ModelId::PhBell: return p[2] / (1.0 + pow10(p[0] - x) + pow10(x - p[1]));
+    case ModelId::PhAcidLimb: return p[1] / (1.0 + pow10(p[0] - x));
+    case ModelId::PhAlkalineLimb: return p[1] / (1.0 + pow10(x - p[0]));
+    case ModelId::Inactivation: return p[2] * exp(-(p[0] * (z * x) / (p[1] + z)));
+    case ModelId::ProgressCurve: {
+        // S = Km W(u), u = ln([S]0/Km) + ([S]0 - Vmax t)/Km, with W(e^u)
+        // found without forming e^u, which overflows far above Km.
+        const T u = std::log(z) - log(p[0]) + (z - p[1] * x) / p[0];
+        return z - p[0] * wright_omega(u);
+    }
+    default: break;
+    }
+    return T(kNaN);
+}
+
+bool is_version4_curve(ModelId id) { return static_cast<int>(id) > static_cast<int>(ModelId::SubstrateInhibition); }
 
 double arrhenius_factor(double tCelsius) {
     // d(log10 v)/dEa = -1 / (ln10 R T)
@@ -159,6 +280,7 @@ double signed_pow(double base, double exponent) {
 }
 
 double evaluate(ModelId id, double x, std::span<const double> p) {
+    if (is_version4_curve(id)) return evaluate(id, x, 0.0, p);
     switch (id) {
         case ModelId::MichaelisMenten: {
             const double den = x + p[0];
@@ -206,11 +328,31 @@ double evaluate(ModelId id, double x, std::span<const double> p) {
             const double den = p[0] + x * (1.0 + x / p[1]);
             return den != 0.0 ? p[2] * x / den : kNaN;
         }
+        default: break;  // version 4's others, above
     }
     return kNaN;
 }
 
+double evaluate(ModelId id, double x, double z, std::span<const double> p) {
+    if (!is_version4_curve(id)) return evaluate(id, x, p);
+    const double v = version4<double>(id, x, z, p.data());
+    return std::isfinite(v) ? v : kNaN;
+}
+
+bool gradient(ModelId id, double x, double z, std::span<const double> p, std::span<double> d) {
+    if (!is_version4_curve(id)) return gradient(id, x, p, d);
+    std::array<Dual, kMaxDualParams> q;
+    for (size_t j = 0; j < p.size() && j < q.size(); ++j) q[j] = Dual::parameter(p[j], static_cast<int>(j));
+    const Dual r = version4<Dual>(id, x, z, q.data());
+    for (size_t j = 0; j < d.size(); ++j) {
+        d[j] = r.d[j];
+        if (!std::isfinite(d[j])) return false;
+    }
+    return std::isfinite(r.v);
+}
+
 bool gradient(ModelId id, double x, std::span<const double> p, std::span<double> d) {
+    if (is_version4_curve(id)) return gradient(id, x, 0.0, p, d);
     switch (id) {
         case ModelId::MichaelisMenten: {
             const double den = x + p[0];
@@ -288,6 +430,7 @@ bool gradient(ModelId id, double x, std::span<const double> p, std::span<double>
             d[2] = x / den;
             break;
         }
+        default: break;  // GCOV_EXCL_LINE: version 4's others return above
     }
     for (double v : d)
         if (!std::isfinite(v)) return false;
@@ -344,6 +487,27 @@ std::optional<double> inverse(ModelId id, double y, std::span<const double> p) {
             else if (b > 0.0 && disc >= 0.0) r = 2.0 * y * p[0] / (b + std::sqrt(disc));
             break;
         }
+        case ModelId::TightBinding: {
+            // From the enzyme bound, B = E (1 - v/v0): I = B (E + K - B) / (E - B).
+            const double e = p[2], b = e * (1.0 - y / p[1]);
+            if (y > 0.0 && y <= p[1] && b < e) r = b * (e + p[0] - b) / (e - b);
+            break;
+        }
+        case ModelId::PhAcidLimb:
+            if (y > 0.0 && y < p[1]) r = p[0] - std::log10(p[1] / y - 1.0);
+            break;
+        case ModelId::PhAlkalineLimb:
+            if (y > 0.0 && y < p[1]) r = p[0] + std::log10(p[1] / y - 1.0);
+            break;
+        case ModelId::PhBell: {
+            // 10^pKa1/u + u/10^pKa2 = Vmax/y - 1 with u = 10^pH: of the two pH
+            // that give a rate below the top, the acid one.
+            const double rr = p[2] / y - 1.0, a1 = std::pow(10.0, p[0]), b2 = std::pow(10.0, p[1]);
+            const double disc = rr * rr * b2 * b2 - 4.0 * a1 * b2;
+            if (y > 0.0 && rr > 0.0 && disc >= 0.0) r = std::log10(2.0 * a1 * b2 / (rr * b2 + std::sqrt(disc)));
+            break;
+        }
+        default: break;  // the equations with a second variable
     }
     if (r && !std::isfinite(*r)) r.reset();
     return r;

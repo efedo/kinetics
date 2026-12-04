@@ -79,10 +79,10 @@ std::vector<Sample> samples() {
 
 TEST_CASE(models_table_order, "models: table lists v3.51's eleven equations in menu order, then version 4's") {
     const auto all = all_models();
-    CHECK(all.size() == 12);
-    CHECK(kModelCount == 12);
+    CHECK(all.size() == 24);
+    CHECK(kModelCount == 24);
     CHECK(kV351ModelCount == 11);
-    const int counts[] = {2, 3, 3, 4, 4, 3, 2, 4, 4, 2, 2, 3};
+    const int counts[] = {2, 3, 3, 4, 4, 3, 2, 4, 4, 2, 2, 3, 3, 3, 3, 4, 3, 4, 3, 3, 2, 2, 3, 2};
     for (int i = 0; i < kModelCount; ++i) {
         const auto id = static_cast<ModelId>(i + 1);
         const auto& def = model_def(id);
@@ -115,13 +115,14 @@ TEST_CASE(models_unknown_ids, "models: unknown ids and letters are rejected") {
     CHECK(low);
     CHECK(high);
 #endif
-    CHECK(!model_from_letter('m').has_value());
+    CHECK(!model_from_letter('y').has_value());
     CHECK(!model_from_letter('A').has_value());  // letters are lower case
     CHECK(!model_from_letter('\0').has_value());
     // evaluate() and inverse() have no table lookup: an unknown id is
     // simply undefined.
     const Vec p = {1, 2, 3, 4};
     CHECK(std::isnan(evaluate(static_cast<ModelId>(99), 1.0, p)));
+    CHECK(std::isnan(evaluate(static_cast<ModelId>(0), 1.0, p)));
     CHECK(!inverse(static_cast<ModelId>(99), 1.0, p).has_value());
 }
 
@@ -150,7 +151,8 @@ TEST_CASE(models_roles_and_bounds, "models: parameter order, roles, families and
     CHECK(param_index(M::SubstrateInhibition, Role::Vmax) == 2);
 
     // h > 0, h >= 1 and h = 1 variants.
-    const bool hasH[] = {false, true, true, true, true, false, false, true, true, false, false, false};
+    const bool hasH[] = {false, true,  true,  true,  true,  false, false, true,  true,  false, false, false,
+                         false, false, false, false, false, false, false, false, false, false, false, false};
     for (int i = 0; i < kModelCount; ++i) CHECK(has_hill_coefficient(static_cast<ModelId>(i + 1)) == hasH[i]);
     CHECK(model_def(M::HillGt0).params[1].min == 0.01);
     CHECK(model_def(M::HillGe1).params[1].min == 1.0);
@@ -173,13 +175,27 @@ TEST_CASE(models_roles_and_bounds, "models: parameter order, roles, families and
     CHECK(model_def(M::Linear).params[0].fixable && !model_def(M::Linear).params[1].fixable);
     CHECK(model_def(M::Linear).params[1].min == -1e6);
 
-    const Family fam[] = {Family::MichaelisMenten, Family::Hill,       Family::Hill,       Family::Activation,
-                          Family::Activation,      Family::Activation, Family::Inhibition, Family::Inhibition,
-                          Family::Inhibition,      Family::Arrhenius,  Family::Linear,     Family::MichaelisMenten};
+    const Family fam[] = {Family::MichaelisMenten,     Family::Hill,
+                          Family::Hill,                Family::Activation,
+                          Family::Activation,          Family::Activation,
+                          Family::Inhibition,          Family::Inhibition,
+                          Family::Inhibition,          Family::Arrhenius,
+                          Family::Linear,              Family::MichaelisMenten,
+                          Family::InhibitionMechanism, Family::InhibitionMechanism,
+                          Family::InhibitionMechanism, Family::InhibitionMechanism,
+                          Family::TwoSubstrates,       Family::TwoSubstrates,
+                          Family::Inhibition,          Family::PhProfile,
+                          Family::PhProfile,           Family::PhProfile,
+                          Family::Inactivation,        Family::Progress};
     for (int i = 0; i < kModelCount; ++i) CHECK(model_def(static_cast<ModelId>(i + 1)).family == fam[i]);
     CHECK(model_def(M::Linear).xName == "X" && model_def(M::Linear).yName == "Y");
     CHECK(model_def(M::Arrhenius).yName == "log10(v)");
     CHECK(model_def(M::InhibitionK50).xName == "[I]");
+    // Only the equations of runs at several levels name a second variable.
+    for (const auto& def : all_models())
+        CHECK(uses_level(def.id) == (def.family == Family::InhibitionMechanism ||
+                                     def.family == Family::TwoSubstrates || def.family == Family::Inactivation ||
+                                     def.family == Family::Progress));
 }
 
 // ---------------------------------------------------------------------------

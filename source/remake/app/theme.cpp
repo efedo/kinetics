@@ -246,10 +246,13 @@ void set_imgui_colours(const Scheme& s) {
     c[ImGuiCol_TitleBgCollapsed] = s.menuBg;
     c[ImGuiCol_MenuBarBg] = s.menuBg;
 
-    c[ImGuiCol_ScrollbarBg] = none;
-    c[ImGuiCol_ScrollbarGrab] = s.control;
-    c[ImGuiCol_ScrollbarGrabHovered] = s.controlHover;
-    c[ImGuiCol_ScrollbarGrabActive] = s.controlActive;
+    // The scroll bar: a slider of the dim text colour, which stands out from
+    // the panels, on a faintly tinted track; darker under the mouse, and the
+    // accent while it is dragged. (The buttons' colour was too faint.)
+    c[ImGuiCol_ScrollbarBg] = with_alpha(p.textDim, s.dark ? 0.10f : 0.08f);
+    c[ImGuiCol_ScrollbarGrab] = with_alpha(p.textDim, s.dark ? 0.60f : 0.55f);
+    c[ImGuiCol_ScrollbarGrabHovered] = with_alpha(p.textDim, 0.85f);
+    c[ImGuiCol_ScrollbarGrabActive] = p.accent;
 
     c[ImGuiCol_Button] = s.control;
     c[ImGuiCol_ButtonHovered] = s.controlHover;
@@ -358,14 +361,17 @@ void apply_metrics() {
     s.PopupRounding = m.popupRounding;
     s.TabRounding = m.tabRounding;
     s.GrabRounding = m.grabRounding;
-    s.ScrollbarRounding = m.scrollbarSize;
+    // Scroll bars half as wide again as the style's own, to be easier to see
+    // and to catch.
+    constexpr float kScrollbarWidth = 1.5f;
+    s.ScrollbarRounding = m.scrollbarSize * kScrollbarWidth;
     s.FramePadding = m.framePadding;
     s.ItemSpacing = m.itemSpacing;
     s.CellPadding = m.cellPadding;
     s.WindowPadding = m.windowPadding;
     s.FrameBorderSize = m.frameBorder;
     s.PopupBorderSize = 1.0f;
-    s.ScrollbarSize = m.scrollbarSize;
+    s.ScrollbarSize = m.scrollbarSize * kScrollbarWidth;
     s.SeparatorTextBorderSize = 1.0f;
     s.TabBarOverlineSize = m.tabOverline;
     s.TabBarBorderSize = m.cards ? 0.0f : s.TabBarBorderSize;

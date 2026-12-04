@@ -35,12 +35,15 @@ const char* weighting_name(Weighting w);  // "1/Y^2" (reports, files)
 // One weight per point, scaled to average 1 so that the residual SD stays
 // in the data's units. Empty, with `error` set, when they can't be made: a
 // value of 0 for 1/Y, or an x without two different replicates for 1/SD^2.
-std::vector<double> point_weights(std::span<const Point> data, Weighting w, std::string* error = nullptr);
+// With z (one per point), replicates are the points at the same x and z.
+std::vector<double> point_weights(std::span<const Point> data, Weighting w, std::string* error = nullptr,
+                                  std::span<const double> z = {});
 
 struct SolverOptions {
     Method method = Method::Marquardt;
     int maxIterations = 0;  // 0: 200 for Marquardt, 30 for Gauss-Newton (as in v3.51)
     std::vector<double> weights;  // one per point; empty for none
+    std::vector<double> z;        // each point's second variable, for the equations with one
 };
 
 enum class FitStatus {

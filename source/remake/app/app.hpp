@@ -10,8 +10,9 @@
 // data, or with the latest message.
 //
 // An analysis is a list of runs (state.hpp), all fitted with the same
-// equation and options. It can be saved to a file and opened again
-// (core/project.hpp).
+// equation and options: each run alone, or, with an equation that has a
+// second variable (the runs' levels, such as [I]), all of them at once. It
+// can be saved to a file and opened again (core/project.hpp).
 
 #include <array>
 #include <filesystem>
@@ -28,7 +29,6 @@
 #include "core/analysis.hpp"
 #include "core/batch.hpp"
 #include "core/import.hpp"
-#include "core/mechanisms.hpp"
 #include "core/plots.hpp"
 #include "core/report.hpp"
 #include "core/settings.hpp"
@@ -41,11 +41,10 @@ class Session;
 
 namespace app {
 
-// The Results tab holds the parameters, the graph and the residuals.
 // The right panel's tabs. Getting started can be closed (View > Getting
-// started brings it back); Results and Report appear once there are results.
-// Mechanisms is a prototype, shown from the View menu.
-enum class Tab { GettingStarted, Runs, Results, Report, Mechanisms };
+// started brings it back); Results and Report appear once there are results
+// (the Results tab holds the parameters, the graph and the residuals).
+enum class Tab { GettingStarted, Runs, Results, Report };
 
 class App {
     friend class AppClassicSession;
@@ -91,7 +90,6 @@ public:
     void show_window(const std::string& name);
     void select_tab(Tab t) {
         if (t == Tab::GettingStarted) showGettingStarted_ = true;
-        if (t == Tab::Mechanisms) showMechanisms_ = true;
         requestedTab_ = t;
     }
     // The Calculate box: a value typed into its X field (isX) or its Y field;
@@ -101,9 +99,10 @@ public:
         calcInputIsX_ = isX;
     }
     void set_plot_type(kin::PlotType t);
-    // The Mechanisms tab; with the start of a study's name ("inhibition"),
-    // with its simulated example.
-    void show_mechanisms(const std::string& study);
+    // File > Open example, by name: michaelis-menten, substrate-inhibition,
+    // arrhenius, hill-runs, inhibition, two-substrates, tight-binding, ph,
+    // inactivation or progress. False for an unknown name.
+    bool open_example_named(const std::string& name);
     // View > Text size: a percentage of the normal size, clamped to kTextScales.
     static constexpr std::array<int, 6> kTextScales{80, 90, 100, 115, 130, 150};
     void set_text_scale(int percent);
@@ -118,7 +117,14 @@ public:
 private:
     // ---- actions --------------------------------------------------------
     void fit_now();
-    void apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNumber);
+    // The results of a fit, shown; `together` for a fit of all the runs at
+    // once, which every run then shows.
+    void apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNumber, bool together = false);
+    // Every run's points, each with its run's level, for a fit of them all
+    // together. `unlevelled` counts the runs with data but no level.
+    kin::AnalysisRequest joint_request(int* unlevelled = nullptr) const;
+    // A run's level changed: results fitted with it no longer describe the data.
+    void level_changed();
     // A setting changed: every run's fit is out of date.
     void mark_stale() {
         stale_ = true;
@@ -131,6 +137,7 @@ private:
     // Data section opens to show the table.
     void mark_table_changed() {
         analysis_.reset();
+        joint_ = false;
         analysisRun_.reset();
         stale_ = false;
         runs_[static_cast<size_t>(current_)].error.clear();
@@ -215,7 +222,18 @@ private:
             openReportOptions_ = true;
         }
     }
-    enum class Example { MichaelisMenten, SubstrateInhibition, Arrhenius, HillRuns };
+    enum class Example {
+        MichaelisMenten,
+        SubstrateInhibition,
+        Arrhenius,
+        HillRuns,
+        Inhibition,
+        TwoSubstrates,
+        TightBinding,
+        PhProfile,
+        Inactivation,
+        Progress,
+    };
     void open_example(Example e);
     // Whether all the fit settings (Fitting options) are at their defaults.
     bool fit_settings_are_default() const;
@@ -262,8 +280,11 @@ private:
     void section_fold_heading(Section s, const char* title, bool& open, bool first = false);
     void draw_model_section();
     // [E]t and the rates' time unit, under the equation (for kcat, and the
-    // activation parameters of an Arrhenius fit).
+    // activation parameters of an Arrhenius fit; tight binding needs [E]t).
     void draw_enzyme_row();
+    // The assays' [S] and the substrate's Km, under an inhibition equation
+    // that gives an I50, for Ki (Cheng-Prusoff).
+    void draw_assay_row();
     void draw_parameter_table();
     void draw_fit_button();
     void draw_fit_section();
@@ -278,6 +299,12 @@ private:
     void draw_result_notes(const kin::Analysis& a);
     void draw_parameter_values(const kin::Analysis& a);
     void draw_residuals_section(const kin::Analysis& a);
+    // The rival equations fitted to the same data (the kinds of inhibition,
+    // say), best first, each with a button to use it.
+    void draw_comparison_section(const kin::Analysis& a);
+    // The comparison of `a`, made the first time it is asked for.
+    const kin::EquationComparison& comparison_of(const kin::Analysis& a);
+    void use_compared(const kin::EquationComparison::Row& row);
     void draw_history_section(const kin::Analysis& a);
     void draw_plot_controls();
     // The height the graph needs at this width: at least a third of its
@@ -294,15 +321,6 @@ private:
     std::optional<std::pair<double, double>> calculated_point(const kin::Analysis& a) const;
     void draw_runs_tab();
     void draw_report_tab();
-
-    // ---- UI: Mechanisms tab, a prototype (ui_mechanisms.cpp) ------------
-    void draw_mechanisms_tab();
-    void draw_mechanism_results(kin::Study study);
-    void draw_mechanism_calculation();
-    // The study's data from the runs; `why` says what is missing.
-    std::vector<kin::Obs> mechanism_data(std::string& why);
-    void mechanism_example(int entry);
-    void compare_mechanisms_now();
 
     // ---- UI: dialogs (ui_dialogs.cpp) -----------------------------------
     void draw_dialogs();
@@ -331,6 +349,11 @@ private:
     std::string enzymeText_;
     kin::TimeUnit rateTime_ = kin::TimeUnit::Minute;
     double enzyme() const;
+    // For Ki from an I50: the assays' [S] and Km, as typed (blank for none).
+    std::string assaySubstrateText_, assayKmText_;
+    double assay_substrate() const;
+    double assay_km() const;
+    // [E]t, the rates' time unit, or the assays' [S] or Km changed.
     void enzyme_changed();
     bool showBounds_ = false;
     bool dataOpen_ = true;            // the left panel's sections: unfolded?
@@ -367,6 +390,14 @@ private:
     std::optional<kin::Analysis> analysis_;  // the results shown
     std::optional<int> analysisRun_;  // the classic interface's file run, when it fitted one
     bool stale_ = false;       // the equation or settings changed since the fit
+    // The results shown are of all the runs fitted together, and are shown
+    // for every run; no run then has results of its own.
+    bool joint_ = false;
+    // The rival equations fitted to the results' data, and what they were
+    // fitted for (the equation, the number of points, the SSE and the
+    // constants), made again when that changes.
+    std::optional<kin::EquationComparison> comparison_;
+    std::vector<double> comparisonKey_;
     bool reportWritten_ = false;  // a report of the results was written
 
     // Replacing all the runs, once the user agrees.
@@ -400,19 +431,6 @@ private:
     std::optional<Tab> requestedTab_;
     // The Getting started tab, until it is closed (kept in the settings).
     bool showGettingStarted_ = true;
-    // The Mechanisms tab (prototype). Nothing of it is saved.
-    bool showMechanisms_ = false;
-    struct {
-        int entry = 0;  // of the tab's list of studies
-        kin::Weighting weighting = kin::Weighting::None, fittedWeighting = kin::Weighting::None;
-        std::string constant, example;
-        std::string atC = "25", factor = "1", epsl = "1", ic50, s, km;
-        std::optional<kin::MechComparison> result;
-        std::vector<kin::Obs> data;  // what it was fitted to
-        double fittedConstant = 0.0;
-        int selected = 0;
-        bool reciprocal = false, refit = true;
-    } mech_;
     // Where to go when there is nothing to show: Getting started, or the
     // runs once it is closed.
     Tab home_tab() const { return showGettingStarted_ ? Tab::GettingStarted : Tab::Runs; }
@@ -425,6 +443,7 @@ private:
         std::optional<kin::Analysis> analysis;
         std::optional<int> analysisRun;
         bool stale = false;
+        bool joint = false;
     };
     TableSnapshot snapshot_table() const;
     void restore_table(TableSnapshot s);

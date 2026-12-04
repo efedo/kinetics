@@ -57,10 +57,135 @@ std::vector<double> clamp_to_bounds(std::vector<double> p, const std::vector<Par
     return p;
 }
 
+// Version 4's equations. The rational ones are linear in their
+// coefficients written as [S]/v (or [A][B]/v), so a straight fit, weighted
+// for the error that taking reciprocals brings, starts close.
+std::vector<double> version4_guess(ModelId model, std::span<const Point> data, std::span<const double> z,
+                                   const std::vector<ParamSetting>& settings) {
+    auto level = [&](size_t i) { return i < z.size() ? z[i] : 0.0; };
+    std::vector<double> xs, zs;
+    double yMax = 0.0;
+    for (size_t i = 0; i < data.size(); ++i) {
+        if (data[i].x > 0.0) xs.push_back(data[i].x);
+        if (level(i) > 0.0) zs.push_back(level(i));
+        yMax = std::max(yMax, data[i].y);
+    }
+    if (yMax <= 0.0) yMax = 1.0;
+    auto middle = [](std::vector<double> v) {
+        if (v.empty()) return 1.0;
+        std::sort(v.begin(), v.end());
+        return v[v.size() / 2];
+    };
+    const double xMid = middle(xs), zMid = middle(zs);
+    const bool two = model == ModelId::PingPong || model == ModelId::Sequential;
+
+    // Fits top/y = sum b_k f_k(x, z), top being x (or x z for two substrates).
+    auto linear = [&](std::initializer_list<int> terms, std::vector<double>& b) {
+        std::vector<std::vector<double>> rows;
+        std::vector<double> y, w;
+        for (size_t i = 0; i < data.size(); ++i) {
+            const double x = data[i].x, zz = level(i), top = two ? x * zz : x;
+            if (data[i].y <= 0.0 || top <= 0.0) continue;
+            std::vector<double> row;
+            for (int t : terms) row.push_back(t == 0 ? 1.0 : t == 1 ? x : t == 2 ? zz : x * zz);
+            rows.push_back(std::move(row));
+            y.push_back(top / data[i].y);
+            w.push_back(std::pow(data[i].y, 4) / (top * top));
+        }
+        return rows.size() >= terms.size() && linear_lsq(rows, y, w, b);
+    };
+    // A coefficient that came out negative, or not at all, gives way to a
+    // typical value.
+    auto ratio = [](double a, double b, double fallback) {
+        const double r = a / b;
+        return std::isfinite(r) && r > 0.0 ? r : fallback;
+    };
+    std::vector<double> b;
+    switch (model) {
+    case ModelId::Competitive:
+    case ModelId::Uncompetitive:
+    case ModelId::Noncompetitive:
+    case ModelId::MixedInhibition: {
+        // [S]/v = Km/Vmax + [S]/Vmax + Km [I]/(Vmax Kic) + [S][I]/(Vmax Kiu)
+        if (!linear({0, 1, 2, 3}, b)) b = {xMid, 1.0, xMid / zMid, 1.0 / zMid};
+        const double v = ratio(1.0, b[1], 1.5 * yMax), km = ratio(b[0], b[1], xMid);
+        const double kic = ratio(b[0], b[2], zMid), kiu = ratio(b[1], b[3], zMid);
+        if (model == ModelId::Competitive) return {km, kic, v};
+        if (model == ModelId::Uncompetitive) return {km, kiu, v};
+        if (model == ModelId::Noncompetitive) return {km, std::sqrt(kic * kiu), v};
+        return {km, kic, kiu, v};
+    }
+    case ModelId::PingPong:
+        // [A][B]/v = (KmB [A] + KmA [B] + [A][B]) / Vmax
+        if (!linear({1, 2, 3}, b)) b = {zMid, xMid, 1.0};
+        return {ratio(b[1], b[2], xMid), ratio(b[0], b[2], zMid), ratio(1.0, b[2], 2.0 * yMax)};
+    case ModelId::Sequential:
+        if (!linear({0, 1, 2, 3}, b)) b = {xMid * zMid, zMid, xMid, 1.0};
+        return {ratio(b[0], b[1], xMid), ratio(b[2], b[3], xMid), ratio(b[1], b[3], zMid), ratio(1.0, b[3], 2.0 * yMax)};
+    case ModelId::TightBinding: {
+        // The [I] that halves the highest rate, less half the enzyme.
+        double half = xMid, best = INFINITY;
+        for (const auto& pt : data)
+            if (pt.x > 0.0 && std::fabs(pt.y - 0.5 * yMax) < best) {
+                best = std::fabs(pt.y - 0.5 * yMax);
+                half = pt.x;
+            }
+        const double e = settings.size() > 2 ? settings[2].value : 0.0;
+        return {std::max(half - 0.5 * e, 0.05 * half), yMax, e};
+    }
+    case ModelId::PhBell:
+    case ModelId::PhAcidLimb:
+    case ModelId::PhAlkalineLimb: {
+        // Half way from each end of the data to the highest rate.
+        double top = xMid, best = -INFINITY, lo = INFINITY, hi = -INFINITY;
+        for (const auto& pt : data) {
+            if (pt.y > best) {
+                best = pt.y;
+                top = pt.x;
+            }
+            lo = std::min(lo, pt.x);
+            hi = std::max(hi, pt.x);
+        }
+        const double acid = 0.5 * (lo + top), alkaline = 0.5 * (top + hi);
+        if (model == ModelId::PhAcidLimb) return {acid, yMax};
+        if (model == ModelId::PhAlkalineLimb) return {alkaline, yMax};
+        return {acid, alkaline, 1.2 * yMax};
+    }
+    case ModelId::Inactivation: {
+        // The fastest decline seen, relative to the highest activity.
+        double k = 0.0;
+        for (const auto& pt : data)
+            if (pt.x > 0.0 && pt.y > 0.0) k = std::max(k, std::log(yMax / pt.y) / pt.x);
+        return {k > 0.0 ? 1.5 * k : 1.0, zMid, yMax};
+    }
+    case ModelId::ProgressCurve: {
+        double rate = 0.0;
+        for (const auto& pt : data)
+            if (pt.x > 0.0) rate = std::max(rate, pt.y / pt.x);
+        return {0.5 * zMid, 1.5 * (rate > 0.0 ? rate : 1.0)};
+    }
+    default: break;  // GCOV_EXCL_LINE: v3.51's equations and substrate inhibition have their own
+    }
+    return std::vector<double>(settings.size(), 1.0);  // GCOV_EXCL_LINE: every version 4 equation is above
+}
+
 }  // namespace
+
+std::vector<double> automatic_guess(ModelId model, std::span<const Point> data, std::span<const double> z,
+                                    const std::vector<ParamSetting>& settings) {
+    if (!uses_level(model) && static_cast<int>(model) <= static_cast<int>(ModelId::SubstrateInhibition))
+        return automatic_guess(model, data, settings);
+    if (data.empty()) return clamp_to_bounds(std::vector<double>(settings.size(), 1.0), settings);
+    auto p = version4_guess(model, data, z, settings);
+    for (size_t j = 0; j < p.size() && j < settings.size(); ++j)
+        if (settings[j].fixed) p[j] = settings[j].value;
+    return clamp_to_bounds(p, settings);
+}
 
 std::vector<double> automatic_guess(ModelId model, std::span<const Point> data,
                                     const std::vector<ParamSetting>& settings) {
+    if (static_cast<int>(model) > static_cast<int>(ModelId::SubstrateInhibition))
+        return automatic_guess(model, data, std::span<const double>(), settings);
     const auto& def = model_def(model);
     const size_t np = def.params.size();
     std::vector<double> p(np, 0.0);

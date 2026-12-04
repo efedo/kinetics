@@ -37,12 +37,14 @@ std::string csv_num(double v) {
 
 std::string number_text(std::optional<int> n) { return n ? std::to_string(*n) : std::string(); }
 
-// The rows a report gives: v3.51's, then, once the enzyme's concentration
-// is given, version 4's derived quantities, each with its unit in its name.
-// Without it (and without units) every report is exactly v3.51's.
+// The rows a report gives: v3.51's, then version 4's derived quantities,
+// each with its unit in its name. With v3.51's equations they are given once
+// the enzyme's concentration (or an assay's [S] and Km) is: without them
+// (and without units) every report is exactly v3.51's.
 std::vector<ParamRow> report_rows(const Analysis& a, const std::string& xUnit) {
     auto rows = a.parameter_rows();
-    if (!(a.request.enzyme > 0.0)) return rows;
+    const bool asked = a.request.enzyme > 0.0 || (a.request.assaySubstrate > 0.0 && a.request.assayKm > 0.0);
+    if (in_v351(a.model()) && !asked) return rows;
     const auto& def = model_def(a.model());
     for (auto r : a.derived_quantities()) {
         const std::string unit = fill_x_unit(r.unit, xUnit, def.xName);
@@ -129,17 +131,22 @@ std::string format_medium(const Analysis& a, const ReportOptions& opt, const Rep
     const size_t lines = std::max(a.data.size(), rows.size());
     const auto u = units_of(a, ctx);
     const std::string xh = with_unit(def.xName, u.x), yh = with_unit(def.yName, u.y);
+    const bool levels = !a.z.empty();
+    const std::string zh(def.zName);
     std::vector<std::string> names;
     for (size_t i = 0; i < rows.size(); ++i) names.push_back(u.any ? with_unit(rows[i].name, u.params[i]) : rows[i].name);
     std::ostringstream os;
     if (opt.layout == ReportLayout::Csv) {
         if (ctx.firstInFile)
-            os << csv_quote("#") << ',' << csv_quote(xh) << ',' << csv_quote(yh) << ',' << csv_quote("PARM") << ','
-               << csv_quote("VALUE") << ',' << csv_quote("SD") << '\n';
+            os << csv_quote("#") << ',' << csv_quote(xh) << ',' << (levels ? csv_quote(zh) + "," : "")
+               << csv_quote(yh) << ',' << csv_quote("PARM") << ',' << csv_quote("VALUE") << ',' << csv_quote("SD")
+               << '\n';
         for (size_t i = 0; i < lines; ++i) {
             os << (i == 0 ? number_text(num) : std::string("\" \""));
-            if (i < a.data.size()) os << ',' << csv_num(a.data[i].x) << ',' << csv_num(a.data[i].y);
-            else os << ",,";
+            if (i < a.data.size())
+                os << ',' << csv_num(a.data[i].x) << ',' << (levels ? csv_num(a.z[i]) + "," : "")
+                   << csv_num(a.data[i].y);
+            else os << (levels ? ",,," : ",,");
             if (i < rows.size())
                 os << ',' << csv_quote(names[i]) << ',' << csv_num(rows[i].value) << ',' << csv_num(rows[i].sd);
             os << '\n';
@@ -148,18 +155,24 @@ std::string format_medium(const Analysis& a, const ReportOptions& opt, const Rep
     } else {
         // v3.51's widths; with units, wide enough for the headings.
         const int xw = u.any ? width_for(xh, 10) : 10, yw = u.any ? width_for(yh, 10) : 10;
+        const int zw = levels ? width_for(zh, 10) : 0;
         int pw = 14;
-        if (u.any)
+        if (u.any || levels)
             for (const auto& n : names) pw = width_for(n, pw);
         if (ctx.firstInFile) {
-            const std::string head =
-                printf_str("%5s  %*s  %*s  %*s  %12s  %12s", "#", xw, xh.c_str(), yw, yh.c_str(), pw, "PARM", "VALUE", "SD");
+            const std::string zcol = levels ? printf_str("  %*s", zw, zh.c_str()) : std::string();
+            const std::string head = printf_str("%5s  %*s%s  %*s  %*s  %12s  %12s", "#", xw, xh.c_str(), zcol.c_str(),
+                                                yw, yh.c_str(), pw, "PARM", "VALUE", "SD");
             os << head << '\n' << std::string(head.size(), '-') << '\n';
         }
         for (size_t i = 0; i < lines; ++i) {
             std::string line = printf_str("%5s", i == 0 ? number_text(num).c_str() : "");
-            if (i < a.data.size()) line += printf_str("  %*.5g  %*.5g", xw, a.data[i].x, yw, a.data[i].y);
-            else line += std::string(static_cast<size_t>(4 + xw + yw), ' ');
+            if (i < a.data.size()) {
+                const std::string zcol = levels ? printf_str("  %*.5g", zw, a.z[i]) : std::string();
+                line += printf_str("  %*.5g%s  %*.5g", xw, a.data[i].x, zcol.c_str(), yw, a.data[i].y);
+            } else {
+                line += std::string(static_cast<size_t>(4 + xw + yw + (levels ? 2 + zw : 0)), ' ');
+            }
             if (i < rows.size())
                 line += printf_str("  %*.*s  %12.5g  %12.5g", pw, pw, names[i].c_str(), rows[i].value, rows[i].sd);
             while (!line.empty() && line.back() == ' ') line.pop_back();
@@ -224,14 +237,20 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
     const std::string residName = arrhenius ? "v-vhat" : y + "-" + yhat;  // v3.51's heading
     const std::string xh = with_unit(x, u.x), yh = with_unit(y, u.y);
     const int xw = u.any ? width_for(xh, 10) + 2 : 12, yw = u.any ? width_for(yh, 10) + 2 : 12;
-    const std::string head = printf_str("%-10s%-*s%-*s%-14s%-14s%s", "Pair #", xw, xh.c_str(), yw, yh.c_str(),
-                                        yhat.c_str(), residName.c_str(), "> 2 S.D. ?");
+    // With levels, a column for each point's, after x.
+    const bool levels = !a.z.empty();
+    const std::string zh(def.zName);
+    const int zw = levels ? width_for(zh, 10) + 2 : 0;
+    const std::string head = printf_str("%-10s%-*s%-*s%-*s%-14s%-14s%s", "Pair #", xw, xh.c_str(), zw,
+                                        levels ? zh.c_str() : "", yw, yh.c_str(), yhat.c_str(), residName.c_str(),
+                                        "> 2 S.D. ?");
     os << "\n" << in << head << "\n";
     os << in << std::string(std::max<size_t>(72, head.size()), '-') << "\n";
     for (size_t i = 0; i < a.data.size(); ++i) {
-        std::string line = printf_str(" %-9zu%-*s%-*s%-14s%-14s%s", i + 1, xw, fmt_g(a.data[i].x).c_str(), yw,
-                                      fmt_g(a.data[i].y).c_str(), fmt_g(a.yhat[i]).c_str(),
-                                      printf_str("%+.5e", a.resid[i]).c_str(), a.largeResidual[i] ? "   *" : "");
+        std::string line = printf_str(" %-9zu%-*s%-*s%-*s%-14s%-14s%s", i + 1, xw, fmt_g(a.data[i].x).c_str(), zw,
+                                      levels ? fmt_g(a.z[i]).c_str() : "", yw, fmt_g(a.data[i].y).c_str(),
+                                      fmt_g(a.yhat[i]).c_str(), printf_str("%+.5e", a.resid[i]).c_str(),
+                                      a.largeResidual[i] ? "   *" : "");
         while (!line.empty() && line.back() == ' ') line.pop_back();
         os << in << line << "\n";
     }

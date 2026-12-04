@@ -3,16 +3,15 @@
 // and AICc, kcat and kcat/Km, activation parameters from an Arrhenius fit,
 // and the saved analysis and reports that carry them.
 //
-// The weighted and substrate-inhibition fits are checked against numpy
-// (tests/reference/mechanisms_numpy.py, which shares no code with this
-// library) and against core/lsq, the general fitter.
+// The weighted and substrate-inhibition fits, and the covariance, are
+// checked against numpy (tests/reference/version4_numpy.py, which shares no
+// code with this library).
 
 #include <cmath>
 #include <string>
 #include <vector>
 
 #include "core/analysis.hpp"
-#include "core/mechanisms.hpp"
 #include "core/import.hpp"
 #include "core/project.hpp"
 #include "core/report.hpp"
@@ -20,7 +19,7 @@
 
 #include "check.hpp"
 #include "helpers.hpp"
-#include "mechanism_reference.hpp"
+#include "version4_reference.hpp"
 
 using namespace kin;
 using namespace test;
@@ -33,13 +32,14 @@ std::vector<Point> points_of(const reference::Case& c) {
     return out;
 }
 
-const reference::Case& reference_case(MechId truth, Weighting w) {
+// The first reference case of `truth` with weights `w` (with `points`, when given).
+const reference::Case& reference_case(ModelId truth, Weighting w, size_t points = 0) {
     for (const auto& c : reference::cases())
-        if (c.truth == truth && c.weighting == w) return c;
+        if (c.truth == truth && c.weighting == w && (points == 0 || c.x.size() == points)) return c;
     std::abort();
 }
 
-const reference::Fit& reference_fit(const reference::Case& c, MechId id) {
+const reference::Fit& reference_fit(const reference::Case& c, ModelId id) {
     for (const auto& f : c.fits)
         if (f.id == id) return f;
     std::abort();
@@ -51,12 +51,6 @@ std::vector<Point> puromycin() {
     const std::vector<double> y = {76, 47, 97, 107, 123, 139, 159, 152, 191, 201, 207, 200};
     std::vector<Point> out;
     for (size_t i = 0; i < x.size(); ++i) out.push_back({x[i], y[i]});
-    return out;
-}
-
-std::vector<Obs> obs(const std::vector<Point>& pts) {
-    std::vector<Obs> out;
-    for (const auto& p : pts) out.push_back({p.x, 0.0, p.y});
     return out;
 }
 
@@ -107,8 +101,8 @@ TEST_CASE(v4_substrate_inhibition_equation, "version 4: substrate inhibition val
 }
 
 TEST_CASE(v4_substrate_inhibition_fit, "version 4: substrate inhibition fits as numpy does") {
-    const auto& c = reference_case(MechId::SubstrateInhibition, Weighting::None);
-    const auto& ref = reference_fit(c, MechId::SubstrateInhibition);  // Km, Ksi, Vmax: the same order
+    const auto& c = reference_case(ModelId::SubstrateInhibition, Weighting::None);
+    const auto& ref = reference_fit(c, ModelId::SubstrateInhibition);  // Km, Ksi, Vmax
     for (Method method : {Method::Marquardt, Method::GaussNewton}) {
         const Analysis a = must_analyse(request(ModelId::SubstrateInhibition, points_of(c), method));
         CHECK(a.fit.status == FitStatus::Converged);
@@ -157,10 +151,10 @@ TEST_CASE(v4_weights, "version 4: weights for the points") {
     CHECK(std::string(weighting_name(Weighting::ReplicateSd)) == "1/SD^2");
 }
 
-TEST_CASE(v4_weighted_fits, "version 4: weighted fits match numpy's and the general fitter's") {
-    for (Weighting w : {Weighting::InverseY2, Weighting::InverseY}) {
-        const auto& c = reference_case(MechId::MichaelisMenten, w);
-        const auto& ref = reference_fit(c, MechId::MichaelisMenten);
+TEST_CASE(v4_weighted_fits, "version 4: weighted fits match numpy's") {
+    for (Weighting w : {Weighting::InverseY2, Weighting::InverseY, Weighting::ReplicateSd}) {
+        const auto& c = reference_case(ModelId::MichaelisMenten, w);
+        const auto& ref = reference_fit(c, ModelId::MichaelisMenten);
         for (Method method : {Method::Marquardt, Method::GaussNewton}) {
             auto req = request(ModelId::MichaelisMenten, points_of(c), method);
             req.weighting = w;
@@ -174,15 +168,12 @@ TEST_CASE(v4_weighted_fits, "version 4: weighted fits match numpy's and the gene
             CHECK(a.notes.front().find("weights") != std::string::npos);
         }
     }
-    // 1/SD^2 from Puromycin's duplicates, against the general fitter.
+    // 1/SD^2 from Puromycin's duplicates (the reference above).
     auto req = request(ModelId::MichaelisMenten, puromycin());
+    const auto& sdCase = reference_case(ModelId::MichaelisMenten, Weighting::ReplicateSd);
+    for (size_t i = 0; i < req.data.size(); ++i) CHECK(sdCase.x[i] == req.data[i].x && sdCase.y[i] == req.data[i].y);
     req.weighting = Weighting::ReplicateSd;
     const Analysis a = must_analyse(req);
-    const MechFit m = fit_mechanism(MechId::MichaelisMenten, obs(puromycin()), Weighting::ReplicateSd);
-    for (size_t j = 0; j < 2; ++j) {
-        CHECK_REL(a.fit.p[j], m.lsq.p[j], 1e-7);
-        CHECK_REL(a.fit.sd[j], m.lsq.sd[j], 1e-6);
-    }
     // A large residual is judged on the weighted scale.
     for (size_t i = 0; i < a.data.size(); ++i)
         CHECK(a.largeResidual[i] == (std::sqrt(a.weights[i]) * std::fabs(a.resid[i]) >= 2.0 * a.fit.stdDev));
@@ -204,9 +195,11 @@ TEST_CASE(v4_weighted_fits, "version 4: weighted fits match numpy's and the gene
 
 TEST_CASE(v4_covariance_intervals, "version 4: the covariance, 95% intervals, R squared and AICc") {
     const Analysis a = must_analyse(request(ModelId::MichaelisMenten, puromycin()));
-    // The covariance matches the general fitter's, and its diagonal the SDs.
-    const MechFit m = fit_mechanism(MechId::MichaelisMenten, obs(puromycin()), Weighting::None);
-    CHECK_REL(a.fit.cov(0, 1), m.lsq.cov(0, 1), 1e-6);
+    // The covariance matches numpy's, and its diagonal the SDs.
+    const auto& ref = reference_fit(reference_case(ModelId::MichaelisMenten, Weighting::None, 12), ModelId::MichaelisMenten);
+    CHECK_REL(a.fit.cov(0, 1), ref.cov[1], 1e-6);
+    CHECK_REL(a.fit.cov(0, 0), ref.cov[0], 1e-6);
+    CHECK_REL(a.fit.cov(1, 1), ref.cov[3], 1e-6);
     CHECK(a.fit.cov(0, 1) == a.fit.cov(1, 0));
     CHECK_REL(std::sqrt(a.fit.cov(1, 1)), a.fit.sd[1], 1e-12);
     // 95% intervals: t(0.975, 10 df) = 2.2281.

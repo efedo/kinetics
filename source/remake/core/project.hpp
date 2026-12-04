@@ -20,6 +20,8 @@
 //   weights = 1/Y^2
 //   enzyme = 0.02
 //   rate time = minute
+//   assay substrate = 10
+//   assay km = 2
 //   level name = [I]
 //
 // and, under a run, the second concentration it was measured at:
@@ -37,11 +39,11 @@
 // numbers of kinetics.ini. A point's empty cell is left empty.
 //
 // A file is format 2 when an older version would fit it differently: with
-// an equation added in version 4 (letter l) or with weights. Older
-// versions refuse format 2 rather than ignore what they don't know. The
-// enzyme's concentration only adds kcat, and the runs' second
-// concentrations are not used by v3.51's equations, so they leave a file
-// at format 1.
+// an equation added in version 4 (letters l to x) or with weights. Older
+// versions refuse format 2 rather than ignore what they don't know. With
+// v3.51's equations the enzyme's concentration and the assay's only add
+// derived quantities, and the runs' second concentrations are not used, so
+// they leave a file at format 1.
 
 #include <optional>
 #include <string>
@@ -68,6 +70,7 @@ struct Project {
     Weighting weighting = Weighting::None;
     double enzyme = 0.0;
     TimeUnit rateTime = TimeUnit::Minute;
+    double assaySubstrate = 0.0, assayKm = 0.0;  // for Ki from an I50
     std::string levelName;  // what the runs differ in, such as "[I]"
     std::string xUnit, yUnit;
     std::vector<ProjectRun> runs;

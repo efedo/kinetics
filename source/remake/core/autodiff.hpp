@@ -1,6 +1,6 @@
 #pragma once
 // Forward-mode automatic differentiation: a value with its derivatives by
-// up to kMaxMechParams parameters. The mechanism equations are written once,
+// up to kMaxDualParams parameters. Version 4's equations are written once,
 // as ordinary arithmetic on Dual, and their exact derivatives come with the
 // value.
 
@@ -9,11 +9,11 @@
 
 namespace kin {
 
-inline constexpr int kMaxMechParams = 4;
+inline constexpr int kMaxDualParams = 4;
 
 struct Dual {
     double v = 0.0;
-    std::array<double, kMaxMechParams> d{};
+    std::array<double, kMaxDualParams> d{};
 
     Dual() = default;
     Dual(double value) : v(value) {}  // a constant (implicit, so 1.0 + x reads naturally)

@@ -77,6 +77,8 @@ std::string format_project(const Project& p) {
         s += "enzyme = " + number(p.enzyme) + "\n";
         s += std::string("rate time = ") + time_unit_name(p.rateTime) + "\n";
     }
+    if (p.assaySubstrate > 0.0) s += "assay substrate = " + number(p.assaySubstrate) + "\n";
+    if (p.assayKm > 0.0) s += "assay km = " + number(p.assayKm) + "\n";
     if (!p.levelName.empty()) s += "level name = " + one_line(p.levelName) + "\n";
     s += "x unit = " + one_line(p.xUnit) + "\n";
     s += "y unit = " + one_line(p.yUnit) + "\n";
@@ -156,6 +158,10 @@ ProjectParse parse_project(std::string_view text) {
             } else if (key == "rate time") {
                 for (auto u : {TimeUnit::Second, TimeUnit::Minute, TimeUnit::Hour})
                     if (value == time_unit_name(u)) p.rateTime = u;
+            } else if (key == "assay substrate") {
+                p.assaySubstrate = std::max(0.0, to_number(value).value_or(0.0));
+            } else if (key == "assay km") {
+                p.assayKm = std::max(0.0, to_number(value).value_or(0.0));
             } else if (key == "level name") {
                 p.levelName = std::string(value);
             } else if (key == "x unit") {

@@ -75,5 +75,7 @@ struct ResidualTests {
 
 // data must be sorted by x.
 ResidualTests residual_tests(ModelId model, std::span<const Point> data, std::span<const double> p);
+// The tests on a sequence of residuals, one per group of replicates, in order.
+ResidualTests residual_tests(std::span<const double> residuals);
 
 }  // namespace kin

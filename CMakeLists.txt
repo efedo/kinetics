@@ -28,7 +28,6 @@ add_library(kinetics_core STATIC
     source/remake/core/linalg.cpp
     source/remake/core/fit.cpp
     source/remake/core/lsq.cpp
-    source/remake/core/mechanisms.cpp
     source/remake/core/stats.cpp
     source/remake/core/guess.cpp
     source/remake/core/analysis.cpp
@@ -66,7 +65,6 @@ if(KINETICS_BUILD_APP)
         source/remake/app/ui_results.cpp
         source/remake/app/ui_plot.cpp
         source/remake/app/ui_runs.cpp
-        source/remake/app/ui_mechanisms.cpp
         source/remake/app/ui_dialogs.cpp
         source/remake/app/ui_frame.cpp
         source/remake/app/help_text.cpp

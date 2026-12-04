@@ -24,9 +24,9 @@
 //   --weights <name>          none | 1/y | 1/y2 | sd (1/SD^2 of replicates)
 //   --enzyme <c>[,<unit>]     [E]t for kcat, and the rates' time unit:
 //                             second, minute (default) or hour
-//   --mechanism <study>       the Mechanisms tab (prototype) with the simulated
-//                             example of the study whose name starts so,
-//                             e.g. "inhibition" or "two"
+//   --example <name>          open an example (App::open_example_named), e.g.
+//                             inhibition, two-substrates, tight-binding, ph,
+//                             inactivation or progress
 //   --classic                 start in the classic (v3.51) interface
 //   --classic-keys <keys>     start in the classic interface and type these keys,
 //                             e.g. "alt+t,a,enter" (see classic::Host::inject_keys)
@@ -40,6 +40,7 @@
 #include <imgui_impl_sdlrenderer3.h>
 #include <implot.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -63,7 +64,7 @@ namespace {
 
 struct Options {
     std::string open, import, importMpa, tab, screenshot, show, report, theme, style, classicKeys, predictX, predictY;
-    std::string mechanism, enzyme, weights;
+    std::string example, enzyme, weights;
     bool classic = false;
     char model = 0;
     int plot = 0;
@@ -97,7 +98,7 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--text-size") o.textSize = std::atoi(next().c_str());
         else if (a == "--predict-x") o.predictX = next();
         else if (a == "--predict-y") o.predictY = next();
-        else if (a == "--mechanism") o.mechanism = next();
+        else if (a == "--example") o.example = next();
         else if (a == "--enzyme") o.enzyme = next();
         else if (a == "--weights") o.weights = next();
         else if (a == "--classic") o.classic = true;
@@ -167,7 +168,6 @@ std::optional<app::Tab> tab_from_name(const std::string& n) {
     if (n == "standard") return app::Tab::Results;  // the Calculate box
     if (n == "runs") return app::Tab::Runs;
     if (n == "report") return app::Tab::Report;
-    if (n == "mechanisms") return app::Tab::Mechanisms;
     return std::nullopt;
 }
 
@@ -185,6 +185,35 @@ struct Context {
     std::unique_ptr<classic::Session> classicSession;
     bool classicActive = false;
 };
+
+// The window, before it is first shown, made to fit the usable part of the
+// primary display (above the taskbar), with its title bar and frame, and
+// centred there. The requested size is in points, so at 125% scaling the
+// default 1400 x 880 is 1750 x 1100 pixels: taller than a 1080-line screen.
+// Centred on the whole display, the title bar, with its buttons, was then
+// above the top of the screen, where the window could not be moved.
+void fit_window_to_display(SDL_Window* window) {
+    SDL_Rect usable{};
+    if (!SDL_GetDisplayUsableBounds(SDL_GetPrimaryDisplay(), &usable)) {
+        SDL_SetWindowPosition(window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        return;
+    }
+    // The frame, which the window's size leaves out. Until the window has
+    // been shown the system may not say, so allow for a usual title bar.
+    int top = 0, left = 0, bottom = 0, right = 0;
+    if (!SDL_GetWindowBordersSize(window, &top, &left, &bottom, &right) || top <= 0) {
+        const float scale = SDL_GetDisplayContentScale(SDL_GetPrimaryDisplay());
+        top = static_cast<int>(32.0f * scale);
+        left = right = bottom = static_cast<int>(8.0f * scale);
+    }
+    const int maxW = usable.w - left - right, maxH = usable.h - top - bottom;
+    int w = 0, h = 0;
+    SDL_GetWindowSize(window, &w, &h);
+    const int fitW = std::max(1, std::min(w, maxW)), fitH = std::max(1, std::min(h, maxH));
+    if (fitW != w || fitH != h) SDL_SetWindowSize(window, fitW, fitH);
+    SDL_SetWindowPosition(window, usable.x + left + std::max(0, (maxW - fitW) / 2),
+                          usable.y + top + std::max(0, (maxH - fitH) / 2));
+}
 
 void enter_classic(Context& c) {
     if (!c.app.prepare_for_classic()) return;
@@ -378,7 +407,7 @@ int main(int argc, char** argv) {
     SDL_SetRenderVSync(c.renderer, 1);
     if (!c.screenshot && !app::kIsWeb) {
         SDL_SetWindowMinimumSize(c.window, 900, 600);
-        SDL_SetWindowPosition(c.window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
+        fit_window_to_display(c.window);
         SDL_ShowWindow(c.window);
     }
 
@@ -425,6 +454,8 @@ int main(int argc, char** argv) {
     }
     if (!o.import.empty()) c.app.import_runs_file(app::path_from_utf8(o.import), false);
     if (!o.importMpa.empty()) c.app.import_mpa(app::path_from_utf8(o.importMpa));  // for the classic interface
+    if (!o.example.empty() && !c.app.open_example_named(o.example))
+        std::fprintf(stderr, "Unknown example: %s\n", o.example.c_str());
     if (!o.report.empty()) c.app.set_report_file(app::path_from_utf8(o.report));
     if (!o.weights.empty()) {
         const std::pair<const char*, kin::Weighting> names[] = {{"none", kin::Weighting::None},
@@ -451,7 +482,6 @@ int main(int argc, char** argv) {
     if (auto st = app::style_from_name(o.style)) app::set_style(*st);
     if (auto t = app::theme_from_name(o.theme)) app::set_theme(*t);
     if (o.textSize > 0) c.app.set_text_scale(o.textSize);
-    if (!o.mechanism.empty()) c.app.show_mechanisms(o.mechanism);
     if (!o.predictX.empty()) c.app.set_calculation(o.predictX, false);
     if (!o.predictY.empty()) c.app.set_calculation(o.predictY, true);
     if (o.classic || !o.classicKeys.empty()) {
