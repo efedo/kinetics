@@ -24,9 +24,8 @@
 //   --weights <name>          none | 1/y | 1/y2 | sd (1/SD^2 of replicates)
 //   --enzyme <c>[,<unit>]     [E]t for kcat, and the rates' time unit:
 //                             second, minute (default) or hour
-//   --example <name>          open an example (App::open_example_named), e.g.
-//                             inhibition, two-substrates, tight-binding, ph,
-//                             inactivation or progress
+//   --example <name>          open an example by its name in core/examples.cpp,
+//                             e.g. michaelis-menten, kcat, mixed or ping-pong
 //   --classic                 start in the classic (v3.51) interface
 //   --classic-keys <keys>     start in the classic interface and type these keys,
 //                             e.g. "alt+t,a,enter" (see classic::Host::inject_keys)

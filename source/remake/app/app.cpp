@@ -198,7 +198,10 @@ bool App::fit_settings_are_default() const {
         return false;
     const auto defaults = kin::default_param_settings(model_);
     for (size_t j = 0; j < params_.size() && j < defaults.size(); ++j)
-        if (params_[j].fixed || params_[j].min != defaults[j].min || params_[j].max != defaults[j].max) return false;
+        // (Tight binding's [E]t is fixed by default, at the one given above it.)
+        if (params_[j].fixed != defaults[j].fixed || (params_[j].fixed && params_[j].value != defaults[j].value) ||
+            params_[j].min != defaults[j].min || params_[j].max != defaults[j].max)
+            return false;
     return true;
 }
 
@@ -317,61 +320,81 @@ void App::open_table_file(const std::filesystem::path& path) {
     }
 }
 
-void App::open_example(Example e) {
-    const auto ex = exeDir_ / "examples";
+void App::open_example(const kin::Example& e) {
     // An example is a new analysis, in place of the data there is.
-    auto table = [this](kin::ModelId model, std::filesystem::path path) {
-        confirm_replace("Opening the example", [this, model, path]() {
+    confirm_replace("Opening the example", [this, &e]() { load_example(e); });
+}
+
+void App::load_example(const kin::Example& e) {
+    using Kind = kin::ExampleKind;
+    const auto path = exeDir_ / "examples" / path_from_utf8(std::string(e.file));
+    if (e.kind == Kind::Analysis) {
+        open_analysis_file(path, false);
+    } else {
+        // The example's settings, with none left over from the analysis
+        // before: an [E]t of another enzyme would give a wrong kcat.
+        auto text_of = [](double v) { return v > 0.0 ? number_text(v) : std::string(); };
+        guess_ = kin::GuessMode::Automatic;
+        maxIterations_ = 0;
+        weighting_ = e.weighting;
+        enzymeText_ = text_of(e.enzyme);
+        rateTime_ = kin::TimeUnit::Minute;
+        assaySubstrateText_ = text_of(e.assaySubstrate);
+        assayKmText_ = text_of(e.assayKm);
+        xUnit_ = std::string(e.xUnit);
+        yUnit_ = std::string(e.yUnit);
+        if (e.kind == Kind::Runs || e.kind == Kind::RunsInRows) {
+            import_runs_file(path, false, e.model);
+        } else {
             replace_runs({});
-            analysisPath_.clear();
-            set_model(model);
-            open_table_file(path);
-            notice_.reset();
+            set_model(e.model);
+            if (e.kind == Kind::Plate) {
+                // The plate has the velocities only, and the classic interface
+                // keeps the table's [I] for each dataset: the first one's
+                // velocities go beside them.
+                import_mpa(path);
+                const std::vector<double> conc = {0.0, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0};
+                import_.mpaCount = static_cast<int>(conc.size());
+                const auto first = kin::parse_mpa_dataset(import_.mpaText, 1, import_.mpaCount);
+                std::vector<kin::Point> pts;
+                for (size_t i = 0; i < conc.size() && i < first.y.size(); ++i) pts.push_back({conc[i], first.y[i]});
+                set_table(pts);
+                dataSource_ = path.filename().string() + ", dataset 1";
+                classicRequested_ = true;
+            } else {
+                open_table_file(path);
+            }
             requestedTab_ = home_tab();
-        });
-    };
-    using M = kin::ModelId;
-    switch (e) {
-    case Example::MichaelisMenten: table(M::MichaelisMenten, ex / "michaelis_menten.csv"); break;
-    case Example::SubstrateInhibition: table(M::SubstrateInhibition, ex / "substrate_inhibition.csv"); break;
-    case Example::Arrhenius: table(M::Arrhenius, ex / "arrhenius.csv"); break;
-    case Example::HillRuns: import_runs_file(ex / "runs_in_columns.csv", true, M::HillGt0); break;
-    // Runs at several levels, which the headings give ("[I] = 5").
-    case Example::Inhibition: import_runs_file(ex / "inhibition_runs.csv", true, M::MixedInhibition); break;
-    case Example::TwoSubstrates: import_runs_file(ex / "two_substrate_runs.csv", true, M::Sequential); break;
-    case Example::Inactivation: import_runs_file(ex / "inactivation_runs.csv", true, M::Inactivation); break;
-    case Example::Progress: import_runs_file(ex / "progress_curves.csv", true, M::ProgressCurve); break;
-    case Example::PhProfile: table(M::PhBell, ex / "ph_profile.csv"); break;
-    case Example::TightBinding:
-        // Simulated with [E]t 40, in the units of [I].
-        confirm_replace("Opening the example", [this, path = ex / "tight_binding.csv"]() {
-            replace_runs({});
-            analysisPath_.clear();
-            set_model(M::TightBinding);
-            enzymeText_ = "40";
-            enzyme_changed();
-            open_table_file(path);
-            notice_.reset();
-            requestedTab_ = home_tab();
-        });
-        break;
+        }
+        calcInput_ = std::string(e.calculate);
+        calcInputIsX_ = false;
+        fitOpen_ = !fit_settings_are_default();
     }
+    analysisPath_.clear();  // saving asks for a file, and leaves the example as it is
+    if (!notice_ || !notice_->isError) info(std::string(e.title) + ". " + std::string(e.about));
+    commit_run();
+    exampleRuns_ = runs_;
+}
+
+bool App::showing_unchanged_example() const {
+    if (exampleRuns_.empty() || exampleRuns_.size() != runs_.size()) return false;
+    for (size_t k = 0; k < runs_.size(); ++k) {
+        const auto& was = exampleRuns_[k];
+        const auto& rows = static_cast<int>(k) == current_ ? rows_ : runs_[k].rows;
+        if (runs_[k].name != was.name || runs_[k].level != was.level) return false;
+        // The blank rows after the data come and go.
+        for (size_t i = 0; i < std::max(rows.size(), was.rows.size()); ++i) {
+            const DataRow a = i < rows.size() ? rows[i] : DataRow{}, b = i < was.rows.size() ? was.rows[i] : DataRow{};
+            if (a.x != b.x || a.y != b.y) return false;
+        }
+    }
+    return true;
 }
 
 bool App::open_example_named(const std::string& name) {
-    static const std::pair<const char*, Example> names[] = {
-        {"michaelis-menten", Example::MichaelisMenten}, {"substrate-inhibition", Example::SubstrateInhibition},
-        {"arrhenius", Example::Arrhenius},               {"hill-runs", Example::HillRuns},
-        {"inhibition", Example::Inhibition},             {"two-substrates", Example::TwoSubstrates},
-        {"tight-binding", Example::TightBinding},        {"ph", Example::PhProfile},
-        {"inactivation", Example::Inactivation},         {"progress", Example::Progress},
-    };
-    for (const auto& [n, e] : names)
-        if (name == n) {
-            open_example(e);
-            return true;
-        }
-    return false;
+    const auto* e = kin::example_named(name);
+    if (e) open_example(*e);
+    return e != nullptr;
 }
 
 void App::save_table(const std::filesystem::path& path) {
@@ -458,6 +481,7 @@ void App::enzyme_changed() {
 }
 
 bool App::prepare_for_classic() {
+    classicRequested_ = false;
     commit_run();
     const auto shown = analysis_ ? analysis_->model() : model_;
     if (kin::in_v351(model_) && kin::in_v351(shown)) return true;
@@ -828,7 +852,8 @@ void App::replace_runs(std::vector<Run> runs) {
 }
 
 void App::confirm_replace(const std::string& what, std::function<void()> action) {
-    if (!have_data()) {
+    // Nothing to lose: no data, or an example as it was opened.
+    if (!have_data() || showing_unchanged_example()) {
         action();
         return;
     }
@@ -885,21 +910,29 @@ void App::import_runs_file(const std::filesystem::path& path, bool ask, std::opt
     }
     // v3.51's print-to-file format, or a table with a run in each column.
     const bool table = !kin::is_v351_spreadsheet(*text);
-    const auto parsed = table ? kin::parse_run_table(*text, false) : kin::parse_spreadsheet(*text);
+    auto parsed = table ? kin::parse_run_table(*text, false) : kin::parse_spreadsheet(*text);
+    // A table that makes no sense that way round may have its runs in rows
+    // (its first column then names them, and holds no concentrations).
+    bool inRows = false;
+    if (table && !parsed.file) {
+        auto turned = kin::parse_run_table(*text, true);
+        inRows = turned.file.has_value();
+        if (inRows) parsed = std::move(turned);
+    }
     if (!parsed.file) {
         error(name + ": " + parsed.error, path.string());
         return;
     }
     std::string levelName;
     auto runs = runs_from(*parsed.file, import_.negativeIsMissing, name, levelName);
-    auto apply = [this, path, text = *text, table, runs = std::move(runs), levelName, model]() mutable {
+    auto apply = [this, path, text = *text, table, inRows, runs = std::move(runs), levelName, model]() mutable {
         replace_runs(std::move(runs));
         levelName_ = levelName;
         if (model) set_model(*model);
         runsFile_ = path;
         runsText_ = std::move(text);
         runsTable_ = table;
-        runsInRows_ = false;
+        runsInRows_ = inRows;
         runsAsImported_ = true;
         analysisPath_.clear();
         requestedTab_ = Tab::Runs;

@@ -1,0 +1,45 @@
+Kinetics analysis
+format = 1
+equation = a
+method = 1
+estimates = 1
+iteration limit = 0
+enzyme = 0.01
+rate time = minute
+x unit = µM
+y unit = µM/min
+parameter = Km; fixed = 0; value = 0; min = 1e-06; max = 1e+06
+parameter = Vmax; fixed = 0; value = 0; min = 1e-06; max = 1e+06
+
+run = Wild type
+fitted = 1
+2.5, 3.7002
+5, 6.2083
+10, 10.4681
+20, 14.341
+40, 20.2257
+80, 23.852
+160, 26.9783
+320, 29.0496
+
+run = Mutant A
+fitted = 1
+2.5, 0.262
+5, 1.0416
+10, 1.657
+20, 2.8195
+40, 5.465
+80, 8.8844
+160, 13.6333
+320, 18.2826
+
+run = Mutant B
+fitted = 1
+2.5, 0.1353
+5, 0.2586
+10, 0.4702
+20, 0.7277
+40, 0.955
+80, 1.185
+160, 1.3461
+320, 1.4063

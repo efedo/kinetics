@@ -104,7 +104,7 @@ TEST_CASE(import_spreadsheet_hash_ends_number, "import: spreadsheet numbers end 
 }
 
 TEST_CASE(import_spreadsheet_example, "import: the spreadsheet example file") {
-    const auto text = read_text_file(test::kExamples / "spreadsheet_runs.txt");
+    const auto text = read_text_file(test::kExamples / "file_formats/spreadsheet_runs.txt");
     CHECK(text.has_value());
     if (!text) return;
     const auto p = parse_spreadsheet(*text);
@@ -192,7 +192,7 @@ TEST_CASE(import_mpa_errors, "import: MPA errors name the line and the count rea
 }
 
 TEST_CASE(import_mpa_example, "import: the MPA example file") {
-    const auto text = read_text_file(test::kExamples / "mpa_plate.txt");
+    const auto text = read_text_file(test::kExamples / "file_formats/mpa_plate.txt");
     CHECK(text.has_value());
     if (!text) return;
     CHECK(mpa_dataset_count(*text, 8) == 2);
@@ -337,8 +337,8 @@ TEST_CASE(import_run_table_errors, "import: table of runs without concentrations
 }
 
 TEST_CASE(import_run_table_example, "import: the runs-in-columns example matches the spreadsheet example") {
-    const auto cols = read_text_file(test::kExamples / "runs_in_columns.csv");
-    const auto sheet = read_text_file(test::kExamples / "spreadsheet_runs.txt");
+    const auto cols = read_text_file(test::kExamples / "substrate/hill_runs.csv");
+    const auto sheet = read_text_file(test::kExamples / "file_formats/spreadsheet_runs.txt");
     CHECK(cols && sheet);
     if (!cols || !sheet) return;
     CHECK(!is_v351_spreadsheet(*cols) && is_v351_spreadsheet(*sheet));

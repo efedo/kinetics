@@ -382,6 +382,26 @@ void App::help_link(HelpId id) {
 // Menus and shortcuts
 // ===========================================================================
 
+void App::draw_example_menu() {
+    if (!ImGui::BeginMenu("Open example")) return;
+    // A submenu for each group, in the table's order, where the examples of
+    // a group are together.
+    std::string_view group;
+    bool open = false;
+    for (const auto& e : kin::examples()) {
+        if (e.group != group) {
+            if (open) ImGui::EndMenu();
+            group = e.group;
+            open = ImGui::BeginMenu(std::string(group).c_str());
+        }
+        if (!open) continue;
+        if (ImGui::MenuItem(std::string(e.title).c_str())) open_example(e);
+        item_tooltip(std::string(e.about));
+    }
+    if (open) ImGui::EndMenu();
+    ImGui::EndMenu();
+}
+
 void App::draw_menu_bar() {
     if (!ImGui::BeginMenuBar()) return;
     const bool haveFit = analysis_.has_value();
@@ -407,38 +427,7 @@ void App::draw_menu_bar() {
             show_save_dialog(FilePurpose::ExportRuns, default_dir() + (runsFile_.empty() ? std::string("runs") : runsFile_.stem().string()) + ".csv");
         ImGui::SetItemTooltip("Every run's data in one CSV file, a run in each column, for a spreadsheet");
         ImGui::Separator();
-        if (ImGui::BeginMenu("Open example")) {
-            if (ImGui::MenuItem("Michaelis-Menten data table")) open_example(Example::MichaelisMenten);
-            if (ImGui::MenuItem("Substrate inhibition data table")) open_example(Example::SubstrateInhibition);
-            ImGui::SetItemTooltip("Rates that peak and fall at high [S]: simulated, with Km 2, Ksi 12 and Vmax 10");
-            if (ImGui::MenuItem("Arrhenius data table")) open_example(Example::Arrhenius);
-            if (ImGui::MenuItem("Hill data table with four runs")) open_example(Example::HillRuns);
-            ImGui::SetItemTooltip("A table with a run in each column, as a spreadsheet saves it");
-            // Simulated data whose true constants are known.
-            ImGui::SeparatorText("Simulated, version 4");
-            struct Item {
-                const char* name;
-                Example example;
-                const char* about;
-            };
-            static const Item items[] = {
-                {"Kinds of inhibition: four runs at different [I]", Example::Inhibition,
-                 "Mixed inhibition, Km 2, Kic 3, Kiu 9, Vmax 10. The runs are fitted together, and compared with "
-                 "the other kinds of inhibition."},
-                {"Two substrates: four runs at different [B]", Example::TwoSubstrates,
-                 "Ping-pong, KmA 1.5, KmB 3, Vmax 10, opened with the sequential equation to compare them"},
-                {"Tight-binding inhibition", Example::TightBinding, "Ki,app 3 with [E]t 40, v0 10"},
-                {"pH profile", Example::PhProfile, "A bell: pKa 5.8 and 8.6, Vmax 10"},
-                {"Inactivation: activity over time at five [I]", Example::Inactivation,
-                 "kinact 0.25 per minute, KI 6, A0 100"},
-                {"Progress curves at three starting [S]", Example::Progress, "Km 4, Vmax 1.5"},
-            };
-            for (const auto& it : items) {
-                if (ImGui::MenuItem(it.name)) open_example(it.example);
-                ImGui::SetItemTooltip("%s", it.about);
-            }
-            ImGui::EndMenu();
-        }
+        draw_example_menu();
         ImGui::Separator();
         // The report's options and Copy are on the Report tab (Alt+O).
         if (ImGui::MenuItem("Write report", "Alt+P", false, haveReport)) write_report();

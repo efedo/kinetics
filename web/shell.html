@@ -20,7 +20,7 @@
 <script>
   var statusText = document.getElementById('status-text');
   // URL parameters become command-line options, e.g.
-  //   index.html?model=a&open=/examples/michaelis_menten.csv&fit&tab=graph&plot=2
+  //   index.html?example=michaelis-menten&fit&tab=graph&plot=2
   var args = [];
   new URLSearchParams(location.search).forEach(function (value, key) {
     args.push('--' + key);

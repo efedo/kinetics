@@ -28,6 +28,7 @@
 #include "app/state.hpp"
 #include "core/analysis.hpp"
 #include "core/batch.hpp"
+#include "core/examples.hpp"
 #include "core/import.hpp"
 #include "core/plots.hpp"
 #include "core/report.hpp"
@@ -99,9 +100,8 @@ public:
         calcInputIsX_ = isX;
     }
     void set_plot_type(kin::PlotType t);
-    // File > Open example, by name: michaelis-menten, substrate-inhibition,
-    // arrhenius, hill-runs, inhibition, two-substrates, tight-binding, ph,
-    // inactivation or progress. False for an unknown name.
+    // File > Open example, by its name in core/examples.cpp. False for an
+    // unknown name.
     bool open_example_named(const std::string& name);
     // View > Text size: a percentage of the normal size, clamped to kTextScales.
     static constexpr std::array<int, 6> kTextScales{80, 90, 100, 115, 130, 150};
@@ -222,19 +222,14 @@ private:
             openReportOptions_ = true;
         }
     }
-    enum class Example {
-        MichaelisMenten,
-        SubstrateInhibition,
-        Arrhenius,
-        HillRuns,
-        Inhibition,
-        TwoSubstrates,
-        TightBinding,
-        PhProfile,
-        Inactivation,
-        Progress,
-    };
-    void open_example(Example e);
+    // File > Open example (core/examples.hpp): a new analysis, in place of the
+    // data there is, with the example's equation and settings.
+    void open_example(const kin::Example& e);
+    void load_example(const kin::Example& e);
+    // Whether the runs are those of the example last opened, unedited: going
+    // on to another then loses nothing.
+    bool showing_unchanged_example() const;
+    void draw_example_menu();
     // Whether all the fit settings (Fitting options) are at their defaults.
     bool fit_settings_are_default() const;
     // v0 is fixed and the table has a point at zero concentration: that velocity is used.
@@ -367,6 +362,7 @@ private:
     bool firstFrame_ = true;
 
     // The runs; the one shown is worked on in the members below.
+    std::vector<Run> exampleRuns_;  // as the example last opened had them
     std::vector<Run> runs_ = std::vector<Run>(1, Run{"Run 1", {}, "Entered by hand", {}, false, {}, {}});
     int current_ = 0;
     std::filesystem::path analysisPath_;  // the analysis file, once saved or opened
@@ -465,6 +461,9 @@ private:
     PendingReport pendingReport_ = PendingReport::None;
     bool focusModel_ = false;
     bool focusTable_ = false;
+    // The data table's cell (row, column) to go to on the next frame: Enter
+    // and the up and down arrows move as in a spreadsheet.
+    std::optional<std::pair<int, int>> nextCell_;
     bool focusCalcX_ = false;  // Calculate box: the cursor to its X field
     bool focusCalcY_ = false;  // and to its Y field
     bool quit_ = false;

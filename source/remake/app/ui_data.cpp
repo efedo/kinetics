@@ -13,6 +13,8 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <tuple>
+#include <utility>
 
 #include "app/app.hpp"
 #include "app/theme.hpp"
@@ -399,7 +401,11 @@ void App::draw_parameter_table() {
 
             ImGui::TableNextColumn();
             const bool editable = s.fixed || manual;
-            if (editable) {
+            if (pd.role == kin::Role::EnzymeConc && s.fixed && !(s.value > 0.0)) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextDisabled("as above");
+                ImGui::SetItemTooltip("The [E]t given under the equation");
+            } else if (editable) {
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 if (ImGui::InputDouble("##value", &s.value, 0.0, 0.0, "%.6g")) mark_stale();
                 if (v0Measured && iv0 && *iv0 == static_cast<int>(j))
@@ -590,7 +596,10 @@ float table_height(float footer) {
     const float minHeight = ImGui::GetFrameHeightWithSpacing() * 6.0f;
     // Measured from the panel's height, not the space left below the cursor,
     // which shrinks while the panel is scrolled and would keep it scrolled.
-    return std::max(minHeight, ImGui::GetWindowHeight() - ImGui::GetCursorPosY() - footer);
+    // (A card's padding at the bottom counts, or the panel would always
+    // scroll by that much.)
+    const float bottom = style_cards() ? ImGui::GetStyle().WindowPadding.y : 0.0f;
+    return std::max(minHeight, ImGui::GetWindowHeight() - ImGui::GetCursorPosY() - footer - bottom);
 }
 
 // The current table row in the accent colour: the point under the mouse on
@@ -679,94 +688,163 @@ void App::draw_data_table() {
         }
     }
 
+    // A plain spreadsheet grid: thin lines, the headings and the row numbers
+    // on grey, and blank rows to the bottom, to type in anywhere. A cell's
+    // text field is the whole cell, without a box of its own; the cell being
+    // edited has an outline.
     int insertAt = -1, deleteAt = -1;
-    const ImGuiTableFlags flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_BordersInner | ImGuiTableFlags_ScrollY |
-                                  ImGuiTableFlags_BordersOuter;
-    const bool empty = rows_.size() == 1;
-    if (ImGui::BeginTable("##data", 3, flags, ImVec2(table_width(), table_height(leftFooterHeight_)))) {
-        // The heading and the units stay in view while the rows scroll.
-        ImGui::TableSetupScrollFreeze(0, arrhenius ? 1 : 2);
-        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 2.5f);
-        ImGui::TableSetupColumn(std::string(def.xName).c_str(), ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableSetupColumn(std::string(def.yName).c_str(), ImGuiTableColumnFlags_WidthStretch);
-        ImGui::TableHeadersRow();
+    const float fs = ImGui::GetFontSize();
+    // (Whole pixels, so that every row is the same height.)
+    const ImVec2 pad(std::round(fs * 0.5f), std::round(fs * 0.22f));
+    const float rowH = std::ceil(fs) + 2.0f * pad.y;
+    const int headRows = arrhenius ? 1 : 2;
+    // As many rows as fit, so that the grid ends on a whole row.
+    const float room = table_height(leftFooterHeight_);
+    const int fit = std::max(static_cast<int>((room - 2.0f) / rowH) - headRows, 3);
+    const int stored = static_cast<int>(rows_.size());  // the last of them is blank
+    const int shown = std::max(stored, fit);
+    const float tableH = rowH * static_cast<float>(headRows + fit) + 1.0f;
+
+    const ImVec4 dim = palette().textDim;
+    const ImU32 line = ImGui::GetColorU32(ImVec4(dim.x, dim.y, dim.z, 0.32f));
+    const ImU32 grey = ImGui::GetColorU32(ImVec4(dim.x, dim.y, dim.z, 0.12f));
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, pad);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_TableBorderLight, line);
+    ImGui::PushStyleColor(ImGuiCol_TableBorderStrong, line);
+    ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+    ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));  // the outline below instead
+    // An outline on the cell just drawn while it is edited, or has the
+    // keyboard's focus.
+    auto outline = [&]() {
+        if (!ImGui::IsItemActive() && !(ImGui::IsItemFocused() && ImGui::GetIO().NavVisible)) return;
+        ImGui::GetWindowDrawList()->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(),
+                                            ImGui::GetColorU32(palette().accent), 0.0f, 0, 2.0f);
+    };
+    // Enter and the arrow keys, after a cell's field: `row` is its data row,
+    // or -1 for the units.
+    auto step_cell = [&](int row, int col) {
+        const bool enter = ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter);
+        if (ImGui::IsItemDeactivated() ? enter : ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_DownArrow))
+            nextCell_ = {row + 1, col};
+        else if (ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_UpArrow) && row > 0)
+            nextCell_ = {row - 1, col};
+    };
+    if (ImGui::BeginTable("##data", 3, ImGuiTableFlags_Borders | ImGuiTableFlags_ScrollY,
+                          ImVec2(table_width(), tableH))) {
+        // The cell to put the cursor in: the first one, when asked for, or
+        // the one above or below the last, as in a spreadsheet.
+        int focusRow = -1, focusCol = 0;
+        if (std::exchange(focusTable_, false)) {
+            focusRow = 0;
+            ImGui::SetScrollY(0.0f);
+        } else if (nextCell_) {
+            std::tie(focusRow, focusCol) = *nextCell_;
+        }
+        nextCell_.reset();
+        focusRow = std::min(focusRow, shown - 1);
+
+        // The headings, with the units under them, stay in view while the
+        // rows scroll.
+        ImGui::TableSetupScrollFreeze(0, headRows);
+        ImGui::TableSetupColumn("#", ImGuiTableColumnFlags_WidthFixed, fs * 2.4f);
+        ImGui::TableSetupColumn("X", ImGuiTableColumnFlags_WidthStretch);
+        ImGui::TableSetupColumn("Y", ImGuiTableColumnFlags_WidthStretch);
+        auto grey_row = [&]() {
+            ImGui::TableNextRow(ImGuiTableRowFlags_None, rowH);
+            ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, grey);
+            ImGui::TableNextColumn();
+        };
+        grey_row();
+        for (int c = 0; c < 2; ++c) {
+            ImGui::TableNextColumn();
+            ImGui::SetCursorPos(ImVec2(ImGui::GetCursorPosX() + pad.x, ImGui::GetCursorPosY() + pad.y));
+            ImGui::TextUnformatted(std::string(c == 0 ? def.xName : def.yName).c_str());
+        }
         if (!arrhenius) {
             // Optional units, used in the results, the graph and reports.
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
+            grey_row();
             for (int c = 0; c < 2; ++c) {
                 ImGui::TableNextColumn();
                 std::string& unit = c == 0 ? xUnit_ : yUnit_;
-                ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
                 ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
-                ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
                 ImGui::SetNextItemWidth(-FLT_MIN);
-                ImGui::InputTextWithHint(c == 0 ? "##xunit" : "##yunit", "unit (optional)", &unit);
+                ImGui::InputTextWithHint(c == 0 ? "##xunit" : "##yunit", "unit", &unit);
+                ImGui::PopStyleColor();
+                outline();
+                step_cell(-1, c);
                 if (ImGui::IsItemDeactivatedAfterEdit()) save_settings();
-                ImGui::PopStyleVar();
-                ImGui::PopStyleColor(2);
-                item_tooltip(c == 0 ? "The unit of " + std::string(def.xName) + ", e.g. \xC2\xB5M. It is shown with "
-                                      "the half-saturation constant, on the graph and in reports."
-                                    : "The unit of " + std::string(def.yName) + ", e.g. nmol/min/mg. It is shown "
-                                      "with Vmax and v0, on the graph and in reports.");
+                item_tooltip(c == 0 ? "The unit of " + std::string(def.xName) + ", e.g. \xC2\xB5M (optional). It is "
+                                      "shown with the half-saturation constant, on the graph and in reports."
+                                    : "The unit of " + std::string(def.yName) + ", e.g. nmol/min/mg (optional). It "
+                                      "is shown with Vmax and v0, on the graph and in reports.");
             }
         }
-        if (focusTable_) ImGui::SetScrollY(0.0f);
 
         ImGuiListClipper clipper;
-        clipper.Begin(static_cast<int>(rows_.size()));
-        if (focusTable_) clipper.IncludeItemByIndex(0);
+        clipper.Begin(shown, rowH);
+        if (focusRow >= 0) clipper.IncludeItemByIndex(focusRow);
         if (hoverRow >= 0) clipper.IncludeItemByIndex(hoverRow);
         while (clipper.Step()) {
             for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i) {
-                auto& row = rows_[static_cast<size_t>(i)];
                 ImGui::PushID(i);
-                ImGui::TableNextRow();
+                ImGui::TableNextRow(ImGuiTableRowFlags_None, rowH);
                 if (i == hoverRow) highlight_row();
                 ImGui::TableNextColumn();
-                ImGui::AlignTextToFramePadding();
-                const bool last = i + 1 == static_cast<int>(rows_.size());
+                ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, grey);
+                const bool blank = i + 1 >= stored;  // below the data
                 // Keep row numbers out of the Tab order so Tab goes X -> Y -> next X.
                 ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true);
-                ImGui::Selectable(last ? "*" : std::to_string(i + 1).c_str(), false,
-                                  ImGuiSelectableFlags_AllowOverlap);
+                ImGui::PushStyleVar(ImGuiStyleVar_SelectableTextAlign, ImVec2(0.5f, 0.5f));
+                ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
+                ImGui::Selectable(std::to_string(i + 1).c_str(), false, 0, ImVec2(0.0f, rowH));
+                outline();
+                ImGui::PopStyleColor();
+                ImGui::PopStyleVar();
                 ImGui::PopItemFlag();
                 if (i == hoverRow && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);
-                if (ImGui::BeginPopupContextItem("##rowmenu")) {
-                    if (ImGui::MenuItem("Insert row above")) insertAt = i;
-                    if (ImGui::MenuItem("Delete row", nullptr, false, !last)) deleteAt = i;
-                    ImGui::EndPopup();
+                if (!blank) {
+                    // The menu has the theme's own spacing, not the grid's.
+                    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(fs * 0.6f, fs * 0.4f));
+                    if (ImGui::BeginPopupContextItem("##rowmenu")) {
+                        if (ImGui::MenuItem("Insert row above")) insertAt = i;
+                        if (ImGui::MenuItem("Delete row")) deleteAt = i;
+                        ImGui::EndPopup();
+                    }
+                    ImGui::PopStyleVar();
+                    ImGui::SetItemTooltip("Right-click to insert or delete a row");
                 }
-                ImGui::SetItemTooltip(last ? "Type in this row to add a point" : "Right-click to insert or delete");
 
                 for (int c = 0; c < 2; ++c) {
                     ImGui::TableNextColumn();
-                    std::string& cell = c == 0 ? row.x : row.y;
+                    // Rows below the data come into being when typed in.
+                    std::string none;
+                    const bool exists = i < static_cast<int>(rows_.size());
+                    std::string& cell = !exists ? none : c == 0 ? rows_[static_cast<size_t>(i)].x
+                                                                : rows_[static_cast<size_t>(i)].y;
                     double tmp = 0.0;
                     const bool bad = parse_cell(cell, tmp) == CellState::Invalid;
-                    // Filled cells read as a plain grid (the box appears on hover
-                    // and while editing); the new-point row keeps its boxes as a
-                    // cue to type there.
-                    ImGui::PushStyleColor(ImGuiCol_FrameBg,
-                                          bad ? palette().badFill : last ? ImGui::GetStyleColorVec4(ImGuiCol_FrameBg)
-                                                                : ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
-                    // Likewise only the new-point row has framed cells.
-                    ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, last ? ImGui::GetStyle().FrameBorderSize : 0.0f);
+                    if (bad) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, ImGui::GetColorU32(palette().badFill));
                     ImGui::SetNextItemWidth(-FLT_MIN);
-                    if (focusTable_ && i == 0 && c == 0) {
-                        ImGui::SetKeyboardFocusHere();
-                        focusTable_ = false;
-                    }
+                    if (i == focusRow && c == focusCol) ImGui::SetKeyboardFocusHere();
                     // An empty table says what to type where.
-                    const std::string hint = empty ? "type " + std::string(c == 0 ? def.xName : def.yName) : std::string();
+                    const std::string hint =
+                        stored == 1 && i == 0 ? "type " + std::string(c == 0 ? def.xName : def.yName) : std::string();
                     if (ImGui::InputTextWithHint(c == 0 ? "##x" : "##y", hint.c_str(), &cell,
                                                  ImGuiInputTextFlags_CharsScientific)) {
+                        if (!exists) {
+                            rows_.resize(static_cast<size_t>(i) + 1);
+                            (c == 0 ? rows_.back().x : rows_.back().y) = none;
+                        }
                         mark_table_changed();
                         if (dataSource_ != "Entered by hand" && dataSource_.find("(edited)") == std::string::npos)
                             dataSource_ += " (edited)";
                     }
-                    ImGui::PopStyleVar();
-                    ImGui::PopStyleColor();
+                    outline();
+                    step_cell(i, c);
                     if (bad) ImGui::SetItemTooltip("Not a number: this row is left out of the fit");
                 }
                 ImGui::PopID();
@@ -774,6 +852,8 @@ void App::draw_data_table() {
         }
         ImGui::EndTable();
     }
+    ImGui::PopStyleColor(4);
+    ImGui::PopStyleVar(5);
     if (insertAt >= 0) {
         rows_.insert(rows_.begin() + insertAt, DataRow{});
         mark_table_changed();

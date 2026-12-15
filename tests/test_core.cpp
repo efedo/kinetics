@@ -151,7 +151,7 @@ void test_hill_coefficient_test() {
 }
 
 void test_arrhenius_example() {
-    const auto text = read_text_file(kExamples / "arrhenius.csv");
+    const auto text = read_text_file(kExamples / "ph_temperature/arrhenius.csv");
     CHECK(text.has_value());
     const auto a = must_analyse(request(ModelId::Arrhenius, parse_xy_table(*text)));
     CHECK_NEAR(a.fit.p[0], 9.0, 0.3);
@@ -162,7 +162,7 @@ void test_arrhenius_example() {
 }
 
 void test_example_michaelis_menten() {
-    const auto text = read_text_file(kExamples / "michaelis_menten.csv");
+    const auto text = read_text_file(kExamples / "substrate/michaelis_menten.csv");
     CHECK(text.has_value());
     const auto pts = parse_xy_table(*text);
     CHECK(pts.size() == 10);
@@ -176,7 +176,7 @@ void test_example_michaelis_menten() {
 // Simulated (Km 2, Ksi 12, Vmax 10, 2% noise): the substrate inhibition
 // equation finds them, and fits far better than Michaelis-Menten's.
 void test_example_substrate_inhibition() {
-    const auto text = read_text_file(kExamples / "substrate_inhibition.csv");
+    const auto text = read_text_file(kExamples / "substrate/substrate_inhibition.csv");
     CHECK(text.has_value());
     const auto pts = parse_xy_table(*text);
     CHECK(pts.size() == 13);
@@ -274,7 +274,7 @@ void test_residual_tests() {
 // ---------------------------------------------------------------------------
 
 void test_spreadsheet_import() {
-    const auto text = read_text_file(kExamples / "spreadsheet_runs.txt");
+    const auto text = read_text_file(kExamples / "file_formats/spreadsheet_runs.txt");
     CHECK(text.has_value());
     const auto parsed = parse_spreadsheet(*text);
     CHECK(parsed.file.has_value());
@@ -299,7 +299,7 @@ void test_spreadsheet_import() {
 }
 
 void test_mpa_import() {
-    const auto text = read_text_file(kExamples / "mpa_plate.txt");
+    const auto text = read_text_file(kExamples / "file_formats/mpa_plate.txt");
     CHECK(text.has_value());
     CHECK(mpa_dataset_count(*text, 8) == 2);
     const auto d2 = parse_mpa_dataset(*text, 2, 8);
@@ -323,7 +323,7 @@ void test_xy_table() {
 // v3.51 defect 1: batch analysis skipped every other run when reports used
 // sequential numbering. Here every run is analysed and numbered.
 void test_batch_and_report_numbering() {
-    const auto parsed = parse_spreadsheet(*read_text_file(kExamples / "spreadsheet_runs.txt"));
+    const auto parsed = parse_spreadsheet(*read_text_file(kExamples / "file_formats/spreadsheet_runs.txt"));
     AnalysisRequest tmpl = request(ModelId::HillGt0, {});
     const auto items = analyse_spreadsheet_runs(*parsed.file, 1, tmpl, true);
     CHECK(items.size() == 4);
@@ -363,7 +363,7 @@ void test_batch_and_report_numbering() {
 }
 
 void test_mpa_batch() {
-    const auto text = *read_text_file(kExamples / "mpa_plate.txt");
+    const auto text = *read_text_file(kExamples / "file_formats/mpa_plate.txt");
     const std::vector<double> x = {0, 0.5, 1, 2, 4, 8, 16, 32};
     const auto items = analyse_mpa_datasets(text, 1, 8, x, request(ModelId::InhibitionLinear, {}));
     CHECK(items.size() == 2);

@@ -435,7 +435,7 @@ void App::draw_getting_started() {
         same_line_if_fits(button_width("Open a data table..."));
         if (ImGui::Button("Open a data table...")) show_open_dialog(FilePurpose::OpenTable, default_dir());
         same_line_if_fits(button_width("Try an example"));
-        if (ImGui::Button("Try an example")) open_example(Example::MichaelisMenten);
+        if (ImGui::Button("Try an example")) open_example_named("michaelis-menten");
         ImGui::SetItemTooltip("Ten Michaelis-Menten points. More under File > Open example.");
     }
 
@@ -450,7 +450,7 @@ void App::draw_getting_started() {
     same_line_if_fits(ImGui::CalcTextSize("or try an example").x);
     ImGui::TextDisabled("or");
     ImGui::SameLine();
-    if (text_link(example)) open_example(Example::HillRuns);
+    if (text_link(example)) open_example_named("hill-runs");
     ImGui::SetItemTooltip("Four runs of an allosteric enzyme, fitted with the Hill equation");
     if (text_link("Help: Getting started (F1)")) open_help(HelpId::GettingStarted);
     ImGui::Unindent(fs * 0.5f);

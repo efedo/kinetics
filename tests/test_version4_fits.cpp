@@ -19,7 +19,6 @@
 #include "core/analysis.hpp"
 #include "core/autodiff.hpp"
 #include "core/guess.hpp"
-#include "core/import.hpp"
 #include "core/plots.hpp"
 #include "core/project.hpp"
 #include "core/report.hpp"
@@ -113,33 +112,6 @@ std::optional<ParamRow> derived(const Analysis& a, const std::string& name) {
     for (const auto& r : a.derived_quantities())
         if (r.name == name) return r;
     return std::nullopt;
-}
-
-// A table of runs from an example file, each point with its run's level
-// read from the heading.
-AnalysisRequest example_runs(ModelId m, const char* file) {
-    AnalysisRequest r = test::request(m, {});
-    const auto text = read_text_file(test::kExamples / file);
-    CHECK(text.has_value());
-    if (!text) return r;
-    const auto parsed = parse_run_table(*text, false);
-    CHECK(parsed.file.has_value());
-    if (!parsed.file) return r;
-    for (const auto& run : parsed.file->runs) {
-        const auto level = level_from_heading(run.name);
-        CHECK(level.has_value());
-        for (const auto& p : parsed.file->points(run, true)) {
-            r.data.push_back(p);
-            r.z.push_back(level ? level->value : NAN);
-        }
-    }
-    return r;
-}
-
-AnalysisRequest example_table(ModelId m, const char* file) {
-    const auto text = read_text_file(test::kExamples / file);
-    CHECK(text.has_value());
-    return test::request(m, text ? parse_xy_table(*text) : std::vector<Point>{});
 }
 
 }  // namespace
@@ -635,34 +607,6 @@ TEST_CASE(v4f_cheng_prusoff, "version 4 fits: Ki from an I50, given the assay's 
     }
     // A noncompetitive inhibitor's I50 is its Ki.
     CHECK_REL(i50_of(M::Noncompetitive), ki, 1e-9);
-}
-
-// ---------------------------------------------------------------------------
-// Example files
-
-TEST_CASE(v4f_examples, "version 4 fits: the example files give back the constants they were simulated with") {
-    // The true equation fits best, or is not rejected by the F test, and its
-    // constants are within 3 SD of the truth.
-    auto check = [](AnalysisRequest req, ModelId truth, std::vector<double> p, size_t points) {
-        CHECK(req.data.size() == points);
-        req.model = truth;
-        req.params = default_param_settings(truth);
-        const auto cmp = compare_equations(req);
-        const auto* r = row_of(cmp, truth);
-        CHECK(r && r->analysis);
-        if (!r || !r->analysis) return;
-        CHECK(r->deltaAicc < 2.0);
-        for (const auto& t : r->tests) CHECK(t.p > 0.01);
-        for (size_t j = 0; j < p.size(); ++j) CHECK_NEAR(r->analysis->fit.p[j], p[j], 3.0 * r->analysis->fit.sd[j]);
-    };
-    check(example_runs(M::MixedInhibition, "inhibition_runs.csv"), M::MixedInhibition, {2, 3, 9, 10}, 24);
-    check(example_runs(M::Sequential, "two_substrate_runs.csv"), M::PingPong, {1.5, 3, 10}, 20);
-    auto tight = example_table(M::TightBinding, "tight_binding.csv");
-    tight.enzyme = 40.0;
-    check(tight, M::TightBinding, {3, 10}, 11);
-    check(example_table(M::PhBell, "ph_profile.csv"), M::PhBell, {5.8, 8.6, 10}, 13);
-    check(example_runs(M::Inactivation, "inactivation_runs.csv"), M::Inactivation, {0.25, 6, 100}, 40);
-    check(example_runs(M::ProgressCurve, "progress_curves.csv"), M::ProgressCurve, {4, 1.5}, 36);
 }
 
 // ---------------------------------------------------------------------------

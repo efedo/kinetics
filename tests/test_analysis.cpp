@@ -92,7 +92,7 @@ AnalysisRequest manual(ModelId m, std::vector<Point> data, std::vector<double> s
     return req;
 }
 
-// examples/michaelis_menten.csv
+// examples/substrate/michaelis_menten.csv
 const std::vector<Point> kMmExample = {{0.5, 1.6583}, {1, 2.7949},  {1.5, 3.5981}, {2, 4.4805},  {3, 5.5706},
                                        {4, 5.8148},   {6, 6.8661},  {8, 7.6587},   {12, 8.4348}, {16, 8.8326}};
 
@@ -229,7 +229,7 @@ TEST_CASE(analysis_default_params, "analysis: a parameter list of the wrong leng
 // A noisy Michaelis-Menten fit checked against numpy
 
 // p, sd, sse, dof, r = gn(lambda x, p: p[1] * x / (p[0] + x), x, y, [2, 10])
-//   with x, y from examples/michaelis_menten.csv
+//   with x, y from examples/substrate/michaelis_menten.csv
 // -> p = [2.713761066135603, 10.242584560747876], sd = [0.13776548506228808, 0.17853547638343334]
 //    sse = 0.19310595206116202, sqrt(sse / 8) = 0.15536487378955788
 //    r = [0.06474896276248332, 0.03689150716879208, -0.048019606684738925, 0.13467745318819624,
@@ -648,7 +648,7 @@ TEST_CASE(analysis_linear_too_few_note, "analysis: linear regression with 3 poin
 // Arrhenius
 
 // log10(v) = log10(A) - Ea / (ln10 R (T + 273.15)) is a straight line in u = 1/(T + 273.15):
-// u = 1 / (T + 273.15); b, r = lstsq([1, u], y) with T, y from examples/arrhenius.csv
+// u = 1 / (T + 273.15); b, r = lstsq([1, u], y) with T, y from examples/ph_temperature/arrhenius.csv
 // Ea = -b[1] * ln10 * R (R = 1.98720425864083e-3 kcal/mol/K), sd likewise from the line's SDs
 // -> log10(A) = 9.119053021108286 +/- 0.08981229245478778
 //    Ea = 12.158845097307383 +/- 0.1212248252104751 kcal/mol = 50.872607887134095 +/- 0.5072046686806279 kJ/mol

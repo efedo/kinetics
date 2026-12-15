@@ -37,6 +37,7 @@ add_library(kinetics_core STATIC
     source/remake/core/report.cpp
     source/remake/core/settings.cpp
     source/remake/core/project.cpp
+    source/remake/core/examples.cpp
 )
 target_include_directories(kinetics_core PUBLIC source/remake)
 target_compile_options(kinetics_core PRIVATE ${KINETICS_WARNINGS})

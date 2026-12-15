@@ -93,7 +93,7 @@ Kinetics can also show the original v3.51 interface, reproduced exactly: its tex
 |---|---|
 | **Functionality** | Everything the DOS program did is ported: all 11 equations; Marquardt–Levenberg and Gauss–Newton fitting with bounds and fixed parameters; automatic or manual initial estimates; the statistics and residual tests; all 10 plot types; spreadsheet and MPA file import; fitting every run of a file; using the curve as a standard curve; SHORT/MEDIUM/LONG reports; and the help text, rewritten for the new interface. |
 | **Defects** | The 12 defects found in v3.51, plus several found while porting, are fixed (see [Changes from v3.51](#changes-from-v351)). |
-| **Tests** | `kinetics_tests`: 245 test cases and about 36,950 checks, one file per core module plus a validation file. They cover every equation's values, derivatives and inverses, both fitting methods with bounds and fixed parameters, the statistics against exact values, every plot transform, file parsing, batch analysis and reports, and a regression test for each defect fixed. The tests reach **100% of the core library's lines and 92% of its branches** (see [Test coverage](#test-coverage)). They also refit published datasets (see [Validation](#validation-against-published-analyses)). All pass natively and compiled to WebAssembly under Node.js. |
+| **Tests** | `kinetics_tests`: 252 test cases and about 37,700 checks, one file per core module plus a validation file. They cover every equation's values, derivatives and inverses, both fitting methods with bounds and fixed parameters, the statistics against exact values, every plot transform, file parsing, batch analysis and reports, and a regression test for each defect fixed. The tests reach **100% of the core library's lines and 92% of its branches** (see [Test coverage](#test-coverage)). They also refit published datasets (see [Validation](#validation-against-published-analyses)). All pass natively and compiled to WebAssembly under Node.js. |
 | **Verified (desktop)** | Built with MSVC 19.51 (Visual Studio 2026) at `/W4` with no warnings. Each tab and dialog was rendered with `--screenshot` and checked, and report files were written through the app. |
 | **Verified (web)** | Built with Emscripten 6.0.13 and driven in headless Microsoft Edge with real mouse and keyboard events. Typing data into the table, fitting with F5, writing a report (downloaded as `results.txt`), the File menu, and opening a file through the browser's file picker all work, with the same results as the desktop build. |
 | **Verified (Linux)** | Built with GCC 15 on Ubuntu, with X11 and Wayland support; the tests pass, also under AddressSanitizer and UndefinedBehaviorSanitizer. [Continuous integration](#continuous-integration) builds and tests every push on Linux, Windows and macOS. |
@@ -157,7 +157,7 @@ Then open <http://localhost:8765>. Browsers will not load WebAssembly from a `fi
 - **Clipboard:** "Paste data" asks the browser for clipboard access. Ctrl+V inside a cell pastes text copied in the app, or text from the clipboard once access has been granted.
 - **Shortcuts:** F5, Ctrl+N, Ctrl+O and Ctrl+S go to the app rather than the browser. Some Alt shortcuts may be taken by the browser while a text field is being edited, for example Alt+D in Chrome and Edge.
 - **Quit:** there is no Quit item; close the tab.
-- **URL parameters:** these act like the desktop command line. For example, `index.html?model=a&open=/examples/michaelis_menten.csv&fit&tab=graph&plot=2` opens the Michaelis–Menten example, fits it and shows the Lineweaver–Burk plot.
+- **URL parameters:** these act like the desktop command line. For example, `index.html?example=michaelis-menten&fit&tab=graph&plot=2` opens the Michaelis–Menten example, fits it and shows the Lineweaver–Burk plot.
 
 ### Continuous integration
 
@@ -177,7 +177,7 @@ The web build and its tests run in the GitHub Pages workflow, shown by the *web 
 The window keeps the original menu structure (File, Edit, Calculate, View, Help) and its Alt-key shortcuts.
 
 - **Step strip:** under the menus, the six steps (Run, Data, Equation, Fit, Results, Report) with the state of each: done, out of date, or needing a look. Click a step to go to its section or tab; a click never fits or writes anything.
-- **Left panel:** three sections in the order of the steps, each folded or unfolded by a click on its heading. **Data** holds the run shown (a list of the runs, arrows to step through them and a + to add one) and its data table; **Equation** the equation list and its formula; **Fitting options** the fit settings (the parameter table with its Fixed check boxes, values and optional bounds; the minimization method; initial estimates; weights; the iteration limit) and, below them, the Fit (F5) button. Under the equation, [E]t takes the enzyme's concentration and the rates' time unit, for kcat (and the activation entropy and free energy of an Arrhenius fit); changing them updates the results without a new fit, except for tight binding, which needs [E]t. Under the inhibition equations that give an I50, 'Assay [S]' and 'Km' give Ki (Cheng–Prusoff). Opening or pasting a table, or importing a file, opens the Data section. The equation list is grouped by purpose (substrate saturation, activators, inhibitors, kinds of inhibition, two substrates, pH, time courses, other), with a line on when to use each and the one to start with marked; the letters a to x (a to k are v3.51's) choose an equation while it is open. The classic interface has v3.51's equations only, so it doesn't open while a version 4 equation is chosen; the status bar says why. The fit settings start folded, and open by themselves when a setting differs from the default or a fit does not converge; the Fit button stays in view when they are folded. Type in the last row of the data table to add points, right-click a row number to insert or delete a row, or paste two columns from a spreadsheet. The row under the headings takes optional units. Drag the line between the panels to widen either; the width is remembered.
+- **Left panel:** three sections in the order of the steps, each folded or unfolded by a click on its heading. **Data** holds the run shown (a list of the runs, arrows to step through them and a + to add one) and its data table; **Equation** the equation list and its formula; **Fitting options** the fit settings (the parameter table with its Fixed check boxes, values and optional bounds; the minimization method; initial estimates; weights; the iteration limit) and, below them, the Fit (F5) button. Under the equation, [E]t takes the enzyme's concentration and the rates' time unit, for kcat (and the activation entropy and free energy of an Arrhenius fit); changing them updates the results without a new fit, except for tight binding, which needs [E]t. Under the inhibition equations that give an I50, 'Assay [S]' and 'Km' give Ki (Cheng–Prusoff). Opening or pasting a table, or importing a file, opens the Data section. The equation list is grouped by purpose (substrate saturation, activators, inhibitors, kinds of inhibition, two substrates, pH, time courses, other), with a line on when to use each and the one to start with marked; the letters a to x (a to k are v3.51's) choose an equation while it is open. The classic interface has v3.51's equations only, so it doesn't open while a version 4 equation is chosen; the status bar says why. The fit settings start folded, and open by themselves when a setting differs from the default or a fit does not converge; the Fit button stays in view when they are folded. The data table is a plain spreadsheet grid: click any cell, blank rows included, and type; Tab, Enter and the up and down arrows move between cells; right-click a row number to insert or delete a row; or paste two columns from a spreadsheet. The row under the headings takes optional units. Drag the line between the panels to widen either; the width is remembered.
 - **Right panel:** tabs: Getting started, which can be closed (View > Getting started brings it back); Runs; and Results and Report once there are results. The Results tab rounds each value to the precision of its standard deviation (Km = 2.71 ± 0.14) and shows all the digits in a tooltip; reports keep every digit. Beside each value are its relative SD and 95% confidence interval; derived quantities (kcat, kcat/Km, activation parameters and the like) follow the constants, and the line under the notes gives R² and AICc. Where there are rival equations, Compare equations, under the graph, fits each to the same data and lists them best first, with a button to use another. On a wide window the parameters sit beside the graph. The Calculate box beside or under them reads values off the fitted curve (formerly the Standard curve tab): like a unit converter, it has a field for X and one for Y, and typing in either fills in the other. When the data change, the results are cleared at once; when the equation or fit settings change, they are greyed out under a note until you fit again.
 - **Verdict:** the Results tab opens with a coloured verdict: green when every constant is determined to within 10%, amber or red for a parameter that is poorly determined, held at one of its bounds, or extrapolated beyond the data, for residuals with a pattern, or for a fit that did not converge, each with what would help. The Runs tab gives it in a word per run. Reports keep v3.51's text.
 - **Graph:** the plot list puts Normal and Residuals first and the linear transforms after them; the Display list holds the options that apply to the plot shown. The graph is at least a third as high as it is wide, and the residual strip a quarter (the tab scrolls if need be). Holding the mouse over a point shows its values and highlights its row in the data table; an orange cross marks the Calculate box's point.
@@ -200,26 +200,24 @@ The window keeps the original menu structure (File, Edit, Calculate, View, Help)
 | | | Alt+Q | Quit (desktop) |
 | Ctrl+= / Ctrl+- | Larger / smaller text | Ctrl+0 | Normal text size |
 
-**Example data** is in [`examples/`](examples/); File > Open example opens all but the last two, with the equation to try:
+**Example data.** File > Open example has 33 examples in ten groups, at least one for every equation and for each of the program's other functions. Each opens with the equation and settings to try, and says in the menu what it shows. The files, with the constants they were simulated with or the papers they come from, are listed in [`examples/`](examples/).
 
-| File | Contents |
+| Group | Examples |
 |---|---|
-| `michaelis_menten.csv` | Michaelis–Menten data table |
-| `substrate_inhibition.csv` | Substrate inhibition data table: rates that peak and fall at high [S] (simulated: Km 2, Ksi 12, Vmax 10, with 2% noise) |
-| `arrhenius.csv` | Arrhenius data table |
-| `runs_in_columns.csv` | Four runs for the Hill equation, one with a missing value, as a table with a run in each column, as a spreadsheet saves it |
-| `inhibition_runs.csv` | Four runs at [I] = 0, 2, 5 and 10, headed so that importing reads each run's [I] (simulated mixed inhibition: Km 2, Kic 3, Kiu 9, Vmax 10) |
-| `two_substrate_runs.csv` | Four runs at [B] = 1, 2, 5 and 10 (simulated ping-pong: KmA 1.5, KmB 3, Vmax 10) |
-| `tight_binding.csv` | Rates over [I] for a tight-binding inhibitor (simulated: Ki,app 3 with [E]t 40, v0 10) |
-| `ph_profile.csv` | Rates over pH (simulated bell: pKa 5.8 and 8.6, Vmax 10) |
-| `inactivation_runs.csv` | Remaining activity over time at five [I] (simulated: kinact 0.25 per minute, KI 6) |
-| `progress_curves.csv` | Product over time at three starting [S] (simulated: Km 4, Vmax 1.5) |
-| `spreadsheet_runs.txt` | The same four runs in v3.51's spreadsheet print-to-file format |
-| `mpa_plate.txt` | MPA file with two inhibition datasets, for the classic interface; it needs the [I] values 0, 0.5, 1, 2, 4, 8, 16, 32 in the table |
+| Substrate saturation | Michaelis–Menten; kcat of a wild type and two mutants (a saved analysis, with units and [E]t); the Puromycin data of Bates & Watts; replicates with weights; four Hill runs; substrate inhibition |
+| Activators | Cooperative, and not |
+| Inhibitors | I50 with Ki from it; a steep curve; partial inhibition; a tight-binding inhibitor |
+| Kinds of inhibition | Competitive, uncompetitive, noncompetitive and mixed: runs at four [I] |
+| Two substrates | Sequential and ping-pong: runs at four [B] |
+| pH and temperature | A pH bell and either limb; Arrhenius with activation parameters; ground squirrel GAPDH (measured) |
+| Time courses | Inactivation at five [I]; progress curves from three [S] |
+| Straight lines | A standard curve with an unknown to read off; NIST's Norris data |
+| Fits that need a second look | Every [S] below Km; one wrong point; the wrong equation |
+| File formats | Runs in rows; v3.51's spreadsheet print file; an MPA plate file, in the classic interface |
 
 **File formats.**
 - *Data tables:* two columns, separated by commas, semicolons, tabs or spaces; heading lines are skipped.
-- *Files of runs:* a table saved as CSV or text, with the concentrations in the first column and a run in each further column (or in rows, chosen on the Runs tab), or v3.51's spreadsheet print format; MPA files in the classic interface. Help > Runs and files describes them.
+- *Files of runs:* a table saved as CSV or text, with the concentrations in the first column and a run in each further column (or in rows, found by themselves when they start with names, or chosen on the Runs tab), or v3.51's spreadsheet print format; MPA files in the classic interface. Help > Runs and files describes them.
 - *Analyses:* `.kinetics` text files holding the runs (with each run's second concentration), the equation, the fitting options, the enzyme's concentration and the units. An analysis with a version 4 equation or weights is saved as format 2, which earlier versions refuse rather than fit differently; any other is format 1, as before.
 - *Reports:* text files, appended run after run. SHORT and MEDIUM reports can be comma-separated for spreadsheets.
 
@@ -228,13 +226,13 @@ The window keeps the original menu structure (File, Edit, Calculate, View, Help)
 **Command line (desktop).** All options are optional. They are useful for scripting and for producing screenshots. The web build accepts the same options as URL parameters.
 
 ```bash
-Kinetics --model b --import examples/spreadsheet_runs.txt --analyse-all --report results.txt
+Kinetics --model b --import examples/substrate/hill_runs.csv --analyse-all --report results.txt
 ```
 
 - `--open <file>`: read a data table into the run shown, or open a saved analysis (`.kinetics`)
 - `--import <file>`, `--import-mpa <file>`: import a spreadsheet file of runs, or an MPA file (for the classic interface)
 - `--model <a-x>`: choose the equation by its letter (a to k are v3.51's menu; l to x are version 4's)
-- `--example <name>`: open an example: `michaelis-menten`, `substrate-inhibition`, `arrhenius`, `hill-runs`, `inhibition`, `two-substrates`, `tight-binding`, `ph`, `inactivation` or `progress`
+- `--example <name>`: open an example by the name listed in [`examples/`](examples/), such as `kcat` or `ping-pong`
 - `--weights none|1/y|1/y2|sd`: weights for the fit (sd: 1/SD² of the replicates)
 - `--enzyme <c>[,second|minute|hour]`: the enzyme's concentration, and the rates' time unit (minute by default), for kcat (and for tight binding)
 - `--fit`: fit the table data (or every run together, with an equation for runs at several values)
@@ -265,6 +263,7 @@ source/remake/core/     fitting library, no GUI dependencies
   plots                 the 10 plot transforms and the fitted curve in plot coordinates
   import                spreadsheet, MPA and two-column table files; runs saved as a spreadsheet
   project               saved analyses (.kinetics files)
+  examples              the example data: what each file holds and how to open it
   report                SHORT / MEDIUM / LONG reports
   settings              kinetics.ini
 source/remake/app/      SDL3 + Dear ImGui application (main loop, panels, dialogs, help text)
@@ -275,7 +274,7 @@ source/remake/classic/  the classic interface: an emulated text-mode PC and BGI 
 web/shell.html          the page that hosts the WebAssembly build
 tests/                  core library tests (check.hpp harness, one file per module)
 tools/coverage.py       line and branch coverage summary for the core library
-examples/               example data files
+examples/               example data files, in the groups of File > Open example
 docs/                   screenshots
 ```
 

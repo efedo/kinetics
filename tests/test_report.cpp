@@ -506,7 +506,7 @@ TEST_CASE(report_long_flags_from_analysis, "report: LONG report marks the residu
     CHECK(lines.size() > 8 && lines[7] == "    RESULTS of LINEAR REGRESSION:");
 }
 
-// numpy: straight line of log10(v) on 1/(T + 273.15) for examples/arrhenius.csv (see
+// numpy: straight line of log10(v) on 1/(T + 273.15) for examples/ph_temperature/arrhenius.csv (see
 // test_analysis.cpp): log10(A) 9.119053 +/- 0.0898123, Ea 12.158845 +/- 0.1212248 kcal/mol,
 // '%.2f' % (0.0898123 / 9.119053 * 100) = 0.98, '%.2f' % (0.1212248 / 12.158845 * 100) = 1.00,
 // Ea * 4.184 = 50.8726 +/- 0.507205, residual SD 0.00985309.
