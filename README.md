@@ -7,7 +7,7 @@
 [![Platforms: Windows, Linux, macOS, web](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20web-blue)](#building)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
-A modern re-implementation of **Steve Brooks's kinetics program**, *SB's Kinetics Program* 3.51, for **non-linear curve fitting of enzyme kinetics data**. The original MS-DOS program is described in:
+A modern re-implementation and extension of **Steve Brooks's kinetics program** for **non-linear curve fitting of enzyme kinetics data**. The original MS-DOS program is described in:
 
 > Brooks, S. P. (1992). A simple computer program with statistical tests for the analysis of enzyme kinetics. *BioTechniques* 13(6), 906–911. [Europe PMC](https://europepmc.org/article/med/1476744)
 
@@ -17,7 +17,7 @@ Kinetics is available **on the desktop** and **on the web via WebAssembly**, bot
 
 The original was written in 16-bit Borland C++. This version uses **SDL3** for the window and **Dear ImGui + ImPlot** for the interface and graphs. Built natively it is a Windows (or other desktop) program; built with Emscripten it is a **WebAssembly** page that runs in a browser.
 
-![Kinetics after a Michaelis-Menten fit: the verdict, the parameters with their standard deviations, the Calculate box, and the graph with a cross for the calculated value and a strip of residuals](docs/screenshot.png)
+![The Kinetics window after a Michaelis-Menten fit: the data table, and the verdict, the parameters with their standard deviations, the Calculate box, and the graph with a cross for the calculated value](docs/screenshot.png)
 
 ## What it does
 
@@ -43,9 +43,13 @@ The original was written in 16-bit Borland C++. This version uses **SDL3** for t
 - **Fits files of many runs** saved from a spreadsheet (a table with a run in each column or row, or v3.51's print-to-file format), one run at a time or all at once. MPA microplate files are read by the classic interface.
 - **Writes reports** in three lengths, as plain text or comma-separated for spreadsheets.
 
-## How to use it
+## Modern interface
 
-1. **Enter your data** in the Data section at the top left. Type concentration and velocity pairs into the table, paste two columns from a spreadsheet, or open a CSV file. Units, such as µM, can go under the column headings. To try it out, use Try an example on the Getting started tab, or File > Open example.
+Kinetics opens in its modern interface. It keeps the original menu structure (File, Edit, Calculate, View, Help) and its Alt-key shortcuts, in a window of two panels: the data, equation and fitting options on the left, and the runs, results and report on the right.
+
+### How to use it
+
+1. **Enter your data** in the Data section at the top left. Type concentration and velocity pairs into the table, or use the icons above it to paste two columns from a spreadsheet or import a CSV file. Units, such as µM, can go under the column headings. To try it out, use Try an example on the Getting started tab, or File > Open example.
 2. **Choose an equation** in the Equation section below it. The list is grouped by the kind of data and says when to use each equation.
 3. **Press Fit (F5)** under Fitting options. The Results tab shows everything on one screen:
    - a verdict on the fit (green, amber or red, with what would help);
@@ -56,20 +60,48 @@ The original was written in 16-bit Borland C++. This version uses **SDL3** for t
    Hold the mouse over a point on the graph for its exact values; its row in the data table lights up.
 4. **Keep the results.** Copy results, beside the graph's buttons, puts the parameters and each point's fitted value and residual on the clipboard as tables. On the Report tab, Write report (Alt+P) adds a report of every fitted run to a text file. File > Save analysis (Ctrl+S) keeps the runs, equation and options in a `.kinetics` file to open again later.
 
-The strip under the menus shows the six steps (Run, Data, Equation, Fit, Results, Report) and how far you are; click a step to go to it. An analysis can hold several runs, all fitted with the same equation: add them with the + at the top of the Data section or on the Runs tab, or import a spreadsheet of runs from the File menu, then press Fit all runs on the Runs tab and step through them. When the runs were measured at several values of a second concentration, such as [I], give each run its value and choose one of the equations for runs at several values: Fit then fits all the runs at once, with one set of constants. The Help menu covers each step in more detail, starting with Getting started. The theme follows the system's light or dark setting unless you choose one under View > Theme; View > Style offers other looks (Soft, Slate, Paper, and Flat, the original one), and View > Text size (Ctrl+= and Ctrl+-) makes the text larger or smaller.
+The strip under the menus shows the six steps (Run, Data, Equation, Fit, Results, Report) and how far you are; click a step to go to it. An analysis can hold several runs, all fitted with the same equation: add them with the + at the top of the Data section or on the Runs tab, or import a table of runs with File > Import data, then press Fit all runs on the Runs tab and step through them. When the runs were measured at several values of a second concentration, such as [I], give each run its value and choose one of the equations for runs at several values: Fit then fits all the runs at once, with one set of constants. The Help menu covers each step in more detail, starting with Getting started. The theme follows the system's light or dark setting unless you choose one under View > Theme (on Windows the title bar follows it too); View > Style offers other looks (Soft, Slate, Paper, and Flat, the original one), and View > Text size (Ctrl+= and Ctrl+-) makes the text larger or smaller.
 
 To use the original 1992 interface instead, choose View > Classic interface or press Ctrl+F12 (see [Classic interface](#classic-interface)).
 
 <p>
-  <img src="docs/screenshot-double-reciprocal.png" width="49%" alt="The same Michaelis-Menten fit and calculated point on a double-reciprocal plot, dark theme">
+  <img src="docs/screenshot-double-reciprocal.png" width="49%" alt="The Kinetics window in the dark theme: the same Michaelis-Menten fit and calculated point on a double-reciprocal plot">
   <img src="docs/screenshot-file-runs.png" width="49%" alt="Four runs from a table with a run in each column, fitted with the Hill equation, on the Runs tab">
 </p>
 
 *Left: the same fit and calculated point on a double-reciprocal (Lineweaver–Burk) plot, in the dark theme. Right: four runs imported from a table with a run in each column and fitted with the Hill equation, on the Runs tab; the top of the Data section names the run shown.*
 
+### The window
+
+- **Step strip:** under the menus, the six steps (Run, Data, Equation, Fit, Results, Report) with the state of each: done, out of date, or needing a look. Click a step to go to its section or tab; a click never fits or writes anything.
+- **Left panel:** three sections in the order of the steps, each folded or unfolded by a click on its heading. **Data** holds the run shown (a list of the runs, arrows to step through them and a + to add one), a row of icons to paste, import, save and clear its data (each named in its tooltip), and its data table; **Equation** the equation list and its formula; **Fitting options** the fit settings (the parameter table with its Fixed check boxes, values and optional bounds; the minimization method; initial estimates; weights; the iteration limit) and, below them, the Fit (F5) button. Under the equation, [E]t takes the enzyme's concentration and the rates' time unit, for kcat (and the activation entropy and free energy of an Arrhenius fit); changing them updates the results without a new fit, except for tight binding, which needs [E]t. Under the inhibition equations that give an I50, 'Assay [S]' and 'Km' give Ki (Cheng–Prusoff). Opening or pasting a table, or importing a file, opens the Data section. The equation list is grouped by purpose (substrate saturation, activators, inhibitors, kinds of inhibition, two substrates, pH, time courses, other), with a line on when to use each and the one to start with marked, and Edit > Equation lists them in the same groups; the letters a to x (a to k are v3.51's) choose an equation while it is open. The classic interface has v3.51's equations only, so it doesn't open while a version 4 equation is chosen; the status bar says why. The fit settings start folded, and open by themselves when a setting differs from the default or a fit does not converge; the Fit button stays in view when they are folded. The data table is a plain spreadsheet grid: click any cell, blank rows included, and type; Tab, Enter and the up and down arrows move between cells; right-click a row number to insert or delete a row; or paste two columns from a spreadsheet. The row under the headings takes optional units. Drag the line between the panels to widen either; the width is remembered.
+- **Right panel:** tabs: Getting started, which can be closed (View > Getting started brings it back); Runs; and Results and Report once there are results. The Results tab rounds each value to the precision of its standard deviation (Km = 2.71 ± 0.14) and shows all the digits in a tooltip; reports keep every digit. Beside each value are its relative SD and 95% confidence interval; derived quantities (kcat, kcat/Km, activation parameters and the like) follow the constants, and the line under the notes gives R² and AICc. Where there are rival equations, Compare equations, under the graph, fits each to the same data and lists them best first, with a button to use another. On a wide window the parameters sit beside the graph. The Calculate box beside or under them reads values off the fitted curve (formerly the Standard curve tab): like a unit converter, it has a field for X and one for Y, and typing in either fills in the other. When the data change, the results are cleared at once; when the equation or fit settings change, they are greyed out under a note until you fit again.
+- **Verdict:** the Results tab opens with a coloured verdict: green when every constant is determined to within 10%, amber or red for a parameter that is poorly determined, held at one of its bounds, or extrapolated beyond the data, for residuals with a pattern, or for a fit that did not converge, each with what would help. The Runs tab gives it in a word per run. Reports keep v3.51's text.
+- **Graph:** the plot list puts Normal and Residuals first and the linear transforms after them; the Display list holds the options that apply to the plot shown. The graph is at least a third as high as it is wide, and the residual strip a quarter (the tab scrolls if need be). Holding the mouse over a point shows its values and highlights its row in the data table; an orange cross marks the Calculate box's point.
+- **Runs tab:** every run of the analysis with its points, verdict and constants. Fit all runs (Alt+A) fits them all; Fit (F5) fits the run shown. With an equation for runs at several values, both fit all the runs together, and the tab marks each run "fitted together"; the constants are on the Results tab. Click a run to show it; right-click it to fit it alone, rename it or delete it (with Undo). + Add run adds an empty run, and Clear all runs leaves one empty run in their place (with Undo). When the runs differ in a second concentration, such as an inhibitor's, "Runs differ in" names it and a column lists each run's value, which is set under the Run line of the Data section or by right-clicking the run; headings such as `5` or `[I] = 5` fill them in on import, and analyses save them. Just after an import, the tab can read the file again with its runs in rows, or with negative values kept.
+- **Files:** File > New, Open and Save analysis (Ctrl+N, Ctrl+O, Ctrl+S) work on `.kinetics` files: the runs, equation, fitting options and units as text; opening one fits again the runs that had results. File > Import data (also the folder icon above the table) reads a data file by what it holds: two columns go into the run shown, and a table of several runs (a run in each column or row) or v3.51's print-to-file format replaces the runs. Replacing the runs asks first when there is data, as it cannot be undone. File > Export runs to CSV writes every run to a CSV file, a run in each column, and Edit > Save data to a file (the disk icon) writes the run shown as a two-column table.
+- **Report tab:** the report of every fitted run, with Write report, Copy to clipboard, the Report options (Alt+O) and a preview. Units given under the table's headings appear in reports; without them, reports keep v3.51's text exactly.
+- **Status bar and messages:** the bar at the bottom names the data. Errors and confirmations appear there instead of in a dialog. Pasting, reading a file into the table and Clear can be undone from it.
+- **Help:** the Help menu, like the help window, lists the topics in groups (Data, Fitting, Results). Help > Getting started walks through the example; the (?) beside a section opens its topic.
+- **Labels and shortcuts:** labels come before the fields they name, and keyboard shortcuts are listed in the menus and in each button's tooltip rather than on the buttons. Fit (F5) with an empty table puts the cursor in the table with a note saying what to enter.
+
+### Keyboard shortcuts
+
+| Key | Action | Key | Action |
+|---|---|---|---|
+| F5 / Alt+R | Fit the run shown | Alt+L | Results |
+| Alt+A | Fit all runs | Alt+G | Graph (on the Results tab) |
+| Alt+W | Runs tab | Alt+I | Residuals and randomness tests |
+| Alt+T | Equation list | Alt+X / Alt+Y | Calculate: X for a Y / Y for an X |
+| Alt+D | Data table | Alt+O | Report options |
+| Ctrl+N | New analysis | Alt+P | Write report |
+| Ctrl+O / Ctrl+S | Open / save the analysis | Alt+H / F1 | Help |
+| | | Alt+Q | Quit (desktop) |
+| Ctrl+= / Ctrl+- | Larger / smaller text | Ctrl+0 | Normal text size |
+
 ## Classic interface
 
-![The classic interface: fit results and a plot](docs/screenshot-classic.png)
+![Two Kinetics windows in the classic interface: v3.51's fit results, and its plot](docs/screenshot-classic.png)
 
 Kinetics can also show the original v3.51 interface, reproduced exactly: its text-mode screens, menus, colours, wording and keys, and its plots in VGA graphics. It runs in the same window on the desktop and in the browser, and doesn't use ImGui.
 
@@ -86,6 +118,55 @@ Kinetics can also show the original v3.51 interface, reproduced exactly: its tex
 - **How it works.** `source/remake/classic` emulates the PC that v3.51 ran on: 80×25 text-mode video memory, the Borland console functions, the keyboard as `getch()` saw it, and the subset of Borland's BGI graphics the plots used (VGA, 640×480, as the program drew them on a VGA PC). The program is ported from the original source file by file. C++20 coroutines stand in for its blocking keyboard reads, so the same code runs in the desktop event loop and in the browser.
 - **Checked against the original.** The screens were compared with the original v3.51 executable running in DOSBox, driven by the same keys. The plots' axes, labels and text match it pixel for pixel. The menus, results, help pages, residual table and file list match its layout, colours and scrolling keys.
 - **Fonts.** The screens use the IBM VGA 9×16 and BIOS 8×8 fonts from VileR's [Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/), under CC BY-SA 4.0 (see [the font notice](source/remake/classic/fonts/LICENSE.md)). Plot text uses Borland's BGI font as the drivers draw it: their own glyphs for A–z, taken from Borland's `CGA.BGI` driver, and the BIOS font for the rest.
+
+## Examples, files and the command line
+
+**Example data.** File > Open example has 33 examples in ten groups, at least one for every equation and for each of the program's other functions. Each opens with the equation and settings to try, and says in the menu what it shows. The files, with the constants they were simulated with or the papers they come from, are listed in [`examples/`](examples/).
+
+| Group | Examples |
+|---|---|
+| Substrate saturation | Michaelis–Menten; kcat of a wild type and two mutants (a saved analysis, with units and [E]t); the Puromycin data of Bates & Watts; replicates with weights; four Hill runs; substrate inhibition |
+| Activators | Cooperative, and not |
+| Inhibitors | I50 with Ki from it; a steep curve; partial inhibition; a tight-binding inhibitor |
+| Kinds of inhibition | Competitive, uncompetitive, noncompetitive and mixed: runs at four [I] |
+| Two substrates | Sequential and ping-pong: runs at four [B] |
+| pH and temperature | A pH bell and either limb; Arrhenius with activation parameters; ground squirrel GAPDH (measured) |
+| Time courses | Inactivation at five [I]; progress curves from three [S] |
+| Straight lines | A standard curve with an unknown to read off; NIST's Norris data |
+| Fits that need a second look | Every [S] below Km; one wrong point; the wrong equation |
+| File formats | Runs in rows; v3.51's spreadsheet print file; an MPA plate file, in the classic interface |
+
+**File formats.**
+- *Data tables:* two columns, separated by commas, semicolons, tabs or spaces; heading lines are skipped. File > Import data reads them into the run shown.
+- *Files of runs:* read by File > Import data, which tells them from a two-column table: a table saved as CSV or text, with the concentrations in the first column and a run in each further column (or in rows, found by themselves when they start with names, or chosen on the Runs tab), or v3.51's spreadsheet print format; MPA files in the classic interface. Help > Runs and files describes them.
+- *Analyses:* `.kinetics` text files holding the runs (with each run's second concentration), the equation, the fitting options, the enzyme's concentration and the units. An analysis with a version 4 equation or weights is saved as format 2, which earlier versions refuse rather than fit differently; any other is format 1, as before.
+- *Reports:* text files, appended run after run. SHORT and MEDIUM reports can be comma-separated for spreadsheets.
+
+**Preferences** (report options, method, units, theme, style, text size, panel width, last folder) are saved in `kinetics.ini` in the per-user application data folder (`%APPDATA%\Kinetics` on Windows). Preferences saved by earlier versions in `%APPDATA%\SB\Kinetics` are moved there on the first start. This file replaces `INPUT.DAT` and `OUTPUT.DAT`.
+
+**Command line (desktop).** All options are optional. They are useful for scripting and for producing screenshots. The web build accepts the same options as URL parameters.
+
+```bash
+Kinetics --model b --import examples/substrate/hill_runs.csv --analyse-all --report results.txt
+```
+
+- `--open <file>`: read a data file as File > Import data does (two columns into the run shown, a table of several runs in place of the runs), or open a saved analysis (`.kinetics`)
+- `--import <file>`, `--import-mpa <file>`: import a file of runs (even one of two columns), or an MPA file (for the classic interface)
+- `--model <a-x>`: choose the equation by its letter (a to k are v3.51's menu; l to x are version 4's)
+- `--example <name>`: open an example by the name listed in [`examples/`](examples/), such as `kcat` or `ping-pong`
+- `--weights none|1/y|1/y2|sd`: weights for the fit (sd: 1/SD² of the replicates)
+- `--enzyme <c>[,second|minute|hour]`: the enzyme's concentration, and the rates' time unit (minute by default), for kcat (and for tight binding)
+- `--fit`: fit the table data (or every run together, with an equation for runs at several values)
+- `--analyse-all`: fit every run
+- `--report <file>`: after `--fit` or `--analyse-all`, append the report of every fitted run to the file
+- `--tab start|runs|results|graph|residuals|standard|report`, `--plot <1-10>`, `--show help|about|report-options|fit-options`: choose the view (graph, residuals and standard, the Calculate box, are parts of the Results tab)
+- `--theme system|dark|light`: colour theme (also under View > Theme; by default the same as the system)
+- `--style default|soft|slate|paper|flat`: the look (also under View > Style)
+- `--text-size <80-150>`: text size in percent (also under View > Text size; 100 by default)
+- `--predict-x <y>`, `--predict-y <x>`: fill the Calculate box: type this Y to read X off the curve, or this X to read Y (one at a time; `--predict-y` wins)
+- `--classic`: start in the classic interface; `--classic-keys "alt+g,n"` also types those keys into it (for screenshots: text and key names such as `enter`, `esc`, `up`, `f1`, `alt+x`)
+- `--size <W>x<H>`: window size
+- `--screenshot <file.bmp>`: render off-screen, save the image and exit
 
 ## Status
 
@@ -172,81 +253,6 @@ Every push to `main` and every pull request is built and tested by [.github/work
 
 The web build and its tests run in the GitHub Pages workflow, shown by the *web build* badge. A newer push to the same branch cancels a check still running. In a private copy of the repository the macOS job is skipped, because macOS minutes cost ten times as much there.
 
-## Interface reference
-
-The window keeps the original menu structure (File, Edit, Calculate, View, Help) and its Alt-key shortcuts.
-
-- **Step strip:** under the menus, the six steps (Run, Data, Equation, Fit, Results, Report) with the state of each: done, out of date, or needing a look. Click a step to go to its section or tab; a click never fits or writes anything.
-- **Left panel:** three sections in the order of the steps, each folded or unfolded by a click on its heading. **Data** holds the run shown (a list of the runs, arrows to step through them and a + to add one) and its data table; **Equation** the equation list and its formula; **Fitting options** the fit settings (the parameter table with its Fixed check boxes, values and optional bounds; the minimization method; initial estimates; weights; the iteration limit) and, below them, the Fit (F5) button. Under the equation, [E]t takes the enzyme's concentration and the rates' time unit, for kcat (and the activation entropy and free energy of an Arrhenius fit); changing them updates the results without a new fit, except for tight binding, which needs [E]t. Under the inhibition equations that give an I50, 'Assay [S]' and 'Km' give Ki (Cheng–Prusoff). Opening or pasting a table, or importing a file, opens the Data section. The equation list is grouped by purpose (substrate saturation, activators, inhibitors, kinds of inhibition, two substrates, pH, time courses, other), with a line on when to use each and the one to start with marked; the letters a to x (a to k are v3.51's) choose an equation while it is open. The classic interface has v3.51's equations only, so it doesn't open while a version 4 equation is chosen; the status bar says why. The fit settings start folded, and open by themselves when a setting differs from the default or a fit does not converge; the Fit button stays in view when they are folded. The data table is a plain spreadsheet grid: click any cell, blank rows included, and type; Tab, Enter and the up and down arrows move between cells; right-click a row number to insert or delete a row; or paste two columns from a spreadsheet. The row under the headings takes optional units. Drag the line between the panels to widen either; the width is remembered.
-- **Right panel:** tabs: Getting started, which can be closed (View > Getting started brings it back); Runs; and Results and Report once there are results. The Results tab rounds each value to the precision of its standard deviation (Km = 2.71 ± 0.14) and shows all the digits in a tooltip; reports keep every digit. Beside each value are its relative SD and 95% confidence interval; derived quantities (kcat, kcat/Km, activation parameters and the like) follow the constants, and the line under the notes gives R² and AICc. Where there are rival equations, Compare equations, under the graph, fits each to the same data and lists them best first, with a button to use another. On a wide window the parameters sit beside the graph. The Calculate box beside or under them reads values off the fitted curve (formerly the Standard curve tab): like a unit converter, it has a field for X and one for Y, and typing in either fills in the other. When the data change, the results are cleared at once; when the equation or fit settings change, they are greyed out under a note until you fit again.
-- **Verdict:** the Results tab opens with a coloured verdict: green when every constant is determined to within 10%, amber or red for a parameter that is poorly determined, held at one of its bounds, or extrapolated beyond the data, for residuals with a pattern, or for a fit that did not converge, each with what would help. The Runs tab gives it in a word per run. Reports keep v3.51's text.
-- **Graph:** the plot list puts Normal and Residuals first and the linear transforms after them; the Display list holds the options that apply to the plot shown. The graph is at least a third as high as it is wide, and the residual strip a quarter (the tab scrolls if need be). Holding the mouse over a point shows its values and highlights its row in the data table; an orange cross marks the Calculate box's point.
-- **Runs tab:** every run of the analysis with its points, verdict and constants. Fit all runs (Alt+A) fits them all; Fit (F5) fits the run shown. With an equation for runs at several values, both fit all the runs together, and the tab marks each run "fitted together"; the constants are on the Results tab. Click a run to show it; right-click it to fit it alone, rename it or delete it (with Undo). + Add run adds an empty run, and Clear all runs leaves one empty run in their place (with Undo). When the runs differ in a second concentration, such as an inhibitor's, "Runs differ in" names it and a column lists each run's value, which is set under the Run line of the Data section or by right-clicking the run; headings such as `5` or `[I] = 5` fill them in on import, and analyses save them. Just after an import, the tab can read the file again with its runs in rows, or with negative values kept.
-- **Files:** File > New, Open and Save analysis (Ctrl+N, Ctrl+O, Ctrl+S) work on `.kinetics` files: the runs, equation, fitting options and units as text; opening one fits again the runs that had results. File > Import spreadsheet of runs replaces the runs, and Export runs to CSV writes them all to a CSV file, a run in each column. Replacing the runs asks first when there is data, as it cannot be undone. The run shown's own data is read from and saved to a two-column table with the Data section's Open and Save, or Edit > Read data from a file and Save data to a file.
-- **Report tab:** the report of every fitted run, with Write report, Copy to clipboard, the Report options (Alt+O) and a preview. Units given under the table's headings appear in reports; without them, reports keep v3.51's text exactly.
-- **Status bar and messages:** the bar at the bottom names the data. Errors and confirmations appear there instead of in a dialog. Clear empties the table, and the bar offers Undo.
-- **Help:** Help > Getting started walks through the example; the (?) beside a section opens its topic.
-- **Labels and shortcuts:** labels come before the fields they name, and keyboard shortcuts are listed in the menus and in each button's tooltip rather than on the buttons. Fit (F5) with an empty table puts the cursor in the table with a note saying what to enter.
-
-| Key | Action | Key | Action |
-|---|---|---|---|
-| F5 / Alt+R | Fit the run shown | Alt+L | Results |
-| Alt+A | Fit all runs | Alt+G | Graph (on the Results tab) |
-| Alt+W | Runs tab | Alt+I | Residuals and randomness tests |
-| Alt+T | Equation list | Alt+X / Alt+Y | Calculate: X for a Y / Y for an X |
-| Alt+D | Data table | Alt+O | Report options |
-| Ctrl+N | New analysis | Alt+P | Write report |
-| Ctrl+O / Ctrl+S | Open / save the analysis | Alt+H / F1 | Help |
-| | | Alt+Q | Quit (desktop) |
-| Ctrl+= / Ctrl+- | Larger / smaller text | Ctrl+0 | Normal text size |
-
-**Example data.** File > Open example has 33 examples in ten groups, at least one for every equation and for each of the program's other functions. Each opens with the equation and settings to try, and says in the menu what it shows. The files, with the constants they were simulated with or the papers they come from, are listed in [`examples/`](examples/).
-
-| Group | Examples |
-|---|---|
-| Substrate saturation | Michaelis–Menten; kcat of a wild type and two mutants (a saved analysis, with units and [E]t); the Puromycin data of Bates & Watts; replicates with weights; four Hill runs; substrate inhibition |
-| Activators | Cooperative, and not |
-| Inhibitors | I50 with Ki from it; a steep curve; partial inhibition; a tight-binding inhibitor |
-| Kinds of inhibition | Competitive, uncompetitive, noncompetitive and mixed: runs at four [I] |
-| Two substrates | Sequential and ping-pong: runs at four [B] |
-| pH and temperature | A pH bell and either limb; Arrhenius with activation parameters; ground squirrel GAPDH (measured) |
-| Time courses | Inactivation at five [I]; progress curves from three [S] |
-| Straight lines | A standard curve with an unknown to read off; NIST's Norris data |
-| Fits that need a second look | Every [S] below Km; one wrong point; the wrong equation |
-| File formats | Runs in rows; v3.51's spreadsheet print file; an MPA plate file, in the classic interface |
-
-**File formats.**
-- *Data tables:* two columns, separated by commas, semicolons, tabs or spaces; heading lines are skipped.
-- *Files of runs:* a table saved as CSV or text, with the concentrations in the first column and a run in each further column (or in rows, found by themselves when they start with names, or chosen on the Runs tab), or v3.51's spreadsheet print format; MPA files in the classic interface. Help > Runs and files describes them.
-- *Analyses:* `.kinetics` text files holding the runs (with each run's second concentration), the equation, the fitting options, the enzyme's concentration and the units. An analysis with a version 4 equation or weights is saved as format 2, which earlier versions refuse rather than fit differently; any other is format 1, as before.
-- *Reports:* text files, appended run after run. SHORT and MEDIUM reports can be comma-separated for spreadsheets.
-
-**Preferences** (report options, method, units, theme, style, text size, panel width, last folder) are saved in `kinetics.ini` in the per-user application data folder (`%APPDATA%\Kinetics` on Windows). Preferences saved by earlier versions in `%APPDATA%\SB\Kinetics` are moved there on the first start. This file replaces `INPUT.DAT` and `OUTPUT.DAT`.
-
-**Command line (desktop).** All options are optional. They are useful for scripting and for producing screenshots. The web build accepts the same options as URL parameters.
-
-```bash
-Kinetics --model b --import examples/substrate/hill_runs.csv --analyse-all --report results.txt
-```
-
-- `--open <file>`: read a data table into the run shown, or open a saved analysis (`.kinetics`)
-- `--import <file>`, `--import-mpa <file>`: import a spreadsheet file of runs, or an MPA file (for the classic interface)
-- `--model <a-x>`: choose the equation by its letter (a to k are v3.51's menu; l to x are version 4's)
-- `--example <name>`: open an example by the name listed in [`examples/`](examples/), such as `kcat` or `ping-pong`
-- `--weights none|1/y|1/y2|sd`: weights for the fit (sd: 1/SD² of the replicates)
-- `--enzyme <c>[,second|minute|hour]`: the enzyme's concentration, and the rates' time unit (minute by default), for kcat (and for tight binding)
-- `--fit`: fit the table data (or every run together, with an equation for runs at several values)
-- `--analyse-all`: fit every run
-- `--report <file>`: after `--fit` or `--analyse-all`, append the report of every fitted run to the file
-- `--tab start|runs|results|graph|residuals|standard|report`, `--plot <1-10>`, `--show help|about|report-options|fit-options`: choose the view (graph, residuals and standard, the Calculate box, are parts of the Results tab)
-- `--theme system|dark|light`: colour theme (also under View > Theme; by default the same as the system)
-- `--style default|soft|slate|paper|flat`: the look (also under View > Style)
-- `--text-size <80-150>`: text size in percent (also under View > Text size; 100 by default)
-- `--predict-x <y>`, `--predict-y <x>`: fill the Calculate box: type this Y to read X off the curve, or this X to read Y (one at a time; `--predict-y` wins)
-- `--classic`: start in the classic interface; `--classic-keys "alt+g,n"` also types those keys into it (for screenshots: text and key names such as `enter`, `esc`, `up`, `f1`, `alt+x`)
-- `--size <W>x<H>`: window size
-- `--screenshot <file.bmp>`: render off-screen, save the image and exit
-
 ## Project layout
 
 ```
@@ -274,8 +280,10 @@ source/remake/classic/  the classic interface: an emulated text-mode PC and BGI 
 web/shell.html          the page that hosts the WebAssembly build
 tests/                  core library tests (check.hpp harness, one file per module)
 tools/coverage.py       line and branch coverage summary for the core library
+tools/make_examples.py  the simulated example data
+tools/make_icon.py      the program icon, the favicon and the social preview
 examples/               example data files, in the groups of File > Open example
-docs/                   screenshots
+docs/                   screenshots, and the repository's social preview
 ```
 
 ## Validation against published analyses
@@ -365,10 +373,12 @@ This re-implementation was built with substantial help from an AI model, **Claud
 Claude:
 - read the original v3.51 source and listed the defects it found;
 - migrated the code from 16-bit Borland C++ to C++20 with SDL3, Dear ImGui and ImPlot, fixing those defects on the way;
-- built the interface, including the dark and light themes, and added the WebAssembly build;
+- built the interface, including the dark and light themes, the program icon and the toolbar icons, and added the WebAssembly build;
 - built the classic interface: the emulated PC and the port of the original screens onto it;
 - wrote the test suite in [`tests/`](tests/), which covers every line of the core library, and the coverage tooling; searched the papers citing the original for data to re-run, and validated the fits against published analyses; fixed the defects the tests found;
 - did the testing: running the tests natively and under Node.js, rendering every screen, and driving the web build in a headless browser.
+
+From 6 November to 15 December 2026, Eric directed the work in **116 prompts on 19 days, 2,316 words in all**, with 14 screenshots attached to show what needed changing. Most were short: the median prompt is 7 words, and 49 were five words or fewer, such as "Commit and publish"; the longest, lists of changes, ran to about 250 words. These counts come from the Claude Code session logs. They count the prompts as typed, not the one pasted CI log (329 words) or the messages the app adds by itself.
 
 The fitting code is checked against known values in the tests. Even so, AI-written code can contain mistakes that the tests miss, so check results that matter against another method.
 

@@ -58,6 +58,11 @@ public:
     bool frame();
 
     // Command line / test helpers.
+    // File > Import data, and the Data section's Open: whatever the file
+    // holds. Two columns go into the run shown, as open_table_file; a table
+    // of several runs, or v3.51's print-to-file format, replaces the runs, as
+    // import_runs_file (asking first with `ask`).
+    void import_data_file(const std::filesystem::path& path, bool ask = true);
     // A two-column data table into the run shown (Undo in the status bar).
     void open_table_file(const std::filesystem::path& path);
     // A spreadsheet file of runs, or a saved analysis, in place of every run:
@@ -230,6 +235,8 @@ private:
     // on to another then loses nothing.
     bool showing_unchanged_example() const;
     void draw_example_menu();
+    // Edit > Equation: the equations in the Equation list's groups.
+    void draw_equation_menu();
     // Whether all the fit settings (Fitting options) are at their defaults.
     bool fit_settings_are_default() const;
     // v0 is fixed and the table has a point at zero concentration: that velocity is used.

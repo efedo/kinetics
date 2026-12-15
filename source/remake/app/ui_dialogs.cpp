@@ -301,13 +301,27 @@ void App::draw_help_window() {
     // The topic list fits the longest title.
     float listW = 0.0f;
     for (const auto& t : topics) listW = std::max(listW, ImGui::CalcTextSize(t.title).x);
+    const float indent = fs * 0.6f;
+    listW += indent;
     listW += ImGui::GetStyle().WindowPadding.x * 2.0f + ImGui::GetStyle().ScrollbarSize;
     ImGui::SetNextWindowSize(ImVec2(listW + fs * 40.0f, fs * 36.0f), ImGuiCond_FirstUseEver);
     center_next_window();
     if (ImGui::Begin("Help", &showHelp_)) {
         if (ImGui::BeginChild("##topics", ImVec2(listW, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
-            for (int i = 0; i < static_cast<int>(topics.size()); ++i)
+            // In groups, as in the Help menu: a group's topics are indented
+            // under its heading.
+            bool named = false;
+            for (const auto& entry : help_contents()) {
+                if (entry.group) {
+                    named = *entry.group != '\0';
+                    ImGui::Dummy(ImVec2(0.0f, fs * 0.15f));
+                    if (named) ImGui::TextDisabled("%s", entry.group);
+                    else ImGui::Separator();
+                }
+                const int i = static_cast<int>(entry.id);
+                if (named) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + indent);
                 if (ImGui::Selectable(topics[static_cast<size_t>(i)].title, i == helpTopic_)) helpTopic_ = i;
+            }
         }
         ImGui::EndChild();
         ImGui::SameLine();

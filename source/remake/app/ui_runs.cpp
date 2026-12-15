@@ -2,7 +2,7 @@
 // options (v3.51's file of runs, Calculate > file data, without its run at a
 // time through the table). Click a run to show it in both panels; right-click
 // it to fit it alone, rename it or delete it. A run is added by hand, or a
-// whole spreadsheet of runs imported from the File menu; Clear all runs
+// whole table of runs imported with File > Import data; Clear all runs
 // leaves one empty run.
 
 #include <imgui.h>

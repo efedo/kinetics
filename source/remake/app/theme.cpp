@@ -1,5 +1,7 @@
 #include "app/theme.hpp"
 
+#include "app/platform.hpp"
+
 #include <SDL3/SDL_video.h>
 #include <implot.h>
 
@@ -346,6 +348,7 @@ void apply(const Scheme& s) {
     }
     set_imgui_colours(s);
     set_implot_colours(s);
+    set_title_bar_dark(s.dark);
 }
 
 // The style's sizes, scaled for the display. The text size (FontScaleMain)

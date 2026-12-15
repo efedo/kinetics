@@ -5,6 +5,8 @@ Writes, from one set of shapes:
   web/icon.svg                     the README logo, and the favicon:
   web/shell.html                   its <link rel="icon">, the SVG inlined
   source/remake/app/kinetics.ico   the Windows program icon (16 to 256 pixels)
+  docs/social-preview.png          the GitHub repository's social preview (1280 x 640),
+                                   uploaded under Settings > General > Social preview
 
 Run from the repository root:  python tools/make_icon.py [--preview DIR]
 Needs Pillow.
@@ -111,6 +113,38 @@ def raster(px):
     return img.resize((px, px), Image.LANCZOS)
 
 
+def first_font(names, size):
+    """The first of these fonts the system has, at this size, or None."""
+    from PIL import ImageFont
+    for name in names:
+        try:
+            return ImageFont.truetype(name, size)
+        except OSError:
+            pass
+    return None
+
+
+def social_preview(path):
+    """The icon beside the name and a line on what it does, on white: the
+    picture GitHub shows for links to the repository."""
+    w, h = 1280, 640
+    img = Image.new("RGBA", (w, h), (255, 255, 255, 255))
+    icon = raster(360)
+    img.alpha_composite(icon, (110, (h - 360) // 2))
+    title = first_font(["seguisb.ttf", "SegoeUI-Semibold.ttf", "DejaVuSans-Bold.ttf", "Arial Bold.ttf"], 112)
+    text = first_font(["segoeui.ttf", "DejaVuSans.ttf", "Arial.ttf"], 40)
+    if title is None or text is None:
+        print("No font found for the social preview; skipped")
+        return
+    d = ImageDraw.Draw(img)
+    x = 540
+    d.text((x, 165), "Kinetics", font=title, fill=(15, 23, 42))
+    lines = ["Non-linear curve fitting of", "enzyme kinetics data", "on the desktop and on the web"]
+    for i, line in enumerate(lines):
+        d.text((x, 315 + i * 54), line, font=text, fill=(71, 85, 105))
+    img.convert("RGB").save(path, optimize=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--preview", help="also write PNG previews to this folder")
@@ -130,13 +164,15 @@ def main():
     images = [raster(s) for s in sizes]
     images[-1].save(root / "source" / "remake" / "app" / "kinetics.ico", sizes=[(s, s) for s in sizes],
                     append_images=images[:-1])
+    social_preview(root / "docs" / "social-preview.png")
     if args.preview:
         out = pathlib.Path(args.preview)
         out.mkdir(parents=True, exist_ok=True)
         for s, im in zip(sizes, images):
             im.save(out / f"icon-{s}.png")
         raster(512).save(out / "icon-512.png")
-    print("Wrote web/icon.svg, the favicon in web/shell.html and source/remake/app/kinetics.ico")
+    print("Wrote web/icon.svg, the favicon in web/shell.html, source/remake/app/kinetics.ico and "
+          "docs/social-preview.png")
 
 
 if __name__ == "__main__":

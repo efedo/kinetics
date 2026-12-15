@@ -30,11 +30,11 @@ constexpr HelpTopic kTopics[] = {
      "when every [S] is below Km, or another equation when a constant could not be determined.\n\n"
      "## Your own data\n\n"
      "Type or paste your values into the table (two columns copied from a spreadsheet paste as they "
-     "are), or read a saved table into it with the Open button. Add units under the column headings if "
-     "you like; they then appear with the results, on the graph and in reports. To fit several runs "
-     "with the same equation, add runs (the + at the top of the Data section, or the Runs tab) or "
-     "import a "
-     "spreadsheet of runs; see Runs and files. File > Save analysis keeps the whole analysis."},
+     "are), or read a file into it with File > Import data (the folder above the table). Add units under "
+     "the column headings if you like; they then appear with the results, on the graph and in reports. "
+     "To fit several runs with the same equation, add runs (the + at the top of the Data section, or the "
+     "Runs tab) or import a table of runs, which File > Import data also reads; see Runs and files. "
+     "File > Save analysis keeps the whole analysis."},
 
     {"Choosing an equation",
      "Choose an equation from the Equation list (or Edit > Equation, Alt+T). The list groups the "
@@ -155,12 +155,14 @@ constexpr HelpTopic kTopics[] = {
      "They are shown with the constants that share them (Km with [S], Vmax and v0 with v), on the "
      "graph's axes, in Copy results and in reports. Without units, reports are exactly as version "
      "3.51 wrote them.\n\n"
-     "## Pasting, opening and saving\n\n"
-     "You can paste two columns copied from a spreadsheet (the Paste button, or Edit > Paste data from "
-     "clipboard), read a two-column file into the table (Open, or Edit > Read data from a file), "
-     "and save the run's data as a comma-separated file (Save, or Edit > Save data to a file). "
-     "Pasting, reading a file and Clear can be undone from the status bar. Any change to the data "
-     "clears the run's results.\n\n"
+     "## Pasting, importing and saving\n\n"
+     "The icons above the table paste, import, save and clear the run's data; hold the mouse over one "
+     "to see which it is. Paste (also Edit > Paste data from clipboard) puts two columns copied from a "
+     "spreadsheet into the table. Import data (also on the File menu) reads a file: two columns go into "
+     "the table, and a table of several runs replaces the runs (see Runs and files). Save (also Edit > "
+     "Save data to a file) writes the run's data as a comma-separated file. Pasting, reading a file "
+     "into the table and Clear can be undone from the status bar. Any change to the data clears the run's "
+     "results.\n\n"
      "The program orders your data from lowest to highest X value before fitting. This simplifies "
      "some of the calculations and is done for convenience only; Edit > Sort data sorts the table "
      "itself."},
@@ -192,10 +194,10 @@ constexpr HelpTopic kTopics[] = {
      "fits again the runs that had results, which gives the same results. File > New analysis "
      "(Ctrl+N) starts again with one empty run.\n\n"
      "## Spreadsheets of runs\n\n"
-     "File > Import spreadsheet of runs reads a spreadsheet saved as a text file: a table with a "
-     "run in each column (or each row), or the print-to-file format of version 3.51. Its runs "
-     "replace the runs there are; as this cannot be undone, the program asks first when there is "
-     "data. File > Export runs to CSV writes every run to a CSV file, a run in each "
+     "File > Import data reads a spreadsheet saved as a text file. A file of two columns goes into "
+     "the run shown; a table with a run in each further column (or each row), or the print-to-file "
+     "format of version 3.51, gives runs that replace the runs there are. As that cannot be undone, "
+     "the program asks first when there is data. File > Export runs to CSV writes every run to a CSV file, a run in each "
      "column under its name, which the import reads back. A run's second concentration goes with "
      "it only when its name gives it (as [I] = 5 does); the saved analysis keeps them all.\n\n"
      "Reports cover every run with results, or the one result of runs fitted together (see "
@@ -434,5 +436,22 @@ static_assert(std::size(kTopics) == static_cast<size_t>(HelpId::Changes) + 1, "o
 }  // namespace
 
 std::span<const HelpTopic> help_topics() { return kTopics; }
+
+std::span<const HelpEntry> help_contents() {
+    static constexpr HelpEntry kContents[] = {
+        {nullptr, HelpId::GettingStarted},
+        {"Data", HelpId::Data},
+        {nullptr, HelpId::FileData},
+        {"Fitting", HelpId::Equation},
+        {nullptr, HelpId::FittingOptions},
+        {nullptr, HelpId::Fitting},
+        {"Results", HelpId::Plotting},
+        {nullptr, HelpId::Residuals},
+        {nullptr, HelpId::StandardCurve},
+        {nullptr, HelpId::Reports},
+        {"", HelpId::Changes},
+    };
+    return kContents;
+}
 
 }  // namespace app

@@ -432,8 +432,9 @@ void App::draw_getting_started() {
         ImGui::Dummy(ImVec2(0.0f, fs * 0.2f));
         if (primary_button("Paste from clipboard")) paste_table_from_clipboard();
         ImGui::SetItemTooltip("Two columns of numbers copied from a spreadsheet");
-        same_line_if_fits(button_width("Open a data table..."));
-        if (ImGui::Button("Open a data table...")) show_open_dialog(FilePurpose::OpenTable, default_dir());
+        same_line_if_fits(button_width("Import data..."));
+        if (ImGui::Button("Import data...")) show_open_dialog(FilePurpose::ImportData, default_dir());
+        item_tooltip(kImportDataTip);
         same_line_if_fits(button_width("Try an example"));
         if (ImGui::Button("Try an example")) open_example_named("michaelis-menten");
         ImGui::SetItemTooltip("Ten Michaelis-Menten points. More under File > Open example.");
@@ -443,9 +444,10 @@ void App::draw_getting_started() {
     ImGui::Dummy(ImVec2(0.0f, fs * 1.2f));
     ImGui::TextDisabled("Several runs?");
     ImGui::SameLine();
-    if (text_link("Import a spreadsheet of runs")) show_open_dialog(FilePurpose::ImportRuns, default_dir());
+    if (text_link("Import a table of runs")) show_open_dialog(FilePurpose::ImportData, default_dir());
     item_tooltip("A table saved as CSV or text: the concentrations in the first column and a run in each further "
-                 "column. Help > Runs and files has the formats. Runs can also be added by hand on the Runs tab.");
+                 "column (File > Import data, which also reads two columns into one run). Help > Runs and files "
+                 "has the formats. Runs can also be added by hand on the Runs tab.");
     const char* example = "try an example";
     same_line_if_fits(ImGui::CalcTextSize("or try an example").x);
     ImGui::TextDisabled("or");

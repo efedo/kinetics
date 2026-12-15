@@ -417,12 +417,10 @@ void App::draw_menu_bar() {
         if (ImGui::MenuItem("Save analysis", "Ctrl+S")) save_analysis_or_ask();
         if (ImGui::MenuItem("Save analysis as...")) ask_analysis_file();
         ImGui::Separator();
-        // Runs from and to other programs (MPA plate-reader files are read by
+        // Data from and to other programs (MPA plate-reader files are read by
         // the classic interface).
-        if (ImGui::MenuItem("Import spreadsheet of runs...")) show_open_dialog(FilePurpose::ImportRuns, default_dir());
-        ImGui::SetItemTooltip("A table saved as CSV or text: the concentrations in the first column and a run in "
-                              "each further column (or in rows), or version 3.51's print-to-file format. Its runs "
-                              "replace the runs there are.");
+        if (ImGui::MenuItem("Import data...")) show_open_dialog(FilePurpose::ImportData, default_dir());
+        item_tooltip(kImportDataTip);
         if (ImGui::MenuItem("Export runs to CSV..."))
             show_save_dialog(FilePurpose::ExportRuns, default_dir() + (runsFile_.empty() ? std::string("runs") : runsFile_.stem().string()) + ".csv");
         ImGui::SetItemTooltip("Every run's data in one CSV file, a run in each column, for a spreadsheet");
@@ -441,24 +439,20 @@ void App::draw_menu_bar() {
     }
     if (ImGui::BeginMenu("Edit")) {
         if (ImGui::BeginMenu("Equation", true)) {
-            // v3.51's menu letters are given as the shortcuts.
-            for (const auto& m : kin::all_models()) {
-                const char shortcut[2] = {m.letter, '\0'};
-                if (ImGui::MenuItem(equation_name(m.id), shortcut, m.id == model_) && m.id != model_) set_model(m.id);
-            }
+            draw_equation_menu();
             ImGui::EndMenu();
         }
         ImGui::SetItemTooltip("Alt+T");
         if (ImGui::MenuItem("Enter/edit data", "Alt+D")) focusTable_ = true;
         if (ImGui::MenuItem("Add a run")) add_run();
         ImGui::Separator();
-        // The run shown's data (Undo in the status bar).
+        // The run shown's data (Undo in the status bar). Reading a file is
+        // File > Import data.
         if (ImGui::MenuItem("Paste data from clipboard")) paste_table_from_clipboard();
-        if (ImGui::MenuItem("Read data from a file...")) show_open_dialog(FilePurpose::OpenTable, default_dir());
-        ImGui::SetItemTooltip("Two columns of numbers, in place of this run's data (also the Data section's Open)");
+        ImGui::SetItemTooltip("Two columns copied from a spreadsheet, in place of this run's data");
         if (ImGui::MenuItem("Save data to a file..."))
             show_save_dialog(FilePurpose::SaveTable, tablePath_.empty() ? default_dir() + "data.csv" : tablePath_.string());
-        ImGui::SetItemTooltip("This run's data as a two-column CSV file (also the Data section's Save)");
+        ImGui::SetItemTooltip("This run's data as a two-column CSV file");
         if (ImGui::MenuItem("Sort data")) sort_table();
         if (ImGui::MenuItem("Clear data")) clear_table();
         ImGui::EndMenu();
@@ -552,10 +546,17 @@ void App::draw_menu_bar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Help")) {
+        // The topics in groups, as in the help window's list.
         const auto topics = help_topics();
-        for (int i = 0; i < static_cast<int>(topics.size()); ++i)
-            if (ImGui::MenuItem(topics[static_cast<size_t>(i)].title, i == 0 ? "Alt+H / F1" : nullptr))
-                open_help(static_cast<HelpId>(i));
+        for (const auto& entry : help_contents()) {
+            if (entry.group) {
+                if (*entry.group) ImGui::SeparatorText(entry.group);
+                else ImGui::Separator();
+            }
+            const auto i = static_cast<size_t>(entry.id);
+            if (ImGui::MenuItem(topics[i].title, entry.id == HelpId::GettingStarted ? "Alt+H / F1" : nullptr))
+                open_help(entry.id);
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("About Kinetics")) openAbout_ = true;
         ImGui::EndMenu();

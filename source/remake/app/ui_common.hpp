@@ -201,6 +201,73 @@ inline float button_width(const char* label) {
     return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
 }
 
+// What File > Import data (and the Data section's Open) reads.
+inline constexpr const char* kImportDataTip =
+    "A data file saved as CSV or text. Two columns (concentrations and rates) go into the run shown. A table of "
+    "several runs, a run in each column or row, or version 3.51's print-to-file format, replaces the runs.";
+
+// Small line drawings for the buttons of a toolbar.
+enum class Icon { Paste, Open, Save, Clear };
+
+// Draws `icon` centred on c, about s across, in `ink`.
+inline void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float s, ImU32 ink) {
+    const float w = std::max(1.0f, std::round(s * 0.09f));  // line width
+    auto at = [&](float x, float y) { return ImVec2(c.x + x * s, c.y + y * s); };
+    switch (icon) {
+    case Icon::Paste: {  // a clipboard: the board, its clip and two lines of text
+        const ImVec2 board[] = {at(-0.2f, -0.38f), at(-0.42f, -0.38f), at(-0.42f, 0.5f),
+                                at(0.42f, 0.5f),   at(0.42f, -0.38f),  at(0.2f, -0.38f)};
+        dl->AddPolyline(board, 6, ink, ImDrawFlags_None, w);
+        dl->AddRect(at(-0.2f, -0.5f), at(0.2f, -0.26f), ink, s * 0.05f, 0, w);
+        dl->AddLine(at(-0.22f, 0.02f), at(0.22f, 0.02f), ink, w);
+        dl->AddLine(at(-0.22f, 0.24f), at(0.1f, 0.24f), ink, w);
+        break;
+    }
+    case Icon::Open: {  // a folder, its tab at the top left
+        const ImVec2 p[] = {at(-0.5f, 0.42f), at(-0.5f, -0.4f), at(-0.12f, -0.4f), at(0.0f, -0.26f),
+                            at(0.5f, -0.26f), at(0.5f, 0.42f)};
+        dl->AddPolyline(p, 6, ink, ImDrawFlags_Closed, w);
+        dl->AddLine(at(-0.5f, -0.1f), at(0.5f, -0.1f), ink, w);
+        break;
+    }
+    case Icon::Save: {  // a floppy disk: the case with a cut corner, its shutter and label
+        const ImVec2 p[] = {at(-0.46f, -0.46f), at(0.28f, -0.46f), at(0.46f, -0.28f), at(0.46f, 0.46f),
+                            at(-0.46f, 0.46f)};
+        dl->AddPolyline(p, 5, ink, ImDrawFlags_Closed, w);
+        dl->AddRect(at(-0.24f, -0.46f), at(0.16f, -0.16f), ink, 0.0f, 0, w);
+        dl->AddRect(at(-0.26f, 0.1f), at(0.26f, 0.46f), ink, 0.0f, 0, w);
+        break;
+    }
+    case Icon::Clear: {  // a waste bin: the lid and its handle, the bin with two ribs
+        dl->AddLine(at(-0.46f, -0.3f), at(0.46f, -0.3f), ink, w);
+        const ImVec2 handle[] = {at(-0.14f, -0.3f), at(-0.14f, -0.46f), at(0.14f, -0.46f), at(0.14f, -0.3f)};
+        dl->AddPolyline(handle, 4, ink, ImDrawFlags_None, w);
+        const ImVec2 bin[] = {at(-0.34f, -0.16f), at(-0.27f, 0.48f), at(0.27f, 0.48f), at(0.34f, -0.16f)};
+        dl->AddPolyline(bin, 4, ink, ImDrawFlags_None, w);
+        dl->AddLine(at(-0.1f, -0.02f), at(-0.08f, 0.32f), ink, w);
+        dl->AddLine(at(0.1f, -0.02f), at(0.08f, 0.32f), ink, w);
+        break;
+    }
+    }
+}
+
+// A square button showing `icon`, with a tooltip saying what it does.
+inline bool icon_button(const char* id, Icon icon, const char* tooltip) {
+    const float h = ImGui::GetFrameHeight();
+    const bool pressed = ImGui::Button(id, ImVec2(h, h));
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    // GetColorU32 applies the faded alpha of a disabled button.
+    draw_icon(ImGui::GetWindowDrawList(), icon, ImVec2(std::round((a.x + b.x) * 0.5f), std::round((a.y + b.y) * 0.5f)),
+              std::round(h * 0.52f), ImGui::GetColorU32(ImGuiCol_Text));
+    if (ImGui::BeginItemTooltip()) {  // also over a disabled button
+        ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
+        ImGui::TextUnformatted(tooltip);
+        ImGui::PopTextWrapPos();
+        ImGui::EndTooltip();
+    }
+    return pressed;
+}
+
 // Text that fits `width`, shortened with "..." at the end if need be.
 inline std::string fit_text(const std::string& text, float width) {
     if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;

@@ -289,9 +289,19 @@ void App::apply_pasted_text(const std::string& text) {
                   : "The clipboard does not contain two columns of numbers.");
         return;
     }
+    // The run's table as it was can be put back from the status bar.
+    auto before = snapshot_table();
     set_table(pts);
     dataSource_ = "Pasted from the clipboard";
     dataRun_.reset();
+    if (!before.rows.empty()) {
+        Notice n;
+        n.text = "Pasted " + std::to_string(pts.size()) + " row" + (pts.size() == 1 ? "" : "s") + " into " +
+                 run_label(current_) + ".";
+        n.undo = [this, before = std::move(before)]() mutable { restore_table(std::move(before)); };
+        n.undoTooltip = "Put back the data the run had";
+        notice_ = std::move(n);
+    }
 }
 
 void App::open_table_file(const std::filesystem::path& path) {
@@ -318,6 +328,24 @@ void App::open_table_file(const std::filesystem::path& path) {
         n.undoTooltip = "Put back the data the run had";
         notice_ = std::move(n);
     }
+}
+
+void App::import_data_file(const std::filesystem::path& path, bool ask) {
+    const auto text = kin::read_text_file(path);
+    if (!text) {
+        error("Can't open " + path.filename().string() + ".", path.string());
+        return;
+    }
+    // One run (a column of concentrations and one of rates) goes into the
+    // run shown; anything else is a file of runs, or a saved analysis.
+    if (!kin::parse_project(*text).project && !kin::is_v351_spreadsheet(*text)) {
+        const auto table = kin::parse_run_table(*text, false);
+        if (table.file && table.file->runs.size() == 1) {
+            open_table_file(path);
+            return;
+        }
+    }
+    import_runs_file(path, ask);
 }
 
 void App::open_example(const kin::Example& e) {
@@ -1297,11 +1325,10 @@ void App::handle_file_results() {
         const std::filesystem::path path = path_from_utf8(r.path);
         settings_.set("lastDir", path.parent_path().string());
         switch (r.purpose) {
-            case FilePurpose::OpenTable: open_table_file(path); break;
             case FilePurpose::SaveTable: save_table(path); break;
             case FilePurpose::ImportSpreadsheet: import_spreadsheet(path); break;
             case FilePurpose::ImportMpa: import_mpa(path); break;
-            case FilePurpose::ImportRuns: import_runs_file(path); break;
+            case FilePurpose::ImportData: import_data_file(path); break;
             case FilePurpose::ExportRuns: export_runs(path); break;
             case FilePurpose::OpenAnalysis: open_analysis_file(path); break;
             case FilePurpose::SaveAnalysis: save_analysis(path); break;

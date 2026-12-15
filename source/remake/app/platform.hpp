@@ -19,14 +19,14 @@ struct SDL_Window;
 namespace app {
 
 // ImportSpreadsheet and ImportMpa are the classic interface's; the modern one
-// imports runs (ImportRuns) and exports them as a spreadsheet (ExportRuns).
+// imports data (ImportData: a table, or a file of runs) and exports runs as a
+// spreadsheet (ExportRuns).
 enum class FilePurpose {
-    OpenTable,
     SaveTable,
     ImportSpreadsheet,
     ImportMpa,
     ReportFile,
-    ImportRuns,
+    ImportData,
     ExportRuns,
     OpenAnalysis,
     SaveAnalysis,
@@ -45,6 +45,10 @@ constexpr bool kIsWeb =
 #endif
 
 void platform_init(SDL_Window* window);
+
+// The window's title bar in the app's theme, dark or light (Windows; the
+// other systems draw their own).
+void set_title_bar_dark(bool dark);
 
 void show_open_dialog(FilePurpose purpose, const std::string& defaultLocation);
 void show_save_dialog(FilePurpose purpose, const std::string& defaultLocation);

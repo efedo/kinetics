@@ -95,6 +95,7 @@ if(KINETICS_BUILD_APP)
         set_target_properties(kinetics PROPERTIES OUTPUT_NAME "Kinetics")
         if(WIN32)
             target_sources(kinetics PRIVATE source/remake/app/kinetics.rc)  # the program icon
+            target_link_libraries(kinetics PRIVATE dwmapi)  # the title bar in the app's theme
         endif()
         # Example data next to the executable, for File > Open example
         add_custom_command(TARGET kinetics POST_BUILD

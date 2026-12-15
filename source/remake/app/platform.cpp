@@ -57,7 +57,7 @@ std::string g_defaultLocation;  // must outlive the dialog
 
 // Filters must stay valid until the callback runs, so they are static.
 const SDL_DialogFileFilter kTableFilters[] = {{"Data tables (*.csv, *.txt)", "csv;txt"}, {"All files", "*"}};
-const SDL_DialogFileFilter kSpreadsheetFilters[] = {{"Spreadsheet files (*.csv, *.tsv, *.txt, *.prn)", "csv;tsv;txt;prn"},
+const SDL_DialogFileFilter kSpreadsheetFilters[] = {{"Data files (*.csv, *.tsv, *.txt, *.prn)", "csv;tsv;txt;prn"},
                                                     {"All files", "*"}};
 const SDL_DialogFileFilter kMpaFilters[] = {{"MPA output (*.txt, *.prn, *.dat)", "txt;prn;dat"}, {"All files", "*"}};
 const SDL_DialogFileFilter kReportFilters[] = {{"Reports (*.txt, *.prn, *.csv)", "txt;prn;csv"}, {"All files", "*"}};
@@ -66,10 +66,9 @@ const SDL_DialogFileFilter kRunsFilters[] = {{"Spreadsheet (*.csv)", "csv"}, {"A
 
 const SDL_DialogFileFilter* filters_for(FilePurpose p) {
     switch (p) {
-        case FilePurpose::OpenTable:
         case FilePurpose::SaveTable: return kTableFilters;
         case FilePurpose::ImportSpreadsheet:
-        case FilePurpose::ImportRuns: return kSpreadsheetFilters;
+        case FilePurpose::ImportData: return kSpreadsheetFilters;
         case FilePurpose::ExportRuns: return kRunsFilters;
         case FilePurpose::ImportMpa: return kMpaFilters;
         case FilePurpose::ReportFile: return kReportFilters;
@@ -88,7 +87,37 @@ void* encode(FilePurpose p) { return reinterpret_cast<void*>(static_cast<intptr_
 
 }  // namespace
 
-void platform_init(SDL_Window* window) { g_window = window; }
+#ifdef _WIN32
+// From dwmapi.h, without the rest of windows.h.
+extern "C" __declspec(dllimport) long __stdcall DwmSetWindowAttribute(void* hwnd, unsigned long attribute,
+                                                                      const void* value, unsigned long size);
+#endif
+
+namespace {
+
+bool g_darkTitleBar = true;
+
+void apply_title_bar() {
+#ifdef _WIN32
+    if (!g_window) return;
+    void* hwnd = SDL_GetPointerProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_WIN32_HWND_POINTER, nullptr);
+    if (!hwnd) return;
+    const int dark = g_darkTitleBar ? 1 : 0;  // a BOOL
+    DwmSetWindowAttribute(hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+#endif
+}
+
+}  // namespace
+
+void platform_init(SDL_Window* window) {
+    g_window = window;
+    apply_title_bar();
+}
+
+void set_title_bar_dark(bool dark) {
+    g_darkTitleBar = dark;
+    apply_title_bar();
+}
 
 void show_open_dialog(FilePurpose purpose, const std::string& defaultLocation) {
     g_defaultLocation = defaultLocation;
@@ -202,9 +231,8 @@ namespace {
 
 const char* accept_for(FilePurpose p) {
     switch (p) {
-        case FilePurpose::OpenTable: return ".csv,.txt,text/plain,text/csv";
         case FilePurpose::ImportSpreadsheet:
-        case FilePurpose::ImportRuns: return ".csv,.tsv,.txt,.prn,text/csv,text/plain";
+        case FilePurpose::ImportData: return ".csv,.tsv,.txt,.prn,text/csv,text/plain";
         case FilePurpose::OpenAnalysis: return ".kinetics,.txt,text/plain";
         case FilePurpose::ImportMpa: return ".txt,.prn,.dat,text/plain";
         default: return "";
@@ -227,6 +255,8 @@ void web_set_clipboard(ImGuiContext*, const char* text) {
 std::string storage_key(const std::filesystem::path& p) { return "kinetics:" + p.filename().string(); }
 
 }  // namespace
+
+void set_title_bar_dark(bool) {}  // the browser's own
 
 void platform_init(SDL_Window*) {
     ImGuiPlatformIO& pio = ImGui::GetPlatformIO();

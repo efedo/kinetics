@@ -240,6 +240,21 @@ void App::section_fold_heading(Section s, const char* title, bool& open, bool fi
     if (asked || (clicked && open)) ImGui::SetScrollHereY(0.0f);
 }
 
+void App::draw_equation_menu() {
+    // The groups of the Equation section's list, each under its heading, with
+    // v3.51's menu letters (and version 4's after them) as the shortcuts.
+    for (const auto& g : kGroups) {
+        ImGui::SeparatorText(g.title);
+        for (const auto& info : kEquations) {
+            const auto& m = kin::model_def(info.id);
+            if (m.family != g.a && m.family != g.b) continue;
+            const char shortcut[2] = {m.letter, '\0'};
+            if (ImGui::MenuItem(info.name, shortcut, m.id == model_) && m.id != model_) set_model(m.id);
+            item_tooltip(info.useWhen);
+        }
+    }
+}
+
 void App::draw_model_section() {
     section_fold_heading(Section::Equation, "Equation", equationOpen_);
     help_link(HelpId::Equation);
@@ -620,40 +635,31 @@ void App::draw_data_table() {
     const auto& def = kin::model_def(model_);
     const bool arrhenius = def.family == kin::Family::Arrhenius;
 
-    // The heading, with the table's buttons beside it.
     section_fold_heading(Section::Data, "Data", dataOpen_, true);
-    struct Btn {
-        const char* label;
-        const char* tip;
-    };
-    const Btn buttons[] = {{"Paste", "Paste two columns copied from a spreadsheet"},
-                           {"Open...", "Read a two-column data table into this run (Undo in the status bar)"},
-                           {"Save...", "Save this run's data as a comma-separated file"},
-                           {"Clear", "Empty the table. The status bar then offers Undo."}};
-    // Beside the heading while they fit (leaving room for the help link),
-    // then on the next line.
-    const float helpW = ImGui::CalcTextSize("(?)").x + ImGui::GetStyle().ItemSpacing.x * 2.0f;
-    for (int b = 0; b < 4; ++b) {
-        same_line_if_fits(button_width(buttons[b].label) + helpW);
-        if (ImGui::SmallButton(buttons[b].label)) {
-            switch (b) {
-            case 0: paste_table_from_clipboard(); break;
-            case 1: show_open_dialog(FilePurpose::OpenTable, default_dir()); break;
-            case 2:
-                show_save_dialog(FilePurpose::SaveTable,
-                                 tablePath_.empty() ? default_dir() + "data.csv" : tablePath_.string());
-                break;
-            default: clear_table(); break;
-            }
-        }
-        ImGui::SetItemTooltip("%s", buttons[b].tip);
-    }
     help_link(HelpId::Data);
     heading_gap();
 
     if (rows_.empty() || !rows_.back().x.empty() || !rows_.back().y.empty()) rows_.push_back({});
     if (!dataOpen_) return;
     draw_run_row();
+
+    // The table's own commands, as a row of icons above it.
+    const bool haveData = std::any_of(rows_.begin(), rows_.end(), [](const DataRow& r) {
+        return !r.x.empty() || !r.y.empty();
+    });
+    if (icon_button("##paste", Icon::Paste,
+                    "Paste two columns copied from a spreadsheet, in place of this run's data (Undo in the status bar)"))
+        paste_table_from_clipboard();
+    ImGui::SameLine();
+    if (icon_button("##open", Icon::Open, (std::string("Import data (File > Import data). ") + kImportDataTip).c_str()))
+        show_open_dialog(FilePurpose::ImportData, default_dir());
+    ImGui::SameLine();
+    ImGui::BeginDisabled(!haveData);
+    if (icon_button("##save", Icon::Save, "Save this run's data as a two-column CSV file"))
+        show_save_dialog(FilePurpose::SaveTable, tablePath_.empty() ? default_dir() + "data.csv" : tablePath_.string());
+    ImGui::SameLine();
+    if (icon_button("##clear", Icon::Clear, "Clear this run's data (Undo in the status bar)")) clear_table();
+    ImGui::EndDisabled();
 
     // After Fit (F5) with nothing to fit, say what to do here instead of in
     // an error box; the note goes once there are data.

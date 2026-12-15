@@ -2,9 +2,10 @@
 // the desktop and (built with Emscripten) the browser.
 //
 // Command line (desktop; all optional, handy for scripting and screenshots):
-//   --open <file>             open a data table into the run shown, or a saved
-//                             analysis (*.kinetics)
-//   --import <file>           import a spreadsheet file of runs
+//   --open <file>             read a data file as File > Import data does (two
+//                             columns into the run shown, a table of runs in
+//                             place of the runs), or open a saved analysis
+//   --import <file>           import a file of runs, whatever its columns
 //   --import-mpa <file>       import an MPA file (for the classic interface)
 //   --model <a..k>            choose the equation by its v3.51 menu letter
 //   --fit                     fit the table after loading
@@ -449,7 +450,7 @@ int main(int argc, char** argv) {
     if (!o.open.empty()) {
         const auto path = app::path_from_utf8(o.open);
         if (path.extension() == ".kinetics") c.app.open_analysis_file(path, false);
-        else c.app.open_table_file(path);
+        else c.app.import_data_file(path, false);  // as File > Import data
     }
     if (!o.import.empty()) c.app.import_runs_file(app::path_from_utf8(o.import), false);
     if (!o.importMpa.empty()) c.app.import_mpa(app::path_from_utf8(o.importMpa));  // for the classic interface
