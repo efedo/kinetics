@@ -13,6 +13,7 @@ import pathlib
 import numpy as np
 
 ROOT = pathlib.Path(__file__).resolve().parents[1] / "examples"
+# Checked at the end: they must still be there, since nothing here remakes them.
 KEPT = """
     substrate/michaelis_menten.csv substrate/substrate_inhibition.csv substrate/hill_runs.csv
     inhibitors/tight_binding.csv inhibition_kinds/mixed.csv two_substrates/ping_pong.csv
@@ -21,6 +22,8 @@ KEPT = """
     file_formats/spreadsheet_runs.txt file_formats/mpa_plate.txt
 """.split()
 
+# One generator for every file, so the order of the calls below matters: a new
+# file belongs at the end, or the files after it change.
 rng = np.random.default_rng(20261213)
 
 
@@ -32,6 +35,7 @@ def number(v, digits=4):
     return "0" if text in ("", "-0") else text
 
 
+# Rows of cells, joined with commas, with LF line ends on every system.
 def write(name, rows):
     path = ROOT / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -39,6 +43,7 @@ def write(name, rows):
     print("wrote", name)
 
 
+# One run: two quoted headings, then x and y.
 def table(name, xname, yname, x, y, digits=4):
     write(name, [[f'"{xname}"', f'"{yname}"']] + [[number(a), number(b, digits)] for a, b in zip(x, y)])
 
@@ -48,6 +53,7 @@ def runs(name, xname, names, x, ys, digits=4):
     write(name, [[xname, *names]] + [[number(a)] + [number(y[i], digits) for y in ys] for i, a in enumerate(x)])
 
 
+# Negative results are cut to 0.
 def noisy(y, fraction):
     """Errors of the same size everywhere: a fraction of the highest value."""
     y = np.asarray(y, float)
@@ -90,6 +96,7 @@ parameter = Km; fixed = 0; value = 0; min = 1e-06; max = 1e+06
 parameter = Vmax; fixed = 0; value = 0; min = 1e-06; max = 1e+06
 """
 for name, km, kcat in (("Wild type", 20, 50), ("Mutant A", 160, 45), ("Mutant B", 22, 2.5)):
+    # Vmax per minute: kcat per second times 60 s times [E]t.
     y = noisy(mm(s, km, kcat * 60 * 0.01), 0.012)
     text += f"\nrun = {name}\nfitted = 1\n" + "".join(f"{number(a)}, {number(b)}\n" for a, b in zip(s, y))
 (ROOT / "substrate/mutants.kinetics").write_text(text, encoding="utf-8", newline="\n")
@@ -119,6 +126,7 @@ levels = [0, 2, 5, 10]
 heads = [f"[I] = {i}" for i in levels]
 km, vmax = 2.0, 10.0
 grid = [(s, i) for i in levels]
+# Each heading "[I] = n" gives its run's level (core level_from_heading).
 for name, f in (("competitive", lambda x, i: vmax * x / (km * (1 + i / 3) + x)),
                 ("uncompetitive", lambda x, i: vmax * x / (km + x * (1 + i / 4))),
                 ("noncompetitive", lambda x, i: vmax * x / ((km + x) * (1 + i / 5)))):
@@ -181,7 +189,8 @@ table("second_look/wrong_equation.csv", "[S]", "v", s, noisy(12 * hill(s, 4, 2.5
 
 # ---- file formats ----------------------------------------------------------------------
 
-# substrate/hill_runs.csv on its side: a run in each row.
+# substrate/hill_runs.csv on its side: a run in each row. zip() stops at the
+# shortest row, but every row has all its commas (an empty cell included).
 rows = [line.split(",") for line in (ROOT / "substrate/hill_runs.csv").read_text(encoding="utf-8").split("\n") if line]
 write("file_formats/runs_in_rows.csv", [list(r) for r in zip(*rows)])
 

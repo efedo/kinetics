@@ -8,7 +8,17 @@
 // event loop and the browser's animation loop, with no threads.
 //
 // Arguments passed by reference stay valid because every task is awaited at
-// once by its caller, whose frame outlives it.
+// once by its caller, whose frame outlives it. (So await a Task in the
+// expression that makes it; never keep one to await later.)
+//
+// A Task owns its frame. The Task being awaited is a temporary in the
+// caller's suspended co_await, so destroying the top-level Task (Host::stop)
+// destroys the whole chain of suspended frames and their locals.
+//
+// A task that finishes hands control straight back to its caller (symmetric
+// transfer). Where the compiler does not make that a tail call (WebAssembly
+// without tail calls, unoptimised builds), each task that finishes without
+// suspending keeps its stack until the program next really suspends.
 
 #include <coroutine>
 #include <exception>
@@ -19,8 +29,11 @@ namespace classic {
 
 namespace detail {
 
+// Tasks start suspended and run when awaited; at the end they resume the
+// awaiting coroutine (none, for the top-level task: control returns to
+// whoever resumed it). The frame stays until its Task is destroyed.
 struct PromiseBase {
-    std::coroutine_handle<> continuation = std::noop_coroutine();
+    std::coroutine_handle<> continuation = std::noop_coroutine();  // the awaiting coroutine
 
     struct FinalAwaiter {
         bool await_ready() noexcept { return false; }
@@ -33,6 +46,7 @@ struct PromiseBase {
 
     std::suspend_always initial_suspend() noexcept { return {}; }
     FinalAwaiter final_suspend() noexcept { return {}; }
+    // Nothing called from a task may throw: an exception ends the app.
     void unhandled_exception() { std::terminate(); }
 };
 
@@ -60,11 +74,13 @@ public:
         if (h_) h_.destroy();
     }
 
+    // Awaiting runs the task at once, on this stack; it resumes `caller` when done.
     bool await_ready() const noexcept { return false; }
     std::coroutine_handle<> await_suspend(std::coroutine_handle<> caller) noexcept {
         h_.promise().continuation = caller;
         return h_;
     }
+    // The coroutine must have reached co_return (falling off the end leaves no value).
     T await_resume() { return std::move(*h_.promise().value); }
 
 private:

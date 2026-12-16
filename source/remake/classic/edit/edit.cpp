@@ -11,6 +11,8 @@ edit::edit(int l, int t, int r, int b, int c, const char* const* s, int soe, int
     if (top < 2 || bottom > 24 || right > 80 || left < 1) return;
     if ((numbering_system = ns) == LETTERS && max_n_values > 26) return;
 
+    // The columns share the width left of the 5-character row labels,
+    // spaced evenly.
     const int screen_width = right - left + 1 - 5;
     const int max_num_screen_cols = screen_width / (size_of_entry + 1);
     if (n_cols > max_num_screen_cols) num_screen_cols = max_num_screen_cols;
@@ -68,6 +70,8 @@ Task<int> edit::enter_values(float* const* v, int* npc, int data_entered, const 
         ans = 2;
         mess.print_screen();
         key = co_await process_commands(es);
+        // ans: 1 goes back to the grid ("Correct error"); 2 (columns equal,
+        // or "Ignore"), 0 (ESC) or -1 (Alt key) leaves.
         if (check_equal_entries) {
             for (int i = 2; i <= n_cols; i++)
                 if (n_per_col[i] != n_per_col[1]) {
@@ -101,6 +105,8 @@ void edit::show_screen(float* const* v, int* npc, int r, int c, int tr, int lc, 
     redraw_screen(es);
 }
 
+// The KEEP / START over window. Returns 1 (keep), 2 (every column emptied;
+// the values stay in the array), 0 (ESC) or -1 (Alt key).
 Task<int> edit::clear_data(int& ch, int& flag) {
     const int pos[] = {0, 0, 0};
     const char* const s[2] = {"KEEP previously entered values", "START over - erase all values"};
@@ -109,6 +115,9 @@ Task<int> edit::clear_data(int& ch, int& flag) {
     const int ans = co_await srw.get_single_response(1, ch);
     if (ans == 2) {
         for (int i = 1; i <= n_cols; i++) n_per_col[i] = 0;
+        // The cursor too: left where it was, the first value typed would go
+        // past the (now empty) columns' ends and be lost.
+        row = col = top_row = left_col = xvar = yvar = 1;
         flag = 1;
     }
     co_return ans;
@@ -120,6 +129,7 @@ void edit::display_column_headings() {
 
     title.blank_screen();
     title.put_str(2, 1, "#", BLACK);
+    // Columns c..b are shown: from left_col, or the last num_screen_cols.
     b = left_col + num_screen_cols - 1;
     if (b > n_cols) {
         b = n_cols;
@@ -137,6 +147,8 @@ void edit::display_column_headings() {
     title.print_screen();
 }
 
+// The editing loop: each pass edits the cell under the cursor, stores the
+// number typed, and moves. Returns ESC or the Alt key that ended it.
 Task<int> edit::process_commands(screen& es) {
     screen ins(70, 25, 73, 25, GREEN);
     screen no_ins(70, 25, 73, 25, BLACK);
@@ -146,6 +158,8 @@ Task<int> edit::process_commands(screen& es) {
     insert = ON;
     redraw_screen(es);
     for (;;) {
+        // flag_e: in, the cell holds a value for get_float to show; out, a
+        // number was typed (and is in temp).
         float temp;
         int flag_e;
         if (yvar <= n_per_col[xvar]) {
@@ -159,7 +173,8 @@ Task<int> edit::process_commands(screen& es) {
         else no_ins.print_screen();
         const int key = co_await es.get_float(c_pos[col], row, "", temp, size_of_entry, flag_e, YELLOW, WHITE);
         if (key == ESC || keystroke::is_alt(key)) co_return key;
-        // A number typed and then left with DEL, INS or TAB is dropped (v3.51).
+        // A number typed and then left with ESC, an Alt key, DEL, INS or TAB
+        // is dropped (v3.51).
         if (flag_e && (keystroke::is_direction(key) || key == RETURN)) {
             if (insert == ON) insert_a_number(temp, es);
             else replace_a_number(temp);
@@ -168,8 +183,12 @@ Task<int> edit::process_commands(screen& es) {
     }
 }
 
+// Acts on a key (DEL deletes the value, INS toggles insert mode, the others
+// move), then keeps the cursor in range and redraws if anything moved.
+// The row and column arithmetic here may leave them out of range;
+// check_row_cols puts them back.
 Task<void> edit::process_key_commands(int key, screen& es) {
-    int flag = 0;
+    int flag = 0;  // the view must be redrawn
 
     switch (key) {
         case DELETE_KEY:
@@ -195,6 +214,7 @@ Task<void> edit::process_key_commands(int key, screen& es) {
             [[fallthrough]];
         case CTL_PGDN:
         case END:
+            // The blank cell after the last value (the last value if full).
             row = n_per_col[xvar] + 1;
             if (n_per_col[xvar] == max_n_values) row--;
             top_row = row - num_screen_rows;
@@ -217,6 +237,7 @@ Task<void> edit::process_key_commands(int key, screen& es) {
         case PGDN:
             top_row += num_screen_rows;
             flag++;
+            // Past the end: the last page, with the cursor on its bottom row.
             if ((top_row + num_screen_rows > n_per_col[xvar] + 1) || (top_row + num_screen_rows > max_n_values)) {
                 row = num_screen_rows;
                 top_row = n_per_col[xvar] - num_screen_rows + 1;
@@ -233,6 +254,10 @@ Task<void> edit::process_key_commands(int key, screen& es) {
     if (moved || flag) redraw_screen(es);
 }
 
+// Scrolls to keep the cursor on screen and within the grid: at most
+// max_n_values rows, and no further than the blank cell after the column's
+// last value. Sets xvar and yvar. Returns non-zero if the view must be
+// redrawn.
 Task<int> edit::check_row_cols() {
     int flag = 0;
     screen mess(1, 25, 60, 25, BLACK);
@@ -297,6 +322,8 @@ Task<int> edit::check_row_cols() {
     co_return flag;
 }
 
+// Inserts at yvar, moving the values below it down. In a full column it
+// replaces the value instead (v3.51).
 void edit::insert_a_number(float number, screen& es) {
     if (n_per_col[xvar] < max_n_values) {
         n_per_col[xvar]++;
@@ -306,6 +333,8 @@ void edit::insert_a_number(float number, screen& es) {
     if (n_per_col[xvar] != yvar) redraw_screen(es);
 }
 
+// On the blank cell after the last value the count is not raised, so the
+// number is not kept (v3.51).
 void edit::replace_a_number(float number) { value[xvar][yvar] = number; }
 
 void edit::delete_a_number() {
@@ -326,6 +355,7 @@ void edit::clear_edit_block(screen& es) {
     es.print_screen();
 }
 
+// The headings, the row labels and the values shown.
 void edit::redraw_screen(screen& es) {
     static const char ns[] = " ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 

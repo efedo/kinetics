@@ -17,6 +17,7 @@ set(SDL_TESTS OFF CACHE BOOL "" FORCE)
 set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
 
+# EXCLUDE_FROM_ALL: only the SDL targets this project links are built.
 FetchContent_Declare(SDL3
     URL      https://github.com/libsdl-org/SDL/releases/download/release-3.4.18/SDL3-3.4.18.tar.gz
     URL_HASH SHA256=9c75cf16330322c217dedd2e0609f1124f1b54b8633e763467b4684d0f4334a3
@@ -39,6 +40,7 @@ FetchContent_Declare(implot
 
 FetchContent_MakeAvailable(SDL3 imgui implot)
 
+# Whichever name SDL's build gives the library (static, as set above).
 if(TARGET SDL3::SDL3-static)
     set(KINETICS_SDL_TARGET SDL3::SDL3-static)
 else()

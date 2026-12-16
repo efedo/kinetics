@@ -34,7 +34,7 @@ enum class FilePurpose {
 
 struct FileDialogResult {
     FilePurpose purpose;
-    std::string path;
+    std::string path;  // UTF-8 (app::path_from_utf8 makes it a path)
 };
 
 constexpr bool kIsWeb =
@@ -44,15 +44,25 @@ constexpr bool kIsWeb =
     false;
 #endif
 
+// After the ImGui SDL backend's init: the web build replaces its clipboard
+// functions.
 void platform_init(SDL_Window* window);
 
 // The window's title bar in the app's theme, dark or light (Windows; the
 // other systems draw their own).
 void set_title_bar_dark(bool dark);
 
+// The answer comes later through take_file_dialog_results(); none if the
+// dialog is cancelled. defaultLocation is UTF-8, a folder ending in '/' or
+// a file name to suggest (the web only uses the name, for saving).
 void show_open_dialog(FilePurpose purpose, const std::string& defaultLocation);
+// The web has no save dialog: the answer, a path under /downloads, is
+// queued at once.
 void show_save_dialog(FilePurpose purpose, const std::string& defaultLocation);
+// Every answer queued since the last call, whatever its purpose (thread-safe).
 std::vector<FileDialogResult> take_file_dialog_results();
+// The first result for `purpose` only, leaving the others queued.
+std::optional<FileDialogResult> take_file_dialog_result(FilePurpose purpose);
 
 // Call after writing a file chosen with show_save_dialog. On the web this
 // downloads it; on the desktop it does nothing.

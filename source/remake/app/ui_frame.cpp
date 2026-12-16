@@ -15,6 +15,7 @@
 namespace app {
 namespace {
 
+// A step's state: Pending is dim, Ready an accent ring, Done/Warn/Bad a filled circle.
 enum class StepState { Pending, Ready, Done, Warn, Bad };
 
 ImVec4 step_colour(StepState s) {
@@ -86,6 +87,7 @@ void step_chevron() {
     ImGui::SameLine(0.0f, 0.0f);
 }
 
+// The Results step's label and state, from the worst line of the fit's verdict.
 StepState verdict_state(const kin::Analysis& a, std::string& label) {
     switch (worst_level(fit_verdict(a))) {
     case VerdictLevel::Good: label = "Results: good fit"; return StepState::Done;
@@ -102,9 +104,12 @@ StepState verdict_state(const kin::Analysis& a, std::string& label) {
 // ===========================================================================
 
 bool App::frame() {
+    // File dialog results (queued by SDL's callbacks on another thread) and
+    // shortcuts are handled before any window, so the frame shows their effect.
     handle_file_results();
     handle_shortcuts();
-    // The point the graph found under the mouse last frame, for the table.
+    // The point the graph found under the mouse last frame, for the table
+    // (drawn before the graph, so it lags a frame).
     hoveredPoint_ = std::exchange(hoverNext_, -1);
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
@@ -112,6 +117,7 @@ bool App::frame() {
     if (std::exchange(firstFrame_, false) && vp->WorkSize.y < fs * 41.0f)
         fitOpen_ = false;  // a short window keeps the fit settings folded
 
+    // The main window fills the viewport above the status bar, a window of its own.
     const float statusH = ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y * 2.0f;
     ImGui::SetNextWindowPos(vp->WorkPos);
     ImGui::SetNextWindowSize(ImVec2(vp->WorkSize.x, std::max(vp->WorkSize.y - statusH, fs * 10.0f)));
@@ -129,6 +135,8 @@ bool App::frame() {
     ImGui::End();
 
     draw_status_bar(statusH);
+    // Outside every window: the dialogs' OpenPopup and BeginPopupModal calls
+    // must share this (root) ID stack.
     draw_dialogs();
     draw_help_window();
     return !quit_;
@@ -152,6 +160,8 @@ void App::draw_panels(const ImVec2& size) {
     if (ImGui::BeginChild("##left", ImVec2(leftW, size.y), panel)) draw_left_panel();
     ImGui::EndChild();
 
+    // The splitter. Dragging stores the width back in font heights, clamped as
+    // the layout is (a narrow window may still show it narrower).
     ImGui::SameLine(0.0f, 0.0f);
     const ImVec2 p = ImGui::GetCursorScreenPos();
     ImGui::InvisibleButton("##split", ImVec2(splitW, size.y));
@@ -182,6 +192,8 @@ void App::draw_panels(const ImVec2& size) {
 // Step strip, status bar
 // ===========================================================================
 
+// Every step's label and state are worked out afresh each frame from the
+// session, for the run shown.
 void App::draw_step_strip() {
     int invalid = 0;
     const size_t n = kin::clean_data(table_points(&invalid)).size();
@@ -344,6 +356,7 @@ void App::draw_status_bar(float height) {
                 dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), ink, 1.5f);
             }
             ImGui::SetItemTooltip("Close this message");
+            // The message goes before the undo runs, which may post one of its own.
             if (undo) {
                 auto putBack = std::move(notice_->undo);
                 notice_.reset();
@@ -357,7 +370,7 @@ void App::draw_status_bar(float height) {
             const size_t n = kin::clean_data(table_points()).size();
             where += n == 0 ? std::string("No data yet")
                             : dataSource_ + ", " + std::to_string(n) + " point" + (n == 1 ? "" : "s");
-            if (!analysisPath_.empty()) where = analysisPath_.filename().string() + " \xC2\xB7 " + where;
+            if (!analysisPath_.empty()) where = path_to_utf8(analysisPath_.filename()) + " \xC2\xB7 " + where;
             const std::string whereShown = fit_text(where, avail);
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("%s", whereShown.c_str());
@@ -404,8 +417,9 @@ void App::draw_example_menu() {
 
 void App::draw_menu_bar() {
     if (!ImGui::BeginMenuBar()) return;
-    const bool haveFit = analysis_.has_value();
-    const bool haveReport = any_results();
+    const bool haveFit = analysis_.has_value();  // the run shown has results
+    const bool haveReport = any_results();       // some run has
+    // The shortcuts shown here are handled in handle_shortcuts (Ctrl+F12 in main.cpp).
 
     // File: the analysis as a whole (its runs, equation and options), and
     // the report, which is today's print-out. The run shown's own data is
@@ -421,8 +435,10 @@ void App::draw_menu_bar() {
         // the classic interface).
         if (ImGui::MenuItem("Import data...")) show_open_dialog(FilePurpose::ImportData, default_dir());
         item_tooltip(kImportDataTip);
-        if (ImGui::MenuItem("Export runs to CSV..."))
-            show_save_dialog(FilePurpose::ExportRuns, default_dir() + (runsFile_.empty() ? std::string("runs") : runsFile_.stem().string()) + ".csv");
+        if (ImGui::MenuItem("Export runs to CSV...")) {
+            const std::string stem = runsFile_.empty() ? std::string("runs") : path_to_utf8(runsFile_.stem());
+            show_save_dialog(FilePurpose::ExportRuns, default_dir() + stem + ".csv");
+        }
         ImGui::SetItemTooltip("Every run's data in one CSV file, a run in each column, for a spreadsheet");
         ImGui::Separator();
         draw_example_menu();
@@ -451,7 +467,8 @@ void App::draw_menu_bar() {
         if (ImGui::MenuItem("Paste data from clipboard")) paste_table_from_clipboard();
         ImGui::SetItemTooltip("Two columns copied from a spreadsheet, in place of this run's data");
         if (ImGui::MenuItem("Save data to a file..."))
-            show_save_dialog(FilePurpose::SaveTable, tablePath_.empty() ? default_dir() + "data.csv" : tablePath_.string());
+            show_save_dialog(FilePurpose::SaveTable,
+                             tablePath_.empty() ? default_dir() + "data.csv" : path_to_utf8(tablePath_));
         ImGui::SetItemTooltip("This run's data as a two-column CSV file");
         if (ImGui::MenuItem("Sort data")) sort_table();
         if (ImGui::MenuItem("Clear data")) clear_table();
@@ -469,11 +486,12 @@ void App::draw_menu_bar() {
         ImGui::Separator();
         // To find X, type a Y: each puts the cursor in the Calculate box's
         // field for the value given.
-        if (ImGui::MenuItem(("Find " + xName + " for a given " + yName + "...").c_str(), "Alt+X", false, haveFit)) {
+        const bool calcBox = haveFit && !kin::uses_level(analysis_->model());  // runs fitted together have none
+        if (ImGui::MenuItem(("Find " + xName + " for a given " + yName + "...").c_str(), "Alt+X", false, calcBox)) {
             requestedTab_ = Tab::Results;
             focusCalcY_ = true;
         }
-        if (ImGui::MenuItem(("Find " + yName + " for a given " + xName + "...").c_str(), "Alt+Y", false, haveFit)) {
+        if (ImGui::MenuItem(("Find " + yName + " for a given " + xName + "...").c_str(), "Alt+Y", false, calcBox)) {
             requestedTab_ = Tab::Results;
             focusCalcX_ = true;
         }
@@ -564,9 +582,18 @@ void App::draw_menu_bar() {
     ImGui::EndMenuBar();
 }
 
+// Global routes: they act whatever window has focus, and also under a modal
+// popup. While a text field is active ImGui drops Alt+letter chords (they may
+// type a character), so Alt shortcuts wait; Ctrl chords and F-keys still fire.
 void App::handle_shortcuts() {
     using namespace ImGui;
+    // Not behind a dialog ("Replace the data?" and the like) or an open menu
+    // or list: RouteGlobal itself does not stop at a modal.
+    if (IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
     constexpr ImGuiInputFlags g = ImGuiInputFlags_RouteGlobal;
+    // Alt+X and Alt+Y go to the Calculate box, which only a curve of one
+    // variable has; set otherwise, the request would wait for a later fit.
+    const bool calcBox = analysis_ && !kin::uses_level(analysis_->model());
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_Q, g) && !kIsWeb) quit_ = true;
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_O, g)) show_report_options();
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_P, g)) write_report();
@@ -578,17 +605,17 @@ void App::handle_shortcuts() {
         fit_all_runs();
     }
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_W, g)) requestedTab_ = Tab::Runs;
-    if (Shortcut(ImGuiMod_Alt | ImGuiKey_X, g)) {
+    if (Shortcut(ImGuiMod_Alt | ImGuiKey_X, g) && calcBox) {
         requestedTab_ = Tab::Results;
         focusCalcY_ = true;
     }
-    if (Shortcut(ImGuiMod_Alt | ImGuiKey_Y, g)) {
+    if (Shortcut(ImGuiMod_Alt | ImGuiKey_Y, g) && calcBox) {
         requestedTab_ = Tab::Results;
         focusCalcX_ = true;
     }
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_L, g) && any_results()) requestedTab_ = Tab::Results;
-    if (Shortcut(ImGuiMod_Alt | ImGuiKey_G, g)) show_window("graph");
-    if (Shortcut(ImGuiMod_Alt | ImGuiKey_I, g)) show_window("residuals");
+    if (Shortcut(ImGuiMod_Alt | ImGuiKey_G, g) && analysis_) show_window("graph");
+    if (Shortcut(ImGuiMod_Alt | ImGuiKey_I, g) && analysis_) show_window("residuals");
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_H, g) || Shortcut(ImGuiKey_F1, g)) open_help(HelpId::GettingStarted);
     if (Shortcut(ImGuiMod_Ctrl | ImGuiKey_N, g)) new_analysis();
     if (Shortcut(ImGuiMod_Ctrl | ImGuiKey_O, g)) show_open_dialog(FilePurpose::OpenAnalysis, default_dir());

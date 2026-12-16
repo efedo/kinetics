@@ -14,7 +14,8 @@ namespace {
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr const char* kTitle = "Kinetics analysis";
 
-// Every digit, so that the values read back are the values saved.
+// Every digit, so that the values read back are the values saved. NaN is an
+// empty cell; infinities are "inf" and "-inf", which strtod reads back.
 std::string number(double v) {
     if (std::isnan(v)) return {};
     if (std::isinf(v)) return v > 0 ? "inf" : "-inf";
@@ -36,6 +37,7 @@ std::string one_line(const std::string& s) {
     return out;
 }
 
+// The whole (trimmed) text as a number; strtod also accepts "inf" and "nan".
 std::optional<double> to_number(std::string_view s) {
     s = trim(s);
     if (s.empty()) return std::nullopt;
@@ -46,13 +48,15 @@ std::optional<double> to_number(std::string_view s) {
     return v;
 }
 
+// A number within int range, truncated toward zero ("2.5" is 2).
 std::optional<int> to_int(std::string_view s) {
     const auto v = to_number(s);
     if (!v || !(std::fabs(*v) < 1e9)) return std::nullopt;
     return static_cast<int>(*v);
 }
 
-// "key = value", or nothing for a line without '='.
+// "key = value", or nothing for a line without '='. The key is lower-cased
+// and split at the first '=', so a value (a run's name) may hold '='.
 bool split_key(std::string_view line, std::string& key, std::string_view& value) {
     const size_t eq = line.find('=');
     if (eq == std::string_view::npos) return false;
@@ -64,8 +68,11 @@ bool split_key(std::string_view line, std::string& key, std::string_view& value)
 
 }  // namespace
 
+// The settings first, then the runs: parse_project reads settings only
+// before the first "run =" line.
 std::string format_project(const Project& p) {
     const auto& def = model_def(p.model);
+    // Format 2 when an older version would fit the file differently (see project.hpp).
     const bool v4 = !in_v351(p.model) || p.weighting != Weighting::None;
     std::string s = std::string(kTitle) + (v4 ? "\nformat = 2\n" : "\nformat = 1\n");
     s += "equation = " + std::string(1, def.letter) + "\n";
@@ -118,7 +125,16 @@ ProjectParse parse_project(std::string_view text) {
     ++i;
 
     Project p;
-    std::vector<std::pair<std::string, ParamSetting>> params;
+    // The parameters as named in the file; matched to the equation after the
+    // loop, since the equation line may come after them.
+    // A parameter line's fields; one left out keeps the equation's default.
+    struct ParamLine {
+        std::optional<bool> fixed;
+        std::optional<double> value, min, max;
+    };
+    std::vector<std::pair<std::string, ParamLine>> params;
+    // The run being read: after the first "run =" line, only a run's own
+    // keys (fitted, level) and its points are read; other settings are ignored.
     ProjectRun* run = nullptr;
     for (; i < lines.size(); ++i) {
         const auto line = trim(lines[i]);
@@ -169,9 +185,10 @@ ProjectParse parse_project(std::string_view text) {
             } else if (key == "y unit") {
                 p.yUnit = std::string(value);
             } else if (key == "parameter") {
-                // "Km; fixed = 0; value = 0; min = 0; max = 1e+30"
+                // "Km; fixed = 0; value = 0; min = 0; max = 1e+30". A field left
+                // out keeps the equation's default (applied below).
                 std::string name;
-                ParamSetting q;
+                ParamLine q;
                 size_t start = 0;
                 bool first = true;
                 while (start <= value.size()) {
@@ -187,9 +204,9 @@ ProjectParse parse_project(std::string_view text) {
                         if (split_key(field, k, v)) {
                             const auto num = to_number(v);
                             if (k == "fixed") q.fixed = num.value_or(0.0) != 0.0;
-                            else if (k == "value") q.value = num.value_or(0.0);
-                            else if (k == "min") q.min = num.value_or(0.0);
-                            else if (k == "max") q.max = num.value_or(0.0);
+                            else if (k == "value") q.value = num;
+                            else if (k == "min") q.min = num;
+                            else if (k == "max") q.max = num;
                         }
                     }
                     start = semi + 1;
@@ -217,7 +234,14 @@ ProjectParse parse_project(std::string_view text) {
     bool match = params.size() == def.params.size();
     for (size_t j = 0; match && j < params.size(); ++j) match = params[j].first == def.params[j].name;
     if (match)
-        for (size_t j = 0; j < params.size(); ++j) p.params[j] = params[j].second;
+        for (size_t j = 0; j < params.size(); ++j) {
+            auto& d = p.params[j];
+            const auto& q = params[j].second;
+            if (q.fixed) d.fixed = *q.fixed;
+            if (q.value) d.value = *q.value;
+            if (q.min) d.min = *q.min;
+            if (q.max) d.max = *q.max;
+        }
     if (p.runs.empty()) p.runs.push_back(ProjectRun{"Run 1", {}, false, std::nullopt});
     out.project = std::move(p);
     return out;

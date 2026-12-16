@@ -16,6 +16,8 @@ constexpr ImVec4 rgb(unsigned v, float a = 1.0f) {
 
 constexpr ImVec4 with_alpha(ImVec4 c, float a) { return ImVec4(c.x, c.y, c.z, a); }
 
+// One colour scheme. The constants below are aggregate-initialised in this
+// member order.
 struct Scheme {
     bool dark;
     Palette p;
@@ -199,8 +201,8 @@ const Preset& preset(StyleChoice s) {
 // Follow the system's light or dark setting unless the user picks one.
 ThemeChoice g_choice = ThemeChoice::System;
 StyleChoice g_style = StyleChoice::Default;
-float g_scale = 1.0f;
-const Scheme* g_scheme = &kSoftDark;
+float g_scale = 1.0f;                 // the display scale given to init_style
+const Scheme* g_scheme = &kSoftDark;  // the scheme in use (palette() before init_style gets this one)
 
 const Scheme& resolve(ThemeChoice choice) {
     const Preset& p = preset(g_style);
@@ -314,6 +316,9 @@ void set_imgui_colours(const Scheme& s) {
     c[ImGuiCol_ModalWindowDimBg] = s.modalDim;
 }
 
+// Over ImPlot's own scheme, where most colours are IMPLOT_AUTO_COL. ui_plot.cpp
+// fades AxisText, AxisGrid, AxisTick, LegendText, PlotBorder and InlayText for
+// out-of-date results, so those must stay explicit colours.
 void set_implot_colours(const Scheme& s) {
     ImVec4* c = ImPlot::GetStyle().Colors;
     const ImVec4 none(0.0f, 0.0f, 0.0f, 0.0f);
@@ -352,7 +357,8 @@ void apply(const Scheme& s) {
 }
 
 // The style's sizes, scaled for the display. The text size (FontScaleMain)
-// and the font size are kept.
+// and the font size are kept. The style is built afresh, so every other field,
+// the colours included, goes back to ImGui's default: apply() must follow.
 void apply_metrics() {
     ImGuiStyle& cur = ImGui::GetStyle();
     const float fontMain = cur.FontScaleMain, fontBase = cur.FontSizeBase;
@@ -367,7 +373,7 @@ void apply_metrics() {
     // Scroll bars half as wide again as the style's own, to be easier to see
     // and to catch.
     constexpr float kScrollbarWidth = 1.5f;
-    s.ScrollbarRounding = m.scrollbarSize * kScrollbarWidth;
+    s.ScrollbarRounding = m.scrollbarSize * kScrollbarWidth;  // fully round ends
     s.FramePadding = m.framePadding;
     s.ItemSpacing = m.itemSpacing;
     s.CellPadding = m.cellPadding;
@@ -452,6 +458,7 @@ ImVec4 bar_colour() { return g_scheme->menuBg; }
 
 bool primary_button(const char* label, const ImVec2& size) {
     const Scheme& s = *g_scheme;
+    // The border matches the fill, so styles with frame borders show none.
     ImGui::PushStyleColor(ImGuiCol_Button, s.accentFill);
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered, s.accentFillHover);
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, s.accentFillActive);

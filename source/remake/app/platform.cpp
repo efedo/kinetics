@@ -16,9 +16,10 @@
 namespace app {
 namespace {
 
+// The queue between the dialogs' callbacks (on any thread) and the UI thread.
 std::mutex g_mutex;
 std::vector<FileDialogResult> g_results;
-std::optional<std::string> g_paste;
+std::optional<std::string> g_paste;  // web: text read for Paste data, until taken
 
 void push_result(FilePurpose purpose, std::string path) {
     std::lock_guard lock(g_mutex);
@@ -32,6 +33,17 @@ std::vector<FileDialogResult> take_file_dialog_results() {
     std::vector<FileDialogResult> out;
     out.swap(g_results);
     return out;
+}
+
+std::optional<FileDialogResult> take_file_dialog_result(FilePurpose purpose) {
+    std::lock_guard lock(g_mutex);
+    for (auto it = g_results.begin(); it != g_results.end(); ++it)
+        if (it->purpose == purpose) {
+            auto r = std::move(*it);
+            g_results.erase(it);
+            return r;
+        }
+    return std::nullopt;
 }
 
 std::optional<std::string> take_clipboard_text() {
@@ -53,7 +65,9 @@ bool platform_has_pending() {
 namespace {
 
 SDL_Window* g_window = nullptr;
-std::string g_defaultLocation;  // must outlive the dialog
+// Must outlive the dialog. One for all dialogs: opening another while one
+// is open (possible where SDL's dialogs are not modal) overwrites it.
+std::string g_defaultLocation;
 
 // Filters must stay valid until the callback runs, so they are static.
 const SDL_DialogFileFilter kTableFilters[] = {{"Data tables (*.csv, *.txt)", "csv;txt"}, {"All files", "*"}};
@@ -78,11 +92,14 @@ const SDL_DialogFileFilter* filters_for(FilePurpose p) {
     return kTableFilters;
 }
 
+// SDL's callback, on whatever thread SDL chooses (or at once, on failure):
+// it only queues the UTF-8 path, which SDL frees on return.
 void SDLCALL on_dialog(void* userdata, const char* const* filelist, int /*filter*/) {
     if (!filelist || !filelist[0]) return;  // cancelled or error
     push_result(static_cast<FilePurpose>(reinterpret_cast<intptr_t>(userdata)), filelist[0]);
 }
 
+// The purpose travels as the callback's userdata pointer.
 void* encode(FilePurpose p) { return reinterpret_cast<void*>(static_cast<intptr_t>(p)); }
 
 }  // namespace
@@ -95,7 +112,7 @@ extern "C" __declspec(dllimport) long __stdcall DwmSetWindowAttribute(void* hwnd
 
 namespace {
 
-bool g_darkTitleBar = true;
+bool g_darkTitleBar = true;  // remembered until the window exists (platform_init)
 
 void apply_title_bar() {
 #ifdef _WIN32
@@ -133,6 +150,7 @@ void show_save_dialog(FilePurpose purpose, const std::string& defaultLocation) {
 
 void file_written(const std::filesystem::path&) {}
 
+// Through ImGui's backend, i.e. SDL's clipboard (UTF-8).
 std::optional<std::string> request_clipboard_text() {
     const char* t = ImGui::GetClipboardText();
     return std::string(t ? t : "");
@@ -145,17 +163,22 @@ void restore_persisted_file(const std::filesystem::path&) {}
 // ===========================================================================
 // Web: HTML file input, browser downloads, async clipboard, localStorage
 // ===========================================================================
+// Everything here runs on the browser's one thread: the JavaScript callbacks
+// come between frames.
 namespace {
 std::string g_clipCache;  // last text copied in the app or read from the browser
 }  // namespace
 
 extern "C" {
 
+// Called by js_open_file with the file's path in the in-memory file system.
 EMSCRIPTEN_KEEPALIVE void kinetics_web_file_chosen(int purpose, const char* path) {
     push_result(static_cast<FilePurpose>(purpose), path ? path : "");
 }
 
 // forPaste: 1 when requested by "Paste data", 0 for a background refresh.
+// text is null when the browser refused or had no text; Paste data then gets
+// "", which App::apply_pasted_text explains.
 EMSCRIPTEN_KEEPALIVE void kinetics_web_clipboard(int forPaste, const char* text) {
     std::lock_guard lock(g_mutex);
     if (text) g_clipCache = text;
@@ -166,7 +189,9 @@ EMSCRIPTEN_KEEPALIVE void kinetics_web_clipboard(int forPaste, const char* text)
 
 EM_JS_DEPS(kinetics_platform, "$stringToNewUTF8,$UTF8ToString");
 
-// The file is read into the in-memory file system under /uploads.
+// The file is read into the in-memory file system under /uploads (a file of
+// the same name is replaced). Nothing is queued if the picker is cancelled,
+// and the hidden input is then left in the page.
 EM_JS(void, js_open_file, (int purpose, const char* accept), {
     const input = document.createElement('input');
     input.type = 'file';
@@ -189,6 +214,7 @@ EM_JS(void, js_open_file, (int purpose, const char* accept), {
     input.click();
 });
 
+// Offers the file in the in-memory file system as a download named `name`.
 EM_JS(void, js_download, (const char* path, const char* name), {
     const data = FS.readFile(UTF8ToString(path));
     const url = URL.createObjectURL(new Blob([data], { type: 'text/plain' }));
@@ -200,6 +226,7 @@ EM_JS(void, js_download, (const char* path, const char* name), {
     setTimeout(() => { URL.revokeObjectURL(url); a.remove(); }, 5000);
 });
 
+// Asynchronous: the text arrives through kinetics_web_clipboard.
 EM_JS(void, js_read_clipboard, (int forPaste), {
     const done = (text) => {
         if (text === null) { _kinetics_web_clipboard(forPaste, 0); return; }
@@ -216,6 +243,7 @@ EM_JS(void, js_write_clipboard, (const char* text), {
         navigator.clipboard.writeText(UTF8ToString(text)).catch(() => {});
 });
 
+// The value in malloc'd memory for the caller to free, or null.
 EM_JS(char*, js_storage_get, (const char* key), {
     try {
         const v = localStorage.getItem(UTF8ToString(key));
@@ -229,6 +257,7 @@ EM_JS(void, js_storage_set, (const char* key, const char* value), {
 
 namespace {
 
+// The file picker's accept list; saving purposes never open it.
 const char* accept_for(FilePurpose p) {
     switch (p) {
         case FilePurpose::ImportSpreadsheet:
@@ -241,7 +270,8 @@ const char* accept_for(FilePurpose p) {
 
 // Text copied inside the app is kept and also sent to the system clipboard.
 // Pasting with Ctrl+V uses the last known text and refreshes it from the
-// browser in the background (reading the clipboard is asynchronous).
+// browser in the background (reading the clipboard is asynchronous), so
+// text copied in another program pastes from the second Ctrl+V on.
 const char* web_get_clipboard(ImGuiContext*) {
     js_read_clipboard(0);
     return g_clipCache.c_str();
@@ -252,6 +282,7 @@ void web_set_clipboard(ImGuiContext*, const char* text) {
     js_write_clipboard(g_clipCache.c_str());
 }
 
+// localStorage keys go by file name alone ("kinetics:kinetics.ini").
 std::string storage_key(const std::filesystem::path& p) { return "kinetics:" + p.filename().string(); }
 
 }  // namespace

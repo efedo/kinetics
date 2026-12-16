@@ -106,3 +106,15 @@ TEST_CASE(run_table_round_trip, "import: runs saved as a spreadsheet read back, 
     // Nothing to write but the headings.
     CHECK(format_run_table({}, "x") == "x\n");
 }
+
+// A hand-written parameter line that leaves fields out keeps the equation's
+// defaults for them (not 0, which as a lower bound would allow Km = 0).
+TEST_CASE(project_parameter_defaults, "project: fields left out of a parameter line keep the equation's defaults") {
+    const auto r =
+        parse_project("Kinetics analysis\nequation = a\nparameter = Km; value = 3\nparameter = Vmax; fixed = 1\n");
+    CHECK(r.project.has_value());
+    const auto d = default_param_settings(ModelId::MichaelisMenten);
+    const auto& p = r.project->params;
+    CHECK(p[0].value == 3.0 && p[0].min == d[0].min && p[0].max == d[0].max && !p[0].fixed);
+    CHECK(p[1].fixed && p[1].value == d[1].value && p[1].min == d[1].min);
+}

@@ -40,8 +40,8 @@ PlotOptions default_plot_options(PlotType type, ModelId model);
 
 struct PlotData {
     std::string xLabel, yLabel;
-    std::vector<double> px, py;   // transformed data (NaN where undefined)
-    std::vector<int> labels;      // 1-based point numbers
+    std::vector<double> px, py;   // transformed data, one per Analysis::data point (NaN where undefined)
+    std::vector<int> labels;      // 1-based point numbers, in Analysis::data's sorted order
     std::vector<double> cx, cy;   // fitted curve; NaN separates segments
     // With an equation that has a second variable: each point's level, and
     // a fitted curve for each level, in order of level (cx and cy are then
@@ -58,6 +58,8 @@ struct PlotData {
     double xmin = 0, xmax = 1, ymin = 0, ymax = 1;
 };
 
+// The data transformed for `type`, the fitted curve sampled across the X
+// range (widened as `options` ask), and the padded axis extents.
 PlotData make_plot(const Analysis& analysis, PlotType type, const PlotOptions& options);
 
 // A point given in the data's units (x, y) in the plot's coordinates, as

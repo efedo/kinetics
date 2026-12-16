@@ -19,7 +19,8 @@ namespace {
 bool defined(float v) { return v < 1e9; }
 
 // A float-to-int cast as v3.51 did it (truncation), kept within a range
-// that cannot overflow.
+// that cannot overflow (NaN gives -limit). Pixel coordinates use the
+// default; line() skips a line that reaches that far.
 int to_int(double v, double limit = 1e6) {
     if (!(v > -limit)) return static_cast<int>(-limit);
     if (v > limit) return static_cast<int>(limit);
@@ -30,6 +31,7 @@ int to_int(double v, double limit = 1e6) {
 // UTF-8.
 void text_xy(int x, int y, const char* utf8) { outtextxy(x, y, cp437(utf8).c_str()); }
 
+// v3.51's display mode as the core's plot options.
 kin::PlotOptions plot_options(int origin, int txal, int tyal) {
     kin::PlotOptions o;
     o.includeOrigin = origin != 0;
@@ -51,6 +53,8 @@ float plot_value(double v) {
     return static_cast<float>(v);
 }
 
+// v3.51 set these at the top of each plot function: 106..532 by 56..338 on
+// the 640x480 screen.
 void plot::set_frame() {
     left = 4 * getmaxx() / 24;
     right = 20 * getmaxx() / 24;
@@ -157,6 +161,9 @@ Task<void> plot::residual_plot(const float* yhat, const float* resid, int num) {
     closegraph();
 }
 
+// Each axis crosses the other at 0 if the range includes it, else at the
+// end nearest 0. Ticks every step, labelled in units of the scaling factor
+// (the 1% added stops 2.9999 printing as 2).
 void plot::draw_axes() {
     int xc, yc;
     float i;
@@ -195,6 +202,7 @@ void plot::draw_axes() {
     }
 }
 
+// Each defined point is drawn as its number.
 void plot::plot_points(int num, const float* x_point, const float* y_point) {
     char s[20];
 
@@ -208,6 +216,9 @@ void plot::plot_points(int num, const float* x_point, const float* y_point) {
     }
 }
 
+// Linear maps of [min_plot, max_plot] onto the frame (y upwards).
+// get_min_max_plot() makes max_plot > min_plot, short of float rounding
+// (to_int then clamps the result).
 int plot::y_coord(float z) {
     const float bmt = static_cast<float>(bottom - top);
     const float a = static_cast<float>(bmt * (1.0 - (z - ymin_plot) / (ymax_plot - ymin_plot)));
@@ -226,6 +237,8 @@ void plot::draw_straight_line(float x1, float y1, float x2, float y2) {
 
 // v3.51 joined each defined point to the next defined one, skipping any
 // undefined points in between.
+// (The core marks breaks in its curve with NaN, here 1e10; they are joined
+// across too, as v3.51 joined its undefined points.)
 void plot::draw_curve(const std::vector<float>& x_line, const std::vector<float>& y_line) {
     const int n = static_cast<int>(x_line.size()) - 1;
     int i = 1, j = 0;  // v3.51 left j uninitialised when point 1 was undefined
@@ -290,6 +303,7 @@ void plot::calculate_xy_line(const std::vector<double>& cx, const std::vector<do
     }
 }
 
+// The extent of the defined points, widened to take in (0, 0) when origin.
 void plot::get_min_max_point(int num, const float* xp, const float* yp, int origin) {
     int i;
 
@@ -320,6 +334,8 @@ void plot::get_min_max_point(int num, const float* xp, const float* yp, int orig
     }
 }
 
+// The straight line over the points' x extent; its y extent is ordered by
+// the sign of the slope.
 void plot::get_linear_min_max_line(float slope, float intercept) {
     xmin_line = xmin_point;
     xmax_line = xmax_point;
@@ -332,6 +348,8 @@ void plot::get_linear_min_max_line(float slope, float intercept) {
     }
 }
 
+// The axes: the points and line together, rounded outwards, then the tick
+// step chosen and the ends moved to whole steps.
 void plot::get_min_max_plot() {
     xmax_plot = MAX(xmax_line, xmax_point);
     xmin_plot = MIN(xmin_line, xmin_point);
@@ -344,7 +362,8 @@ void plot::get_min_max_plot() {
     ymin_plot = get_min_number(ymin_plot);
 
     // Not in v3.51, which divided by zero (and stepped by zero) when an
-    // axis had no extent, for example when every residual is 0.
+    // axis had no extent, for example when every residual is 0. Written
+    // with ! so that NaN (from an infinite line end) is caught too.
     if (!(xmax_plot > xmin_plot)) {
         xmin_plot = 0.0f;
         xmax_plot = 1.0f;
@@ -364,6 +383,8 @@ void plot::get_min_max_plot() {
     if (!(ymax_plot > ymin_plot)) ymax_plot = ymin_plot + yfactor * yincrement;  // not in v3.51
 }
 
+// The key line at the top, the scaling factors at the bottom, and the axis
+// labels in double-size text.
 void plot::label_graph(const char* xl, const char* yl, int xdir, int ydir) {
     char lx[80], ly[80];
     int gap;
@@ -383,6 +404,9 @@ void plot::label_graph(const char* xl, const char* yl, int xdir, int ydir) {
     text_xy(left + 9 * (right - left) / 10, bottom + textheight("A") * 2, xl);
 }
 
+// |max| = 10^(intl + decl), decl in [0, 1): the mantissa 10^decl, in
+// [1, 10), is rounded to a tenth so that the result is at or above max.
+// get_min_number is the mirror image.
 float plot::get_max_number(float max) {
     double sign, decl, intl;
 
@@ -419,6 +443,7 @@ float plot::get_min_number(float min) {
     return min;
 }
 
+// The first of 1.0, 1.1, ..., 10.0 at or above num (allowing 0.1%).
 float plot::get_next_big_num(float num) {
     double n;
     for (n = 1.0; n <= 10.0; n += 0.1) {
@@ -427,6 +452,8 @@ float plot::get_next_big_num(float num) {
     return static_cast<float>(n);
 }
 
+// The first of 10.0, 9.9, ..., 1.0 at or below num (allowing 0.1%); about
+// 0.9 when num is under 1.001.
 float plot::get_next_small_num(float num) {
     double n;
     for (n = 10.0; n >= 1.0; n -= 0.1) {
@@ -435,6 +462,8 @@ float plot::get_next_small_num(float num) {
     return static_cast<float>(n);
 }
 
+// A tick step near a tenth of the span: factor (a power of ten) times
+// increment 1, 2 or 5.
 void plot::get_step_size(float min, float max, float& factor, float& increment) {
     float span, test_step, logts, declts;
     double intlts;
@@ -458,6 +487,8 @@ void plot::get_step_size(float min, float max, float& factor, float& increment) 
     }
 }
 
+// The axis ends as whole steps: the last multiple at or below min, and the
+// first at or above max (each allowing 1%).
 float plot::get_start_value(float min, float factor, float increment) {
     const double step_size = increment * factor;
     float sv = static_cast<float>(to_int(min / step_size + min / step_size / 100.0, 2e9) * step_size);

@@ -50,9 +50,11 @@ int biosprint(int, int, int) { return g_printer_status; }
 // The folder the last import was chosen from (v3.51 kept it in INPUT.DAT).
 std::string g_import_dir;
 
-// Browser only: the file of an automatic analysis, downloaded when it ends.
+// Browser only: the file of an automatic analysis, downloaded when it ends
+// (when import_data finds no next run) or at the next File function.
 std::optional<fs::path> g_pending_download;
 
+// Into the fixed-size fields of `output` and `import`, truncated to fit.
 void copy_string(char* dest, size_t size, const std::string& s) { std::snprintf(dest, size, "%s", s.c_str()); }
 
 // v3.51's delay(). It ignored the keyboard; here a key typed meanwhile ends
@@ -63,6 +65,7 @@ Task<void> delay(int ms) {
     while (std::chrono::steady_clock::now() < end && !kbhit()) co_await next_frame();
 }
 
+// Downloads the pending file: appending nothing still downloads it whole.
 void flush_download() {
     if (!g_pending_download) return;
     const fs::path file = *g_pending_download;
@@ -85,6 +88,7 @@ bool write_output(const fs::path& path, const std::string& text, bool append, bo
     return session().write_text(path, text, append);
 }
 
+// Browser only: the in-memory folder for report files.
 std::string web_output_dir() {
     std::error_code ec;
     fs::create_directories("/downloads", ec);
@@ -93,6 +97,8 @@ std::string web_output_dir() {
 
 // Where get_output_file_name() starts browsing: output.path, as in v3.51.
 std::string output_start_dir() {
+    // In the browser the folder is in memory, gone after a reload: made again first.
+    if (session().is_web()) web_output_dir();
     if (output.path[0]) return output.path;
     if (session().is_web()) return web_output_dir();
     return fsu::dir_string(session().default_dir());
@@ -107,6 +113,8 @@ fs::path output_target() {
     return fsu::from_utf8(std::string(output.path) + fsu::kSep + output.name);
 }
 
+// Sets the report file in both output and the session (at once: rs.file is
+// not written back by save_output()). An empty name forgets the file.
 void set_output_file(const std::string& dap, const std::string& name) {
     copy_string(output.path, sizeof output.path, dap);
     copy_string(output.name, sizeof output.name, name);
@@ -124,6 +132,7 @@ fs::path printer_target() {
 }
 
 // v3.51: rewind(fp1); fwrite(&output, sizeof(output), 1, fp1) on OUTPUT.DAT.
+// The modern interface also starts rs.file afresh while newFile is set.
 void save_output() {
     session().report_state().newFile = output.newfile == YES;
     store_output_options();
@@ -177,6 +186,8 @@ void loaded(const std::string& source) {
     store_data(source, FILENUM);
 }
 
+// File > import: chooses the file (type DBASE or MPA) and has the session
+// read it; the runs are taken from it later by import_data.
 Task<void> import_file_name(int type) {
     directory dty;
     const auto& im = session().import_state();
@@ -205,6 +216,9 @@ Task<void> import_file_name(int type) {
     FILENUM = 1;
 }
 
+// One run into val[][]: run FILENUM (asked for when ASK), or with ASK == NO
+// the first in the file numbered above FILENUM, which FILENUM then becomes.
+// Returns 1 if loaded.
 Task<int> import_spreadsheet_data(int ASK) {
     int flag;
 
@@ -222,6 +236,7 @@ Task<int> import_spreadsheet_data(int ASK) {
         co_return 0;
     }
     const kin::SpreadsheetFile& sheet = *im.sheet;
+    // A run has at most one point per column, so this bounds val[][] below.
     if (sheet.x.size() > static_cast<size_t>(MAX_VALUES)) {
         co_await print_error("Too many substrate values for program");
         co_return 0;
@@ -252,6 +267,8 @@ Task<int> import_spreadsheet_data(int ASK) {
     co_return 1;
 }
 
+// The velocities of dataset FILENUM (asked for, with their number, when
+// ASK; else the next dataset) into val[2][]. Returns 1 if loaded.
 Task<int> import_MPA_data(int ASK) {
     auto& im = session().import_state();
     int nvel = im.mpaCount;  // v3.51: static int nvel = 1, kept for the run of the program
@@ -279,7 +296,8 @@ Task<int> import_MPA_data(int ASK) {
         }
         im.mpaCount = nvel;
     }
-    // The count can also come from the modern interface.
+    // The count can also come from the modern interface. Keeps val[2][]
+    // within MAX_VALUES (parse_mpa_dataset returns at most nvel values).
     if (nvel < 1 || nvel > MAX_VALUES) {
         co_await print_error("Bad values entered - returning to MENU");
         co_return 0;
@@ -307,6 +325,8 @@ Task<int> import_MPA_data(int ASK) {
 
 // ---- printer options ---------------------------------------------------------------
 
+// The Printer options box. lx/ly receive where each option's value is drawn,
+// for its editor; pos/ch are the key letters, shown in white.
 void draw_printer_screen(screen& scr, int* lx, int* ly, int st_num) {
     static const int pos[] = {0, 0, 0, 0, 0, 1, 0, 0};
     const int nstrs = 8;
@@ -341,6 +361,8 @@ void draw_printer_screen(screen& scr, int* lx, int* ly, int st_num) {
 
 // ---- printing -----------------------------------------------------------------------
 
+// YES if the printer is ready. The emulated one always is, so the RETRY /
+// TURN OFF box below never shows.
 Task<int> verify_printer() {
     int ans, ch = 0;
     const int abyte = 0;
@@ -388,8 +410,10 @@ Task<std::string> report_text(const kin::Analysis& a, const fs::path& target) {
     ctx.sequenceNumber = rs.nextNumber;
     ctx.runNumber = session().result_run();
     if (!ctx.runNumber && session().import_state().type != app::ImportType::None) ctx.runNumber = FILENUM;
+    // SHORT and MEDIUM put column headings at the top of the file.
     ctx.firstInFile = output.newfile == YES || fsu::is_empty_or_missing(target);
     if (output.format == LONG) {
+        // display = 0: no box; this only reads the system date.
         int day, month, year;
         char s[80];
         get_date GD;
@@ -402,10 +426,14 @@ Task<std::string> report_text(const kin::Analysis& a, const fs::path& target) {
 
 }  // namespace
 
+void flush_report_download() { flush_download(); }
+
 // ---- the File menu -------------------------------------------------------------------
 
+// Returns 0 for Quit (ch = altQ), -1 for an Alt key (another menu, in ch),
+// else M_FILE with ch = ESC.
 Task<int> file_option(int& ch) {
-    static const int pos[] = {0, 7, 7, 8, 0, 5, 0};
+    static const int pos[] = {0, 7, 7, 8, 0, 5, 0};  // key letter of each option (0-based)
     static const char* const s[] = {"import Spreadsheet file ([S] & v)",
                                     "import MPA data file (v only)",
                                     "printer Options                    -altO",
@@ -450,6 +478,7 @@ Task<void> import_data(int ASK) {
     if (!ASK && !DATA_ENTERED) flush_download();
 }
 
+// The keys are the white letters: F, S, H, D, N, T, R and Q.
 Task<void> printer_options() {
     int flag, lx[8], ly[8];
     keystroke ks;
@@ -509,6 +538,10 @@ Task<void> printer_options() {
     save_output();
 }
 
+// Asks for the report file: a new one (created empty now) or one to append
+// to. Returns 0 to stop printing (ESC at the question or at "Overwrite ?",
+// or a file that won't open), else 1, also after ESC in a list: then the
+// earlier file is kept ("No") or there is none ("Yes").
 Task<int> get_output_file_name() {
     static const char* const s[] = {"Is this a new file ?", "Yes", "No"};
     static const int loc[] = {0, 0, 0};
@@ -520,6 +553,9 @@ Task<int> get_output_file_name() {
     const int ans = co_await srw.get_single_response(1, ch);
     if (!ans) co_return 0;
     std::string dap = output_start_dir(), name = output.name;
+    // Restored when no file is chosen after all: a "new file" left set while
+    // the old file stays would make the next report start that file afresh.
+    const int wasNew = output.newfile;
     if (ans == 1) {
         output.newfile = YES;
         const int found = co_await dty.create_a_file(dap, "PRN", name, 16, 6, 65, 20, CYAN, WHITE, BLACK, YES, NO);
@@ -530,11 +566,17 @@ Task<int> get_output_file_name() {
         // But ESC at "Overwrite existing file ?" leaves the name of that
         // file, and v3.51 went on to print, starting it afresh: the file the
         // user chose not to overwrite was overwritten. Stop there instead.
-        if (found <= 0 && !name.empty() && fsu::exists(fsu::from_utf8(dap + fsu::kSep + name))) co_return 0;
+        // (ESC at "File name:" after choosing a file leaves its name less the
+        // extension; as in v3.51, a new file of that name is then written.)
+        if (found <= 0 && !name.empty() && fsu::exists(fsu::from_utf8(dap + fsu::kSep + name))) {
+            output.newfile = wasNew;
+            co_return 0;
+        }
         set_output_file(dap, name);
         if (found > 0) {
             if (!kin::write_text_file(output_target(), "", false)) {
                 // v3.51 also set output.location = NONE, without saving it.
+                output.newfile = wasNew;
                 co_await print_error("Can't open file");
                 co_return 0;
             }
@@ -558,6 +600,9 @@ Task<int> get_output_file_name() {
     co_return 1;
 }
 
+// Writes the session's result as a report to output.location. ASK: from the
+// menu, so a report file is asked for; NO: during an automatic analysis,
+// after get_output_file_name() was asked once.
 Task<void> print_results(int ASK) {
     if (ASK) flush_download();
     // v3.51: with no destination nothing at all happens.
@@ -573,7 +618,7 @@ Task<void> print_results(int ASK) {
             if (!co_await get_output_file_name()) co_return;
         }
         target = output_target();
-        append = output.newfile != YES;
+        append = output.newfile != YES;  // a new file's first report replaces its contents
     }
 
     const kin::Analysis* a = session().result();

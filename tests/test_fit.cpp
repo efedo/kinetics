@@ -470,3 +470,40 @@ TEST_CASE(fit_scaled_normal_equations, "fit: a well-posed fit in molar units (Km
         CHECK_REL(r.p[1], vmax, 1e-7);
     }
 }
+
+// Parameters in molar units, with noisy data: Km about 2e-6 M, Vmax 3e-3
+// M/min, and an SSE near 1e-12. Gauss-Newton's convergence test has v3.51's
+// absolute floor (1e-3) on the parameters and the SSE, far above these values,
+// yet it agrees with Marquardt-Levenberg's relative test: the steps shrink
+// quadratically near the minimum.
+TEST_CASE(fit_small_units, "fit: Gauss-Newton converges on parameters and an SSE far below 1") {
+    const double km = 2e-6, vmax = 3e-3;
+    const double noise[] = {0.03, -0.05, 0.04, -0.02, 0.05, -0.04, 0.02, -0.03};
+    std::vector<Point> d;
+    int i = 0;
+    for (double s : {0.25e-6, 0.5e-6, 1e-6, 2e-6, 4e-6, 8e-6, 16e-6, 32e-6})
+        d.push_back({s, vmax * s / (km + s) * (1.0 + noise[i++])});
+    const auto settings = default_param_settings(ModelId::MichaelisMenten);
+    const auto ml = run(ModelId::MichaelisMenten, d, {0.5e-6, 1e-3}, settings, Method::Marquardt);
+    const auto gn = run(ModelId::MichaelisMenten, d, {0.5e-6, 1e-3}, settings, Method::GaussNewton);
+    CHECK(ml.status == FitStatus::Converged && gn.status == FitStatus::Converged);
+    CHECK_REL(gn.p[0], ml.p[0], 1e-6);
+    CHECK_REL(gn.p[1], ml.p[1], 1e-6);
+}
+
+// Substrate inhibition at [S] = 1e75: the curve's value stays finite, but the
+// derivative for Ksi squares x^2/Ksi, which overflows once Ksi falls below
+// about 1e-4. The data want a smaller Ksi, so an accepted step reaches a point
+// whose derivatives cannot be evaluated: the fit stops there, rather than
+// treat every later trial as downhill from an infinite sum of squares.
+TEST_CASE(fit_nonfinite_derivative, "fit: Marquardt stops where the derivatives overflow") {
+    auto settings = default_param_settings(ModelId::SubstrateInhibition);
+    settings[0].fixed = settings[2].fixed = true;  // only Ksi is fitted
+    settings[1].min = 1e-300;
+    const std::vector<double> truth = {1e74, 1e-10, 1e75};
+    std::vector<Point> d;
+    for (double s : {1e75, 2e75, 4e75}) d.push_back({s, evaluate(ModelId::SubstrateInhibition, s, truth)});
+    const auto r = run(ModelId::SubstrateInhibition, d, {1e74, 1.0, 1e75}, settings, Method::Marquardt);
+    CHECK(r.status == FitStatus::Failed);
+    CHECK(r.message == "The equation's derivatives cannot be evaluated at these estimates.");
+}

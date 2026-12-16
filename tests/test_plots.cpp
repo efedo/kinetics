@@ -801,3 +801,11 @@ TEST_CASE(plots_coordinates, "plots: a point in plot coordinates, as the data ar
     const auto [X, Y] = plot_coordinates(a, P::LineweaverBurk, 4.0, 5.0);
     CHECK(X == 0.25 && Y == 0.2);
 }
+
+// Substrate inhibition's linearised curves bend back: -1/Km, -Km and Vmax
+// are not where they cross Y = 0, so no X-intercept is given.
+TEST_CASE(plots_substrate_inhibition_intercepts, "plots: no linear-plot X-intercept for substrate inhibition") {
+    const Vec p = {2.0, 5.0, 10.0};
+    const auto a = analysis(ModelId::SubstrateInhibition, p, on_curve(ModelId::SubstrateInhibition, p, kSubstrate));
+    for (auto t : {P::LineweaverBurk, P::HanesWoolf, P::EadieHofstee}) CHECK(!plot(a, t).xIntercept);
+}

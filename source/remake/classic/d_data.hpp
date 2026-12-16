@@ -33,11 +33,13 @@ class d_data {
     int left, top, right, bottom;
     int winLeft, winTop;  // the window: one column left of `left`, one row above `top`
     int bkgd_colour, high_colour;
-    int Width, num_screen_rows;
-    std::vector<unsigned char> underneath;
+    int Width, num_screen_rows;            // window columns; entry rows
+    std::vector<unsigned char> underneath;  // the window's area when the d_data was made
 
 public:
     d_data(int l, int t, int r, int b, int bkgcol, int hlightcol);
+    // s: ne entries after the heading s[0]; entcol: their colours; listd: tags
+    // (may be null without a bar). top_item and item are kept between calls.
     Task<int> display_data(const char s[][80], const int* entcol, int* listd, int ne, int& top_item, int& item,
                            int show_f, int restore);
 };

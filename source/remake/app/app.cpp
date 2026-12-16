@@ -25,6 +25,7 @@ void App::init(const std::filesystem::path& prefDir, const std::filesystem::path
     exeDir_ = exeDir;
     rows_.assign(1, DataRow{});
     load_settings();
+    // The saved equation, with its default parameter settings.
     const auto model = model_;
     set_model(model);
     stale_ = false;
@@ -35,6 +36,8 @@ void App::init(const std::filesystem::path& prefDir, const std::filesystem::path
 
 void App::shutdown() { save_settings(); }
 
+// The enums are stored as numbers (fit.method and fit.guess with v3.51's
+// 1 and 2), clamped to their ranges on reading.
 void App::load_settings() {
     if (prefDir_.empty()) return;
     settings_.load(prefDir_ / "kinetics.ini");
@@ -53,8 +56,10 @@ void App::load_settings() {
     o.experimentDate = s.get("report.date");
     o.numbering = static_cast<kin::Numbering>(std::clamp(s.get_int("report.numbering", 1), 0, 2));
     o.startNumber = s.get_int("report.start", 1);
-    report_.file = s.get("report.file");
-    report_.newFile = report_.file.empty() || !std::filesystem::exists(report_.file);
+    // Paths in the ini file are UTF-8 (save_settings writes path_to_utf8).
+    report_.file = path_from_utf8(s.get("report.file"));
+    std::error_code ec;  // a path that cannot be checked counts as new
+    report_.newFile = report_.file.empty() || !std::filesystem::exists(report_.file, ec);
     report_.nextNumber = o.startNumber;
     numberPoints_ = s.get_bool("plot.numberPoints", true);
     residualStrip_ = s.get_bool("plot.residualStrip", true);
@@ -65,12 +70,14 @@ void App::load_settings() {
     if (auto st = style_from_name(s.get("view.style", "default"))) set_style(*st);
     if (auto t = theme_from_name(s.get("view.theme", "system"))) set_theme(*t);
     set_text_scale(s.get_int("view.textSize", 100));
+    // In tenths of a font height; draw_panels clamps it.
     leftWidthEm_ = static_cast<float>(s.get_int("view.leftWidth", 260)) / 10.0f;
     showGettingStarted_ = s.get_bool("view.gettingStarted", true);
 }
 
 void App::save_settings() const {
     if (prefDir_.empty()) return;
+    // A copy, so that keys App does not own (lastDir) are kept.
     kin::Settings s = settings_;
     s.set_int("fit.method", static_cast<int>(method_));
     s.set_int("fit.guess", static_cast<int>(guess_));
@@ -85,7 +92,7 @@ void App::save_settings() const {
     s.set("report.date", o.experimentDate);
     s.set_int("report.numbering", static_cast<int>(o.numbering));
     s.set_int("report.start", o.startNumber);
-    s.set("report.file", report_.file.string());
+    s.set("report.file", path_to_utf8(report_.file));
     s.set_bool("plot.numberPoints", numberPoints_);
     s.set_bool("plot.residualStrip", residualStrip_);
     s.set("data.xUnit", xUnit_);
@@ -99,14 +106,16 @@ void App::save_settings() const {
     s.set_bool("view.gettingStarted", showGettingStarted_);
     std::error_code ec;
     std::filesystem::create_directories(prefDir_, ec);
-    if (s.save(prefDir_ / "kinetics.ini")) persist_file(prefDir_ / "kinetics.ini");
+    if (s.save(prefDir_ / "kinetics.ini")) persist_file(prefDir_ / "kinetics.ini");  // web: to localStorage
 }
 
+// UTF-8, as the SDL dialogs take it (lastDir is stored as UTF-8).
 std::string App::default_dir() const {
+    std::error_code ec;  // the non-throwing overloads: a folder that cannot be checked is skipped
     const auto last = settings_.get("lastDir");
-    if (!last.empty() && std::filesystem::is_directory(last)) return last + "/";
+    if (!last.empty() && std::filesystem::is_directory(path_from_utf8(last), ec)) return last + "/";
     const auto ex = exeDir_ / "examples";
-    if (std::filesystem::is_directory(ex)) return ex.string() + "/";
+    if (std::filesystem::is_directory(ex, ec)) return path_to_utf8(ex) + "/";
     return {};
 }
 
@@ -156,7 +165,7 @@ std::string App::report_file_tooltip() const {
     std::string s = "Add this report to the report file (Alt+P). ";
     if (kIsWeb) return s + "The whole report file is downloaded each time.";
     if (report_.file.empty()) return s + "You will be asked for a file.";
-    return s + (report_.newFile ? "Starts " : "Appends to ") + report_.file.filename().string() + ".";
+    return s + (report_.newFile ? "Starts " : "Appends to ") + path_to_utf8(report_.file.filename()) + ".";
 }
 
 void App::set_text_scale(int percent) {
@@ -238,13 +247,29 @@ void App::set_table(const std::vector<kin::Point>& pts) {
 }
 
 void App::sort_table() {
-    auto pts = table_points();
-    std::stable_sort(pts.begin(), pts.end(), [](const kin::Point& a, const kin::Point& b) {
-        if (std::isnan(a.x)) return false;
-        if (std::isnan(b.x)) return true;
-        return a.x < b.x || (a.x == b.x && a.y < b.y);
+    // The rows themselves, by their numbers, so that a cell that is not a
+    // number keeps its text: by X, then Y, with a blank or unreadable cell
+    // after every number (a strict weak order, as std::stable_sort needs).
+    auto key = [](const std::string& s) {
+        double v = 0.0;
+        return parse_cell(s, v) == CellState::Number ? v : NAN;
+    };
+    auto less = [](double a, double b) { return std::isnan(a) ? false : std::isnan(b) || a < b; };
+    std::vector<DataRow> rows;
+    for (const auto& r : rows_)
+        if (!r.x.empty() || !r.y.empty()) rows.push_back(r);
+    auto sorted = rows;
+    std::stable_sort(sorted.begin(), sorted.end(), [&](const DataRow& a, const DataRow& b) {
+        const double ax = key(a.x), bx = key(b.x);
+        if (less(ax, bx) || less(bx, ax)) return less(ax, bx);
+        return less(key(a.y), key(b.y));
     });
-    set_table(pts);
+    const bool same = std::equal(rows.begin(), rows.end(), sorted.begin(),
+                                 [](const DataRow& a, const DataRow& b) { return a.x == b.x && a.y == b.y; });
+    if (same) return;  // already in order: the results stay
+    rows_ = std::move(sorted);
+    rows_.push_back({});
+    mark_table_changed();
 }
 
 App::TableSnapshot App::snapshot_table() const {
@@ -307,23 +332,26 @@ void App::apply_pasted_text(const std::string& text) {
 void App::open_table_file(const std::filesystem::path& path) {
     const auto text = kin::read_text_file(path);
     if (!text) {
-        error("Can't open " + path.filename().string() + ".", path.string());
+        error("Can't open " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
         return;
     }
-    const auto pts = kin::parse_xy_table(*text);
+    read_into_run(path, kin::parse_xy_table(*text));
+}
+
+void App::read_into_run(const std::filesystem::path& path, const std::vector<kin::Point>& pts) {
     if (pts.empty()) {
-        error(path.filename().string() + " does not contain two columns of numbers.", path.string());
+        error(path_to_utf8(path.filename()) + " does not contain two columns of numbers.", path_to_utf8(path));
         return;
     }
     // The run's table as it was can be put back from the status bar.
     auto before = snapshot_table();
     set_table(pts);
     tablePath_ = path;
-    dataSource_ = path.filename().string();
+    dataSource_ = path_to_utf8(path.filename());
     dataRun_.reset();
     if (!before.rows.empty()) {
         Notice n;
-        n.text = path.filename().string() + " read into " + run_label(current_) + ".";
+        n.text = path_to_utf8(path.filename()) + " read into " + run_label(current_) + ".";
         n.undo = [this, before = std::move(before)]() mutable { restore_table(std::move(before)); };
         n.undoTooltip = "Put back the data the run had";
         notice_ = std::move(n);
@@ -333,7 +361,7 @@ void App::open_table_file(const std::filesystem::path& path) {
 void App::import_data_file(const std::filesystem::path& path, bool ask) {
     const auto text = kin::read_text_file(path);
     if (!text) {
-        error("Can't open " + path.filename().string() + ".", path.string());
+        error("Can't open " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
         return;
     }
     // One run (a column of concentrations and one of rates) goes into the
@@ -341,7 +369,12 @@ void App::import_data_file(const std::filesystem::path& path, bool ask) {
     if (!kin::parse_project(*text).project && !kin::is_v351_spreadsheet(*text)) {
         const auto table = kin::parse_run_table(*text, false);
         if (table.file && table.file->runs.size() == 1) {
-            open_table_file(path);
+            // The first two columns, as a data table is read (blank cells and
+            // negative values kept), unless the run is in a later column, with
+            // a column of notes or an empty one before it.
+            auto pts = kin::parse_xy_table(*text);
+            if (kin::clean_data(pts).empty()) pts = table.file->points(table.file->runs.front(), false);
+            read_into_run(path, pts);
             return;
         }
     }
@@ -349,7 +382,8 @@ void App::import_data_file(const std::filesystem::path& path, bool ask) {
 }
 
 void App::open_example(const kin::Example& e) {
-    // An example is a new analysis, in place of the data there is.
+    // An example is a new analysis, in place of the data there is. The
+    // reference is safe to keep: e is in core/examples.cpp's static table.
     confirm_replace("Opening the example", [this, &e]() { load_example(e); });
 }
 
@@ -357,10 +391,11 @@ void App::load_example(const kin::Example& e) {
     using Kind = kin::ExampleKind;
     const auto path = exeDir_ / "examples" / path_from_utf8(std::string(e.file));
     if (e.kind == Kind::Analysis) {
-        open_analysis_file(path, false);
+        open_analysis_file(path, false);  // with its own equation and settings
     } else {
         // The example's settings, with none left over from the analysis
-        // before: an [E]t of another enzyme would give a wrong kcat.
+        // before: an [E]t of another enzyme would give a wrong kcat. (The
+        // fitting method is kept.)
         auto text_of = [](double v) { return v > 0.0 ? number_text(v) : std::string(); };
         guess_ = kin::GuessMode::Automatic;
         maxIterations_ = 0;
@@ -379,16 +414,20 @@ void App::load_example(const kin::Example& e) {
             if (e.kind == Kind::Plate) {
                 // The plate has the velocities only, and the classic interface
                 // keeps the table's [I] for each dataset: the first one's
-                // velocities go beside them.
+                // velocities go beside them. (mpaCount is a saved setting:
+                // the example leaves it at 8.)
                 import_mpa(path);
-                const std::vector<double> conc = {0.0, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0};
-                import_.mpaCount = static_cast<int>(conc.size());
-                const auto first = kin::parse_mpa_dataset(import_.mpaText, 1, import_.mpaCount);
-                std::vector<kin::Point> pts;
-                for (size_t i = 0; i < conc.size() && i < first.y.size(); ++i) pts.push_back({conc[i], first.y[i]});
-                set_table(pts);
-                dataSource_ = path.filename().string() + ", dataset 1";
-                classicRequested_ = true;
+                if (!notice_ || !notice_->isError) {  // else mpaText is still the last file's
+                    const std::vector<double> conc = {0.0, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0};
+                    import_.mpaCount = static_cast<int>(conc.size());
+                    const auto first = kin::parse_mpa_dataset(import_.mpaText, 1, import_.mpaCount);
+                    std::vector<kin::Point> pts;
+                    for (size_t i = 0; i < conc.size() && i < first.y.size(); ++i)
+                        pts.push_back({conc[i], first.y[i]});
+                    set_table(pts);
+                    dataSource_ = path_to_utf8(path.filename()) + ", dataset 1";
+                    classicRequested_ = true;
+                }
             } else {
                 open_table_file(path);
             }
@@ -399,15 +438,20 @@ void App::load_example(const kin::Example& e) {
         fitOpen_ = !fit_settings_are_default();
     }
     analysisPath_.clear();  // saving asks for a file, and leaves the example as it is
+    // The example's description, unless opening it failed.
     if (!notice_ || !notice_->isError) info(std::string(e.title) + ". " + std::string(e.about));
+    // What confirm_replace compares with; nothing when the file failed to
+    // open, so that replacing whatever is shown asks first.
     commit_run();
-    exampleRuns_ = runs_;
+    if (notice_ && notice_->isError) exampleRuns_.clear();
+    else exampleRuns_ = runs_;
 }
 
 bool App::showing_unchanged_example() const {
     if (exampleRuns_.empty() || exampleRuns_.size() != runs_.size()) return false;
     for (size_t k = 0; k < runs_.size(); ++k) {
         const auto& was = exampleRuns_[k];
+        // The run shown's rows are live in rows_ (not yet committed).
         const auto& rows = static_cast<int>(k) == current_ ? rows_ : runs_[k].rows;
         if (runs_[k].name != was.name || runs_[k].level != was.level) return false;
         // The blank rows after the data come and go.
@@ -419,6 +463,7 @@ bool App::showing_unchanged_example() const {
     return true;
 }
 
+// True for a known name, even when the example waits for the user to agree.
 bool App::open_example_named(const std::string& name) {
     const auto* e = kin::example_named(name);
     if (e) open_example(*e);
@@ -427,12 +472,13 @@ bool App::open_example_named(const std::string& name) {
 
 void App::save_table(const std::filesystem::path& path) {
     const auto& def = kin::model_def(model_);
+    // Unreadable cells are written empty.
     if (!kin::write_text_file(path, kin::format_xy_table(table_points(), def.xName, def.yName), false)) {
-        error("Can't write " + path.filename().string() + ".", path.string());
+        error("Can't write " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
         return;
     }
     tablePath_ = path;
-    dataSource_ = path.filename().string();
+    dataSource_ = path_to_utf8(path.filename());
     file_written(path);
 }
 
@@ -481,6 +527,7 @@ namespace {
 // A run's points from its table rows (see App::table_points).
 std::vector<kin::Point> points_of(const std::vector<DataRow>& rows, int* invalidCells = nullptr);
 
+// A typed concentration: 0, meaning none, unless it is a positive number.
 double positive_or_zero(const std::string& text) {
     double v = 0.0;
     return parse_cell(text, v) == CellState::Number && v > 0.0 ? v : 0.0;
@@ -501,16 +548,31 @@ void App::enzyme_changed() {
         a.request.assaySubstrate = assay_substrate();
         a.request.assayKm = assay_km();
     };
+    // Copies held for Undo, in notice_, are not updated, so the notice goes:
+    // its Undo would bring back results for the old values.
+    notice_.reset();
     for (auto& r : runs_)
         if (r.analysis) update(*r.analysis);
     if (analysis_) update(*analysis_);
-    // Tight binding's results were fitted with [E]t: no longer, once it changes.
+    // Tight binding's results were fitted with [E]t: no longer, once it
+    // changes (or the time unit or assay values, which it does not use).
     if (kin::param_index(model_, kin::Role::EnzymeConc)) mark_stale();
 }
 
 bool App::prepare_for_classic() {
     classicRequested_ = false;
     commit_run();
+    // The classic data grid holds 500 pairs (classic MAX_VALUES): with more,
+    // it would load the first 500 and write only those back.
+    constexpr size_t kClassicMaxPairs = 500;
+    size_t pairs = 0;
+    for (const auto& p : table_points()) pairs += std::isfinite(p.x) && std::isfinite(p.y);
+    if (pairs > kClassicMaxPairs) {
+        error("The classic interface's data grid holds 500 pairs, and this run has " + std::to_string(pairs) +
+              ". Show a run with fewer to use it.");
+        return false;
+    }
+    // Both the equation chosen and that of the results shown must be v3.51's.
     const auto shown = analysis_ ? analysis_->model() : model_;
     if (kin::in_v351(model_) && kin::in_v351(shown)) return true;
     const auto added = kin::in_v351(model_) ? shown : model_;
@@ -525,9 +587,11 @@ kin::AnalysisRequest App::joint_request(int* unlevelled) const {
     int missing = 0;
     for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
         const auto& r = runs_[static_cast<size_t>(k)];
+        // The run shown's rows are live in rows_; levels are always in runs_.
         const auto pts = kin::clean_data(points_of(k == current_ ? rows_ : r.rows));
         if (pts.empty()) continue;
         double level = 0.0;
+        // A run without a level is left out; request_fit refuses to fit then.
         if (parse_cell(r.level, level) != CellState::Number) {
             ++missing;
             continue;
@@ -568,12 +632,16 @@ void App::request_fit() {
 }
 
 void App::fit_now() {
+    // (analyse leaves out the points with a NaN coordinate.)
     if (kin::uses_level(model_)) apply_analysis(kin::analyse(joint_request()), std::nullopt, true);
     else apply_analysis(kin::analyse(make_request(table_points())), dataRun_);
 }
 
+// A level only matters to a fit of the runs together. (It does not dismiss
+// the message, nor clear runsAsImported_.)
 void App::level_changed() {
     if (!joint_) return;
+    notice_.reset();  // its Undo would bring back the joint results
     // The results of the runs together no longer describe them.
     analysis_.reset();
     joint_ = false;
@@ -633,6 +701,7 @@ std::vector<kin::Point> points_of(const std::vector<DataRow>& rows, int* invalid
     return pts;
 }
 
+// Table rows for points (NaN as a blank cell), and a blank row to type into.
 std::vector<DataRow> rows_of(const std::vector<kin::Point>& pts) {
     std::vector<DataRow> rows;
     for (const auto& p : pts) rows.push_back({number_text(p.x), number_text(p.y)});
@@ -663,6 +732,7 @@ void App::load_run(int k) {
         analysis_ = r.analysis;
         stale_ = r.stale;
     }
+    // The classic interface's run numbers, and tablePath_, are not per run.
     dataRun_.reset();
     analysisRun_.reset();
     reportWritten_ = false;
@@ -703,7 +773,7 @@ void App::delete_run(int k) {
     }
     const int shown = current_;
     const std::string label = run_label(k);
-    Run removed = runs_[static_cast<size_t>(k)];
+    Run removed = runs_[static_cast<size_t>(k)];  // committed, so with its results
     runs_.erase(runs_.begin() + k);
     runsAsImported_ = false;
     // The run shown stays shown, unless it is the one deleted.
@@ -711,6 +781,8 @@ void App::delete_run(int k) {
     Notice n;
     n.text = "Deleted " + label + ".";
     n.undoTooltip = "Put the run back";
+    // Selecting or adding a run dismisses the notice, so `shown` is still the
+    // index to show. The joint results and runsAsImported_ are not put back.
     n.undo = [this, k, shown, removed]() {
         commit_run();
         runs_.insert(runs_.begin() + std::min(k, static_cast<int>(runs_.size())), removed);
@@ -743,6 +815,7 @@ void App::clear_all_runs() {
     Notice n;
     n.text = "Cleared " + std::string(count == 1 ? "the run" : "all " + std::to_string(count) + " runs") + ".";
     n.undoTooltip = count == 1 ? "Put the run back" : "Put the runs back";
+    // Shared, not moved: std::function needs a copyable closure.
     n.undo = [this, before]() {
         runs_ = before->runs;
         runsFile_ = before->file;
@@ -756,13 +829,14 @@ void App::clear_all_runs() {
         joint_ = before->joint.has_value();
         analysis_ = before->joint;
         stale_ = before->jointStale;
-        load_run(before->shown);
+        load_run(before->shown);  // which keeps analysis_ when joint_, else takes the run's
     };
     notice_ = std::move(n);  // after replace_runs, which dismisses messages
 }
 
 void App::fit_run(int k) {
-    // From the Runs tab, which stays in view.
+    // From the Runs tab, which stays in view (unless the too-few-points
+    // question is asked: fitting after it goes to the Results tab).
     select_run(k);
     request_fit();
     if (requestedTab_ == Tab::Results) requestedTab_ = Tab::Runs;
@@ -779,6 +853,8 @@ void App::fit_all_runs() {
         analysis_.reset();
         joint_ = false;
     }
+    // Every run is fitted from runs_ (just committed), without the
+    // too-few-points question; load_run then shows the run shown's results.
     const auto tmpl = make_request({});
     int fitted = 0, failed = 0, empty = 0;
     for (auto& r : runs_) {
@@ -796,6 +872,10 @@ void App::fit_all_runs() {
             r.error.clear();
             ++fitted;
         } else {
+            // Its earlier results no longer describe it: the Runs tab then
+            // says "failed", with the reason, rather than "out of date".
+            r.analysis.reset();
+            r.stale = false;
             r.error = outcome.error;
             ++failed;
         }
@@ -831,6 +911,7 @@ std::string App::run_label(int k) const {
     return "Run " + std::to_string(k + 1) + (own.empty() ? "" : ": " + own);
 }
 
+// k is a valid index in the functions below (run_own_name checks).
 int App::run_point_count(int k) const {
     const auto& rows = k == current_ ? rows_ : runs_[static_cast<size_t>(k)].rows;
     return static_cast<int>(kin::clean_data(points_of(rows)).size());
@@ -874,6 +955,7 @@ void App::replace_runs(std::vector<Run> runs) {
     runsFile_.clear();
     runsText_.clear();
     runsAsImported_ = false;
+    tablePath_.clear();  // Save data then suggests no file of the analysis before
     notice_.reset();
     dataOpen_ = true;
     calcInput_.clear();
@@ -898,7 +980,6 @@ void App::new_analysis() {
     });
 }
 
-// Runs from a parsed file of runs.
 // Runs from a parsed file of runs. Headings such as "5" or "[I] = 5" give
 // each run its second concentration, and `levelName` the name they share
 // (empty when they give none, or differ).
@@ -926,9 +1007,9 @@ static std::vector<Run> runs_from(const kin::SpreadsheetFile& f, bool negativeIs
 
 void App::import_runs_file(const std::filesystem::path& path, bool ask, std::optional<kin::ModelId> model) {
     const auto text = kin::read_text_file(path);
-    const std::string name = path.filename().string();
+    const std::string name = path_to_utf8(path.filename());
     if (!text) {
-        error("Can't open " + name + ".", path.string());
+        error("Can't open " + name + ".", path_to_utf8(path));
         return;
     }
     // A saved analysis, by its first line.
@@ -948,11 +1029,13 @@ void App::import_runs_file(const std::filesystem::path& path, bool ask, std::opt
         if (inRows) parsed = std::move(turned);
     }
     if (!parsed.file) {
-        error(name + ": " + parsed.error, path.string());
+        error(name + ": " + parsed.error, path_to_utf8(path));
         return;
     }
     std::string levelName;
     auto runs = runs_from(*parsed.file, import_.negativeIsMissing, name, levelName);
+    // Everything by value: it may run later, from the confirmation. The
+    // file's text is kept to read it again another way (reread_runs_file).
     auto apply = [this, path, text = *text, table, inRows, runs = std::move(runs), levelName, model]() mutable {
         replace_runs(std::move(runs));
         levelName_ = levelName;
@@ -969,15 +1052,19 @@ void App::import_runs_file(const std::filesystem::path& path, bool ask, std::opt
     else apply();
 }
 
+// The Runs tab has already set runsInRows_ or import_.negativeIsMissing to
+// the new choice. Replaces the runs without asking: run names and levels
+// typed since the import, and any results, are lost.
 void App::reread_runs_file() {
     if (!runsAsImported_ || runsText_.empty()) return;
-    const std::string name = runsFile_.filename().string();
+    const std::string name = path_to_utf8(runsFile_.filename());
     const auto parsed = runsTable_ ? kin::parse_run_table(runsText_, runsInRows_) : kin::parse_spreadsheet(runsText_);
     if (!parsed.file) {
-        error(name + ": " + parsed.error, runsFile_.string());
+        error(name + ": " + parsed.error, path_to_utf8(runsFile_));
         runsInRows_ = !runsInRows_;  // the choice that read the file
         return;
     }
+    // replace_runs forgets the file: keep what is needed to read it again.
     const auto file = runsFile_;
     auto text = std::move(runsText_);
     const bool table = runsTable_, rows = runsInRows_;
@@ -993,24 +1080,24 @@ void App::reread_runs_file() {
 
 void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
     const auto text = kin::read_text_file(path);
-    const std::string name = path.filename().string();
+    const std::string name = path_to_utf8(path.filename());
     if (!text) {
-        error("Can't open " + name + ".", path.string());
+        error("Can't open " + name + ".", path_to_utf8(path));
         return;
     }
     auto parsed = kin::parse_project(*text);
     if (!parsed.project) {
-        error(name + ": " + parsed.error, path.string());
+        error(name + ": " + parsed.error, path_to_utf8(path));
         return;
     }
     auto apply = [this, path, p = std::move(*parsed.project)]() {
         std::vector<Run> runs;
-        std::vector<bool> fitted;
+        std::vector<bool> fitted;  // parallel to runs_ below: parse_project gives at least one run
         for (const auto& r : p.runs) {
             Run run;
             run.name = r.name;
             run.rows = rows_of(r.points);
-            run.source = path.filename().string();
+            run.source = path_to_utf8(path.filename());
             if (r.level) run.level = number_text(*r.level);
             runs.push_back(std::move(run));
             fitted.push_back(r.fitted);
@@ -1018,7 +1105,7 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
         replace_runs(std::move(runs));
         levelName_ = p.levelName;
         set_model(p.model);
-        params_ = p.params;
+        params_ = p.params;  // parse_project gives one per parameter of p.model
         method_ = p.method;
         guess_ = p.guess;
         maxIterations_ = p.maxIterations;
@@ -1031,7 +1118,8 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
         yUnit_ = p.yUnit;
         fitOpen_ = !fit_settings_are_default();
         // The runs that had results have them again: the same data and
-        // settings give the same fit.
+        // settings give the same fit. (Results that were stale when saved
+        // come back fitted with the saved settings.)
         const bool together = kin::uses_level(model_);
         const auto tmpl = make_request({});
         for (size_t k = 0; k < runs_.size() && !together; ++k) {
@@ -1047,8 +1135,9 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
             apply_analysis(kin::analyse(joint_request()), std::nullopt, true);
         analysisPath_ = path;
         requestedTab_ = results_or_home();
-        save_settings();
-        info("Opened " + path.filename().string() + ".", path.string());
+        save_settings();  // the file's equation and fitting options become the preferences
+        // Unless the joint fit above failed: its error stays in the status bar.
+        if (!notice_ || !notice_->isError) info("Opened " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
     };
     if (ask) confirm_replace("Opening " + name, std::move(apply));
     else apply();
@@ -1073,22 +1162,24 @@ void App::save_analysis(const std::filesystem::path& path) {
     for (const auto& r : runs_) {
         double level = 0.0;
         const bool hasLevel = parse_cell(r.level, level) == CellState::Number;
+        // Only whether a run had results is saved; opening fits it again.
         // With results of the runs together, every run had results.
         p.runs.push_back(kin::ProjectRun{r.name, points_of(r.rows), r.analysis.has_value() || (joint_ && analysis_),
                                          hasLevel ? std::optional<double>(level) : std::nullopt});
     }
     if (!kin::write_text_file(path, kin::format_project(p), false)) {
-        error("Can't write " + path.filename().string() + ".", path.string());
+        error("Can't write " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
         return;
     }
     analysisPath_ = path;
     file_written(path);
-    info("Saved the analysis as " + path.filename().string() + ".", path.string());
+    info("Saved the analysis as " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
 }
 
+// Suggests the analysis's file name, else the imported file's as .kinetics.
 void App::ask_analysis_file() {
-    const std::string name = !analysisPath_.empty() ? analysisPath_.filename().string()
-                             : !runsFile_.empty()   ? runsFile_.stem().string() + ".kinetics"
+    const std::string name = !analysisPath_.empty() ? path_to_utf8(analysisPath_.filename())
+                             : !runsFile_.empty()   ? path_to_utf8(runsFile_.stem()) + ".kinetics"
                                                     : std::string("analysis.kinetics");
     show_save_dialog(FilePurpose::SaveAnalysis, default_dir() + name);
 }
@@ -1102,17 +1193,33 @@ void App::save_analysis_or_ask() {
 void App::export_runs(const std::filesystem::path& path) {
     commit_run();
     std::vector<kin::NamedPoints> runs;
-    for (int k = 0; k < static_cast<int>(runs_.size()); ++k)
-        runs.push_back({run_own_name(k).empty() ? "Run " + std::to_string(k + 1) : runs_[static_cast<size_t>(k)].name,
-                        points_of(runs_[static_cast<size_t>(k)].rows)});
+    bool negative = false;
+    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+        const auto& r = runs_[static_cast<size_t>(k)];
+        std::string name = run_own_name(k).empty() ? "Run " + std::to_string(k + 1) : r.name;
+        // A run's second concentration goes into its heading ("[I] = 5"),
+        // which the import reads back, unless its name already gives it.
+        double level = 0.0;
+        if (parse_cell(r.level, level) == CellState::Number) {
+            const auto given = kin::level_from_heading(name);
+            if (!given || given->value != level) name = level_heading() + " = " + number_text(level);
+        }
+        auto pts = points_of(r.rows);
+        for (const auto& p : pts) negative = negative || (std::isfinite(p.y) && p.y < 0.0);
+        runs.push_back({std::move(name), std::move(pts)});
+    }
     if (!kin::write_text_file(path, kin::format_run_table(runs, x_heading(model_)), false)) {
-        error("Can't write " + path.filename().string() + ".", path.string());
+        error("Can't write " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
         return;
     }
     file_written(path);
     info("Saved " + std::to_string(runs.size()) + " run" + (runs.size() == 1 ? "" : "s") + " as " +
-             path.filename().string() + ", a table with a run in each column.",
-         path.string());
+             path_to_utf8(path.filename()) + ", a table with a run in each column." +
+             (negative && import_.negativeIsMissing
+                  ? " To import its negative values again, turn off 'Treat any negative value as missing' on "
+                    "the Runs tab."
+                  : ""),
+         path_to_utf8(path));
 }
 
 // ===========================================================================
@@ -1122,16 +1229,18 @@ void App::export_runs(const std::filesystem::path& path) {
 void App::import_spreadsheet(const std::filesystem::path& path) {
     const auto text = kin::read_text_file(path);
     if (!text) {
-        error("Can't open " + path.filename().string() + ".", path.string());
+        error("Can't open " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
         return;
     }
-    // v3.51's print-to-file format, or a table with a run in each column.
+    // v3.51's print-to-file format, or a table with a run in each column
+    // (not in rows, unlike import_runs_file).
     const bool table = !kin::is_v351_spreadsheet(*text);
     auto parsed = table ? kin::parse_run_table(*text, false) : kin::parse_spreadsheet(*text);
     if (!parsed.file) {
-        error(path.filename().string() + ": " + parsed.error, path.string());
+        error(path_to_utf8(path.filename()) + ": " + parsed.error, path_to_utf8(path));
         return;
     }
+    // A new file: the classic interface's batch results of the last one go.
     import_.type = ImportType::Spreadsheet;
     import_.path = path;
     import_.sheet = std::move(parsed.file);
@@ -1139,15 +1248,17 @@ void App::import_spreadsheet(const std::filesystem::path& path) {
     import_.runsInRows = false;
     import_.tableText = table ? *text : std::string();
     import_.mpaText.clear();
-    import_.selectedRun = import_.sheet->runs.front().number;
+    import_.selectedRun = import_.sheet->runs.front().number;  // a parsed file has at least one run
     batch_ = BatchState{};
     batch_.firstRun = import_.selectedRun;
 }
 
+// The file is not checked here: each dataset is parsed when the classic
+// interface reads it.
 void App::import_mpa(const std::filesystem::path& path) {
     const auto text = kin::read_text_file(path);
     if (!text) {
-        error("Can't open " + path.filename().string() + ".", path.string());
+        error("Can't open " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
         return;
     }
     import_.type = ImportType::Mpa;
@@ -1162,6 +1273,7 @@ void App::import_mpa(const std::filesystem::path& path) {
 // Reports
 // ===========================================================================
 
+// The numbering, date and units of the next report.
 kin::ReportContext App::report_context(std::optional<int> runNumber, bool firstInFile) const {
     kin::ReportContext ctx;
     ctx.sequenceNumber = report_.nextNumber;
@@ -1174,10 +1286,12 @@ kin::ReportContext App::report_context(std::optional<int> runNumber, bool firstI
 }
 
 // The report of every run that has results, one after another (one line
-// each in the short format).
+// each in the short format), numbered as write_report would number them.
 std::string App::current_report_text(bool forFile) const {
-    const bool first = forFile ? (report_.newFile || !std::filesystem::exists(report_.file) ||
-                                  std::filesystem::file_size(report_.file) == 0)
+    // (The error_code overloads: a file that cannot be checked counts as new, rather than throwing.)
+    std::error_code ec;
+    const bool first = forFile ? (report_.newFile || !std::filesystem::exists(report_.file, ec) ||
+                                  std::filesystem::file_size(report_.file, ec) == 0)
                                : true;
     std::string text;
     int n = 0;
@@ -1195,16 +1309,18 @@ std::string App::current_report_text(bool forFile) const {
 
 void App::choose_report_file() {
     show_save_dialog(FilePurpose::ReportFile,
-                     report_.file.empty() ? default_dir() + "results.txt" : report_.file.string());
+                     report_.file.empty() ? default_dir() + "results.txt" : path_to_utf8(report_.file));
 }
 
 bool App::append_report(const kin::Analysis& a, std::optional<int> runNumber, bool first) {
     std::error_code ec;
+    // (file_size gives -1, not 0, on an error.)
     const bool empty = !std::filesystem::exists(report_.file, ec) || std::filesystem::file_size(report_.file, ec) == 0;
     const auto text =
         kin::format_report(a, report_.options, report_context(runNumber, first && (report_.newFile || empty)));
+    // A new file is started afresh; otherwise the report goes on the end.
     if (!kin::write_text_file(report_.file, text, !report_.newFile)) {
-        error("Can't write the report file " + report_.file.filename().string() + ".", report_.file.string());
+        error("Can't write the report file " + path_to_utf8(report_.file.filename()) + ".", path_to_utf8(report_.file));
         return false;
     }
     report_.newFile = false;
@@ -1218,11 +1334,13 @@ void App::write_report() {
         return;
     }
     if (report_.file.empty()) {
+        // handle_file_results writes it once a file is chosen.
         pendingReport_ = PendingReport::Current;
         choose_report_file();
         return;
     }
     // Every run with results, in order; or the one result of the runs together.
+    // A failure stops the write, after the reports already appended.
     int written = 0;
     for (int k = 0; k < (joint_ ? 1 : static_cast<int>(runs_.size())); ++k) {
         const auto* a = run_analysis(k);
@@ -1231,10 +1349,10 @@ void App::write_report() {
         ++written;
     }
     report_.status = (written == 1 ? std::string("Report") : std::to_string(written) + " reports") + " written to " +
-                     report_.file.filename().string() + ".";
-    file_written(report_.file);
+                     path_to_utf8(report_.file.filename()) + ".";
+    file_written(report_.file);  // web: downloads the whole report file
     reportWritten_ = true;
-    info(report_.status, report_.file.string());  // seen from any tab (Alt+P)
+    info(report_.status, path_to_utf8(report_.file));  // seen from any tab (Alt+P)
 }
 
 void App::copy_report() {
@@ -1259,6 +1377,8 @@ void App::copy_results() {
     else if (runs_.size() > 1) t += ", " + run_label(current_);
     else if (analysisRun_) t += ", run #" + std::to_string(*analysisRun_);
     t += "\nParameter\tValue\tSD\tRelative SD (%)\tUnit\n";
+    // The equation's parameters (in def.params' order), then the derived
+    // quantities, which carry their own units.
     auto rows = a.parameter_rows();
     const size_t own = rows.size();
     for (auto& r : a.derived_quantities()) rows.push_back(std::move(r));
@@ -1291,7 +1411,7 @@ void App::copy_results() {
 void App::clear_table() {
     auto before = snapshot_table();
     if (before.rows.empty()) return;  // nothing to clear
-    const size_t count = before.rows.size();
+    const size_t count = before.rows.size();  // rows, including blank ones among the data
     set_table({});
     dataSource_ = "Entered by hand";
     dataRun_.reset();
@@ -1320,10 +1440,12 @@ void App::info(const std::string& message, const std::string& detail) {
 }
 
 void App::handle_file_results() {
-    if (auto text = take_clipboard_text()) apply_pasted_text(*text);
+    if (auto text = take_clipboard_text()) apply_pasted_text(*text);  // web only
     for (const auto& r : take_file_dialog_results()) {
-        const std::filesystem::path path = path_from_utf8(r.path);
-        settings_.set("lastDir", path.parent_path().string());
+        const std::filesystem::path path = path_from_utf8(r.path);  // dialogs give UTF-8
+        // Kept in the native narrow encoding (see default_dir). On Windows,
+        // path::string() throws for a character outside the ANSI code page.
+        settings_.set("lastDir", path_to_utf8(path.parent_path()));
         switch (r.purpose) {
             case FilePurpose::SaveTable: save_table(path); break;
             case FilePurpose::ImportSpreadsheet: import_spreadsheet(path); break;

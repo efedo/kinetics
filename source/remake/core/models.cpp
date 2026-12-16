@@ -16,6 +16,7 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr double kLo = 1e-6;
 constexpr double kHi = 1e6;
 
+// The table, in ModelId order: model_def() indexes it by id - 1.
 const std::vector<ModelDef>& models() {
     static const std::vector<ModelDef> defs = {
         {ModelId::MichaelisMenten, 'a', "Michaelis-Menten equation", "Michaelis-Menten",
@@ -135,7 +136,8 @@ const std::vector<ModelDef>& models() {
           {"Vmax", Role::Vmax, kLo, kHi, true}}},
 
         // An inhibitor that binds so tightly that it depletes: Morrison's
-        // equation, with the enzyme's concentration (held fixed by default).
+        // equation, with the enzyme's concentration (held fixed by default,
+        // see default_param_settings). [E]t = 0 gives linear inhibition.
         {ModelId::TightBinding, 's', "Tight-binding inhibition (Morrison)", "Tight-binding inhibition",
          "v = v0·(1 − ((E + [I] + K) − √((E + [I] + K)² − 4·E·[I])) / (2·E)),  K = Ki,app, E = [E]t",
          Family::Inhibition, "[I]", "v", "",
@@ -199,14 +201,16 @@ HillTerms hill_terms(double x, double K, double h) {
     return t;
 }
 
-// Version 4's equations, once, for values (T = double) and for values with
-// their derivatives (T = Dual).
+// 10^a, for double or Dual (std::exp or kin::exp, found by ADL).
 template <class T>
 T pow10(const T& a) {
     using std::exp;
     return exp(a * kLn10);
 }
 
+// Version 4's equations, once, for values (T = double) and for values with
+// their derivatives (T = Dual). x is the plotted variable, z the run's level
+// (0 for the equations without one); p follows the table's parameter order.
 template <class T>
 T version4(ModelId id, double x, double z, const T* p) {
     using std::exp;
@@ -240,10 +244,13 @@ T version4(ModelId id, double x, double z, const T* p) {
     return T(kNaN);
 }
 
+// The equations computed by version4<T> (all after substrate inhibition, which
+// has closed forms below), and unknown ids above the table.
 bool is_version4_curve(ModelId id) { return static_cast<int>(id) > static_cast<int>(ModelId::SubstrateInhibition); }
 
+// 1 / (ln10 R T), T in kelvin: log10(v) = log10(A) - Ea * factor, so
+// d(log10 v)/dEa = -factor. Infinite at absolute zero, negative below it.
 double arrhenius_factor(double tCelsius) {
-    // d(log10 v)/dEa = -1 / (ln10 R T)
     const double tK = tCelsius + kKelvinOffset;
     return 1.0 / (kLn10 * kGasConstantKcal * tK);
 }
@@ -279,6 +286,8 @@ double signed_pow(double base, double exponent) {
     return -std::pow(-base, exponent);
 }
 
+// v3.51's equations and substrate inhibition in closed form; NaN where a
+// denominator vanishes. Powers of x are signed (signed_pow), as in v3.51.
 double evaluate(ModelId id, double x, std::span<const double> p) {
     if (is_version4_curve(id)) return evaluate(id, x, 0.0, p);
     switch (id) {
@@ -339,6 +348,8 @@ double evaluate(ModelId id, double x, double z, std::span<const double> p) {
     return std::isfinite(v) ? v : kNaN;
 }
 
+// Version 4's equations: each parameter seeded with a unit derivative of its
+// own, so one evaluation in Dual gives every dy/dp_j.
 bool gradient(ModelId id, double x, double z, std::span<const double> p, std::span<double> d) {
     if (!is_version4_curve(id)) return gradient(id, x, p, d);
     std::array<Dual, kMaxDualParams> q;
@@ -351,6 +362,8 @@ bool gradient(ModelId id, double x, double z, std::span<const double> p, std::sp
     return std::isfinite(r.v);
 }
 
+// Analytic derivatives of the closed forms above (checked against finite
+// differences in test_models.cpp).
 bool gradient(ModelId id, double x, std::span<const double> p, std::span<double> d) {
     if (is_version4_curve(id)) return gradient(id, x, 0.0, p, d);
     switch (id) {
@@ -375,11 +388,14 @@ bool gradient(ModelId id, double x, std::span<const double> p, std::span<double>
         }
         case ModelId::HillGt0:
         case ModelId::HillGe1: {
+            // d/dh uses d(x^h)/dh = x^h ln|x| and d(K^h)/dh = K^h ln K.
+            // Ratios to den first, so that z1 z2 can't overflow on its own.
             const auto t = hill_terms(x, p[0], p[1]);
             const double den = t.z1 + t.z2;
-            d[0] = -p[2] * t.z1 * t.dz2 / sq(den);
-            d[1] = p[2] * t.z1 * t.z2 * (t.lnx - t.lnK) / sq(den);
-            d[2] = t.z1 / den;
+            const double f1 = t.z1 / den, f2 = t.z2 / den;
+            d[0] = -p[2] * f1 * (t.dz2 / den);
+            d[1] = p[2] * f1 * f2 * (t.lnx - t.lnK);
+            d[2] = f1;
             break;
         }
         case ModelId::ActivatorGt0:
@@ -387,9 +403,10 @@ bool gradient(ModelId id, double x, std::span<const double> p, std::span<double>
             const auto t = hill_terms(x, p[0], p[1]);
             const double den = t.z1 + t.z2;
             const double span = p[2] - p[3];
-            d[0] = -span * t.z1 * t.dz2 / sq(den);
-            d[1] = span * t.z1 * t.z2 * (t.lnx - t.lnK) / sq(den);
-            d[2] = t.z1 / den;
+            const double f1 = t.z1 / den, f2 = t.z2 / den;
+            d[0] = -span * f1 * (t.dz2 / den);
+            d[1] = span * f1 * f2 * (t.lnx - t.lnK);
+            d[2] = f1;
             d[3] = 1.0 - d[2];
             break;
         }
@@ -397,22 +414,26 @@ bool gradient(ModelId id, double x, std::span<const double> p, std::span<double>
             const auto t = hill_terms(x, p[0], p[1]);
             const double den = t.z1 + t.z2;
             const double span = p[3] - p[2];
-            d[0] = span * t.z1 * t.dz2 / sq(den);
-            d[1] = -span * t.z1 * t.z2 * (t.lnx - t.lnK) / sq(den);
-            d[2] = t.z1 / den;
+            const double f1 = t.z1 / den, f2 = t.z2 / den;
+            d[0] = span * f1 * (t.dz2 / den);
+            d[1] = -span * f1 * f2 * (t.lnx - t.lnK);
+            d[2] = f1;
             d[3] = 1.0 - d[2];
             break;
         }
         case ModelId::InhibitionI50: {
+            // z5 = 1 - 2 vmin/v0 depends on vmin and v0 too, hence the second
+            // terms of d[2] and d[3].
             const auto t = hill_terms(x, p[0], p[1]);
             const double v0 = p[3], vmin = p[2];
             const double z5 = 1.0 - 2.0 * vmin / v0;
             const double den = t.z2 * z5 + t.z1;
             const double span = v0 - vmin;
-            d[0] = span * t.z1 * z5 * t.dz2 / sq(den);
-            d[1] = -span * t.z1 * z5 * t.z2 * (t.lnx - t.lnK) / sq(den);
-            d[2] = t.z1 / den - 2.0 * span * t.z1 * t.z2 / (v0 * sq(den));
-            d[3] = 1.0 - t.z1 / den + 2.0 * vmin * span * t.z1 * t.z2 / (sq(v0) * sq(den));
+            const double f1 = t.z1 / den, f2 = t.z2 / den;
+            d[0] = span * f1 * z5 * (t.dz2 / den);
+            d[1] = -span * f1 * z5 * f2 * (t.lnx - t.lnK);
+            d[2] = f1 - 2.0 * span * f1 * f2 / v0;
+            d[3] = 1.0 - f1 + 2.0 * vmin * span * f1 * f2 / sq(v0);
             break;
         }
         case ModelId::Arrhenius:
@@ -437,6 +458,8 @@ bool gradient(ModelId id, double x, std::span<const double> p, std::span<double>
     return true;
 }
 
+// The Hill-type cases solve for x^h, then take the signed root, so a y beyond
+// the plateau (or below zero) gives the curve's branch at x < 0.
 std::optional<double> inverse(ModelId id, double y, std::span<const double> p) {
     std::optional<double> r;
     switch (id) {
@@ -445,6 +468,7 @@ std::optional<double> inverse(ModelId id, double y, std::span<const double> p) {
             break;
         case ModelId::HillGt0:
         case ModelId::HillGe1:
+            // x^h = y Km^h / (Vmax - y).
             if (p[2] != y) r = signed_pow(y * std::pow(p[0], p[1]) / (p[2] - y), 1.0 / p[1]);
             break;
         case ModelId::ActivatorGt0:
@@ -459,6 +483,7 @@ std::optional<double> inverse(ModelId id, double y, std::span<const double> p) {
             if (y > 0.0) r = p[0] * (p[1] / y - 1.0);
             break;
         case ModelId::InhibitionI50:
+            // [I]^h = I50^h (v0 - y) z5 / (y - vmin), z5 = 1 - 2 vmin/v0.
             if (p[3] != 0.0 && y > p[2]) {
                 const double v = std::pow(p[0], p[1]) * (p[3] - y) * (1.0 - 2.0 * p[2] / p[3]);
                 r = signed_pow(v / (y - p[2]), 1.0 / p[1]);
@@ -488,9 +513,12 @@ std::optional<double> inverse(ModelId id, double y, std::span<const double> p) {
             break;
         }
         case ModelId::TightBinding: {
-            // From the enzyme bound, B = E (1 - v/v0): I = B (E + K - B) / (E - B).
-            const double e = p[2], b = e * (1.0 - y / p[1]);
-            if (y > 0.0 && y <= p[1] && b < e) r = b * (e + p[0] - b) / (e - b);
+            // From the enzyme bound, B = E (1 - f) with f = v/v0: I = B (E + K - B) / (E - B),
+            // which simplifies to (1 - f)(E f + K) / f: no cancellation, and E = 0 is linear inhibition.
+            if (y > 0.0 && y <= p[1]) {
+                const double f = y / p[1];
+                r = (1.0 - f) * (p[2] * f + p[0]) / f;
+            }
             break;
         }
         case ModelId::PhAcidLimb:

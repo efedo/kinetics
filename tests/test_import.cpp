@@ -238,12 +238,12 @@ TEST_CASE(import_xy_table, "import: two-column table separators, headings and bl
     CHECK(parse_xy_table("x y\nnone here\n").empty());
 }
 
-TEST_CASE(import_xy_format, "import: format_xy_table writes quoted headings, 10 digits and blank cells") {
+TEST_CASE(import_xy_format, "import: format_xy_table writes quoted headings, every digit and blank cells") {
     const std::vector<Point> rows = {{1, 2}, {0.1, kNaN}, {kNaN, 3}, {1.23456789012345, -4e-7}, {kInf, 5}, {kNaN, kNaN}};
     const std::string text = format_xy_table(rows, "[S]", "v");
-    CHECK(text == "\"[S]\",\"v\"\n1,2\n0.1,\n,3\n1.23456789,-4e-07\n,5\n,\n");
-    // Reading it back gives the values to 10 digits; the all-blank row is dropped.
-    CHECK(same_points(parse_xy_table(text), {{1, 2}, {0.1, kNaN}, {kNaN, 3}, {1.23456789, -4e-7}, {kNaN, 5}}));
+    CHECK(text == "\"[S]\",\"v\"\n1,2\n0.1,\n,3\n1.23456789012345,-4e-07\n,5\n,\n");
+    // Reading it back gives the same values; the all-blank row is dropped.
+    CHECK(same_points(parse_xy_table(text), {{1, 2}, {0.1, kNaN}, {kNaN, 3}, {1.23456789012345, -4e-7}, {kNaN, 5}}));
     CHECK(format_xy_table({}, "X", "Y") == "\"X\",\"Y\"\n");
 }
 
@@ -360,4 +360,42 @@ TEST_CASE(import_v351_detection, "import: v3.51's spreadsheet format is recognis
     CHECK(!is_v351_spreadsheet("[S],v\n1,2\n"));
     CHECK(!is_v351_spreadsheet("substrate=1\n"));
     CHECK(!is_v351_spreadsheet(""));
+}
+
+// Quoted cells keep their delimiters, one delimiter is used per line, a
+// European file (";" with decimal commas) reads as numbers, and a UTF-8
+// byte order mark is not part of the first cell.
+TEST_CASE(import_cells_quotes_and_locales, "import: quoted headings, decimal commas and a byte order mark") {
+    // Quoted headings with commas name the right runs, with their levels.
+    const auto quoted = parse_run_table("\"[S], mM\",\"[I] = 0\",\"[I] = 5\"\n1,2,3\n2,4,6\n");
+    CHECK(quoted.file && quoted.file->runs.size() == 2);
+    CHECK(quoted.file->runs[0].name == "[I] = 0" && quoted.file->runs[1].name == "[I] = 5");
+    // Semicolons with decimal commas.
+    const auto euro = parse_run_table("[S];v\n0,5;1,25\n2;3,5\n");
+    CHECK(euro.file && euro.file->runs.size() == 1);
+    CHECK(euro.file->x == std::vector<double>({0.5, 2.0}) && euro.file->runs[0].y == std::vector<double>({1.25, 3.5}));
+    CHECK(same_points(parse_xy_table("0,5;1,25\n"), {{0.5, 1.25}}));
+    // A comma-separated line keeps the comma as its delimiter.
+    CHECK(same_points(parse_xy_table("0.5,1.25\n"), {{0.5, 1.25}}));
+    // A byte order mark is dropped on reading.
+    clean_tmp();
+    std::error_code ec;
+    std::filesystem::create_directories(kTmp, ec);
+    CHECK(write_text_file(kTmp / "bom.csv", "\xEF\xBB\xBF" "0.5,1.0,0.8\n1,2,1.6\n", false));
+    const auto text = read_text_file(kTmp / "bom.csv");
+    CHECK(text && text->rfind("0.5,", 0) == 0);
+    const auto runs = parse_run_table(*text);
+    CHECK(runs.file && runs.file->x.size() == 2 && runs.file->runs.size() == 2);
+    // A failed write leaves no temporary file, and a new file is complete.
+    CHECK(!write_text_file(kTmp, "x", false));  // a folder
+    CHECK(!std::filesystem::exists(kTmp.string() + ".tmp", ec));
+    clean_tmp();
+}
+
+// Exported runs keep every digit, so that importing them gives the same numbers.
+TEST_CASE(import_run_table_exact, "import: a table of runs is written with every digit") {
+    const double v = 0.1 + 0.2;  // 0.30000000000000004
+    const auto text = format_run_table({{"Run 1", {{1.0 / 3.0, v}}}}, "[S]");
+    const auto back = parse_run_table(text);
+    CHECK(back.file && back.file->x[0] == 1.0 / 3.0 && back.file->runs[0].y[0] == v);
 }

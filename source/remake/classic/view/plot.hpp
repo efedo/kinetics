@@ -10,8 +10,9 @@
 // (get_xplot, get_yplot, return_yhat, ...); here non_linear_plot takes the
 // analysis and plot type and asks the core for each display mode.
 //
-// Arrays are 1-based, as in v3.51. A coordinate of 1e10 or more means
-// "undefined" (v3.51's convention; the core's NaN is turned into 1e10).
+// Arrays are 1-based, as in v3.51. A coordinate of 1e9 or more is
+// "undefined" (v3.51's convention: it marked them 1e10, as plot_value does
+// with the core's NaN and infinities).
 
 #include <vector>
 
@@ -27,10 +28,15 @@ inline constexpr int LINEAR_PLOT = 0;
 inline constexpr int NON_LINEAR_PLOT = 1;
 
 class plot {
+    // The frame the data fill, in pixels (set_frame); the axes overhang it.
     int left = 0;
     int right = 0;
     int top = 0;
     int bottom = 0;
+    // Extents of the defined points (with the origin when asked), of the
+    // line or curve, and of the axes: the union of both, widened to whole
+    // tick steps. A tick step is factor * increment (increment 1, 2 or 5);
+    // tick labels are in units of factor, shown as the "scaling factor".
     // v3.51 also had xap and xip, the points' x extent before the origin
     // was added, for calculate_xy_line; the core's curve does that itself.
     float xmax_point = 0;
@@ -64,24 +70,29 @@ class plot {
     void label_graph(const char* xl, const char* yl, int xdir, int ydir);
     void plot_points(int num, const float* x_point, const float* y_point);
     void set_frame();
-    int x_coord(float);
-    int y_coord(float);
+    int x_coord(float);  // the pixel column of a value
+    int y_coord(float);  // the pixel row of a value
     float get_start_value(float, float, float);
     float get_stop_value(float, float, float);
     float get_next_big_num(float);
     float get_next_small_num(float);
     void get_step_size(float, float, float&, float&);
+    // An axis end rounded outwards (give or take 0.1%) to two significant
+    // figures, x.y * 10^n; 0 stays 0.
     float get_max_number(float);
     float get_min_number(float);
     // v3.51's print_error (an error box, then exit to DOS) was never called.
 
 public:
+    // Each plot loops until ESC: SPACE changes the display mode, and every
+    // key redraws.
     // x[1..num], y[1..num]: the data; the line is intercept + slope*x.
     Task<void> linear_plot(const float* x, const float* y, int num, float intercept, float slope);
     // pt is the plot type (P_NORMAL ... P_ARRHENIUS); xl and yl are the axis
     // labels (UTF-8); origin, txal and tyal the starting display mode.
     Task<void> non_linear_plot(const kin::Analysis& a, int pt, const char* xl, const char* yl, int origin, int txal,
                                int tyal);
+    // yhat[1..num] against resid[1..num].
     Task<void> residual_plot(const float* yhat, const float* resid, int num);
 };
 

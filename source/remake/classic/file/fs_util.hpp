@@ -1,5 +1,6 @@
 #pragma once
-// File-system helpers for the file browser (DIRECT.CPP) and KIN_FILE.CPP.
+// File-system helpers for the file browser (DIRECT.CPP), KIN_FILE.CPP and
+// sync.cpp.
 // v3.51 used DOS calls (findfirst, getdisk, access); these are the modern
 // equivalents. Nothing here throws: a coroutine that throws terminates.
 
@@ -32,11 +33,14 @@ std::vector<char> logical_drives();
 bool is_hidden(const std::filesystem::path& p);
 
 // The names (UTF-8, sorted without regard to case) of the folders or of the
-// other entries in `dir`, skipping hidden and system ones.
+// other entries in `dir`, skipping hidden and system ones. Empty if `dir`
+// can't be read; a read error part way stops the list there.
 std::vector<std::string> list_names(const std::filesystem::path& dir, bool folders);
 
+// False on an error or an empty path.
 bool exists(const std::filesystem::path& p);
 bool is_directory(const std::filesystem::path& p);
+// True for a missing or zero-length file (a report then starts afresh).
 bool is_empty_or_missing(const std::filesystem::path& p);
 
 }  // namespace classic::fsu

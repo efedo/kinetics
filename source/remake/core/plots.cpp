@@ -8,8 +8,9 @@ namespace kin {
 namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
-constexpr int kCurveSamples = 400;
+constexpr int kCurveSamples = 400;  // per curve, evenly spaced in plot X
 
+// "log10[S]" for a bracketed name, "log10(v)" otherwise.
 std::string log_label(std::string_view name) {
     if (!name.empty() && name.front() == '[') return "log10" + std::string(name);
     return "log10(" + std::string(name) + ")";
@@ -22,11 +23,12 @@ std::string half_sat_name(ModelId m) {
 
 bool is_inhibition(ModelId m) { return model_def(m).family == Family::Inhibition; }
 
+// What the transforms need from the fit; `p` refers into the Analysis.
 struct Ctx {
     ModelId m;
     const std::vector<double>& p;
-    double K;  // half-saturation constant
-    double V;  // Vmax, or v0 for the inhibition equations (v3.51 get_yplot)
+    double K;  // half-saturation constant (1 without one)
+    double V;  // Vmax, or v0 for the equations without a Vmax (v3.51 get_yplot); 1 without either
 };
 
 Ctx make_ctx(const Analysis& a) {
@@ -38,6 +40,9 @@ Ctx make_ctx(const Analysis& a) {
     return {m, p, iK ? p[static_cast<size_t>(*iK)] : 1.0, iV ? p[static_cast<size_t>(*iV)] : 1.0};
 }
 
+// Plot X (tx) and Y (ty) of a point (x, y) in the data's units: NaN where the
+// transform is undefined (a reciprocal of 0, a log of a value <= 0, T at or
+// below absolute zero). Negative values are transformed where defined.
 double tx(PlotType t, const Ctx& c, double x, double y) {
     switch (t) {
         case PlotType::Normal:
@@ -86,9 +91,16 @@ double inverse_x(PlotType t, const Ctx& c, double X) {
 }
 
 // Where the fitted curve meets Y = 0, in plot units (v3.51 return_x_at_y0,
-// which transformed some of these values twice).
+// which transformed some of these values twice). The linearised plots'
+// intercepts (-1/K, -K, V) are those of the Michaelis-Menten and Hill forms;
+// Hill and LogLog read the curve where v = V/2 and v = 1.
 std::optional<double> x_intercept(PlotType t, const Ctx& c) {
     if (is_inhibition(c.m) || c.m == ModelId::Arrhenius) return std::nullopt;
+    // Substrate inhibition's linearised curves bend back, so -1/Km, -Km and
+    // Vmax are not where they meet Y = 0.
+    if (c.m == ModelId::SubstrateInhibition &&
+        (t == PlotType::LineweaverBurk || t == PlotType::HanesWoolf || t == PlotType::EadieHofstee))
+        return std::nullopt;
     std::optional<double> raw;
     switch (t) {
         case PlotType::Normal:
@@ -111,12 +123,15 @@ std::optional<double> x_intercept(PlotType t, const Ctx& c) {
     return std::nullopt;
 }
 
+// Widens [lo, hi] to take in v; non-finite values are ignored.
 void include(double v, double& lo, double& hi) {
     if (!std::isfinite(v)) return;
     lo = std::min(lo, v);
     hi = std::max(hi, v);
 }
 
+// A 5% margin each side. An empty range becomes 0..1; a single value gets a
+// span of 20% of itself (1 at zero).
 void pad(double& lo, double& hi) {
     if (!(lo <= hi)) {
         lo = 0.0;
@@ -247,6 +262,7 @@ PlotData make_plot(const Analysis& a, PlotType t, const PlotOptions& opt) {
         pd.labels.push_back(static_cast<int>(i) + 1);
     }
 
+    // The data's extent, from the points that have both coordinates.
     double xlo = INFINITY, xhi = -INFINITY, ylo = INFINITY, yhi = -INFINITY;
     for (size_t i = 0; i < pd.px.size(); ++i) {
         if (!std::isfinite(pd.px[i]) || !std::isfinite(pd.py[i])) continue;
@@ -257,12 +273,13 @@ PlotData make_plot(const Analysis& a, PlotType t, const PlotOptions& opt) {
     if (t == PlotType::Residual) {
         pd.zeroLine = true;
     } else if (xlo <= xhi) {
+        // The curve's X range, [xs, xe]: the data's, widened as the options ask.
         double xs = xlo, xe = xhi;
         if (opt.extendToYAxis) {
             xs = std::min(xs, 0.0);
             xe = std::max(xe, 0.0);
         }
-        // The levels, each once.
+        // The levels, each once (analyse() sorts a.z, which std::unique needs).
         std::vector<double> zs(a.z);
         zs.erase(std::unique(zs.begin(), zs.end()), zs.end());
         if (!levels) {
@@ -276,6 +293,7 @@ PlotData make_plot(const Analysis& a, PlotType t, const PlotOptions& opt) {
             // Y = 0, so that one sees where the lines cross; not when that
             // is far beyond the data (lines all but parallel).
             for (double z : zs) {
+                // The line through its values at the data's extreme 1/[S], and where it meets Y = 0.
                 const double y1 = ty(t, c, 1.0 / xlo, evaluate(m, 1.0 / xlo, z, c.p));
                 const double y2 = ty(t, c, 1.0 / xhi, evaluate(m, 1.0 / xhi, z, c.p));
                 const double slope = (y2 - y1) / (xhi - xlo);
@@ -285,6 +303,9 @@ PlotData make_plot(const Analysis& a, PlotType t, const PlotOptions& opt) {
         }
         const double dataYSpan = std::max(yhi - ylo, std::fabs(yhi) * 1e-3 + 1e-300);
         double cylo = INFINITY, cyhi = -INFINITY, cxlo = INFINITY, cxhi = -INFINITY;
+        // Samples the curve at level z evenly in plot X: X back to x, then the
+        // equation, then both transforms (Eadie-Hofstee, whose X is v, finds x
+        // from v by the inverse). A sample without both coordinates is a gap.
         auto sample = [&](double z, std::vector<double>& outX, std::vector<double>& outY) {
             for (int k = 0; k < kCurveSamples; ++k) {
                 const double X = xs + (xe - xs) * k / (kCurveSamples - 1);

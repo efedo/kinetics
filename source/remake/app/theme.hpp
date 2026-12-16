@@ -33,8 +33,9 @@ struct Palette {
     ImVec4 good;     // a fit that needs no further attention
 };
 
-// Sets the Dear ImGui and ImPlot sizes. `scale` is the display scale (1.0 at
-// 96 dpi). Call once, before set_theme.
+// Sets the Dear ImGui sizes (ImPlot's keep their defaults) and the colours.
+// `scale` is the display scale (1.0 at 96 dpi). Call once, after
+// ImPlot::CreateContext and before set_style and set_theme.
 void init_style(float scale);
 
 // Sets the colours. System, the default, follows the operating system's (or
@@ -45,6 +46,7 @@ ThemeChoice theme_choice();
 // Call when the operating system's light or dark setting changes.
 void system_theme_changed();
 
+// Sets the style's sizes and colours, keeping the font sizes.
 void set_style(StyleChoice style);
 StyleChoice style_choice();
 const char* style_name(StyleChoice style);   // "default", ... (settings, command line)
@@ -77,7 +79,7 @@ struct Fonts {
 };
 Fonts& fonts();
 
-// Background colours of the menu bar and of the status bar's messages.
+// The background of the menu bar, and of the status bar (which a message tints).
 ImVec4 bar_colour();
 
 }  // namespace app

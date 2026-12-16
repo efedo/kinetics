@@ -1,6 +1,7 @@
-// Right panel: the Results tab (verdict, parameters, the Calculate box,
-// graph and residuals on one screen; v3.51 View menu and Calculate > new X /
-// new Y) and the Report tab.
+// Right panel: its tabs, Getting started, the Results tab (verdict,
+// parameters, the Calculate box, graph, Compare equations and residuals on
+// one screen; v3.51 View menu and Calculate > new X / new Y) and the Report
+// tab. The graph itself is drawn in ui_plot.cpp, the Runs tab in ui_runs.cpp.
 
 #include <imgui.h>
 #include <imgui_stdlib.h>
@@ -29,6 +30,7 @@ struct PlainLine {
 
 std::string p_text(double p) { return p < 0.0001 ? std::string("P < 0.0001") : "P = " + kin::fmt_g(p, 2); }
 
+// "0.20–5.00", for the ranges of the data in units of a fitted constant.
 std::string range_text(double lo, double hi) {
     char buf[64];
     std::snprintf(buf, sizeof buf, "%.2f\xE2\x80\x93%.2f", lo, hi);
@@ -114,6 +116,7 @@ std::vector<PlainLine> plain_interpretation(const kin::Analysis& a) {
     return out;
 }
 
+// "a, b and c".
 std::string join_names(const std::vector<std::string>& names) {
     std::string s;
     for (size_t i = 0; i < names.size(); ++i)
@@ -186,7 +189,8 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
         bad.push_back({VerdictLevel::Bad, "The fit did not converge, so these may not be the best values.",
                        f.message + " Try a higher iteration limit or other initial estimates (Fitting options)."});
 
-    // Parameters held at a bound: the data did not determine them.
+    // Parameters held at a bound: the data did not determine them. They are
+    // left out of the SD checks below.
     std::vector<bool> atBound(def.params.size(), false);
     for (const auto& h : a.parameters_at_bounds()) {
         const auto j = static_cast<size_t>(h.index);
@@ -227,6 +231,7 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
         }
         if (!judged_by_relative_sd(def.params[j].role, def.family)) continue;
         judged.push_back(name(j));
+        // A value of zero has no relative SD: it counts as undetermined.
         const double pct = f.p[j] != 0.0 ? std::fabs(f.sd[j] * 100.0 / f.p[j]) : INFINITY;
         if (pct > 10.0) {
             loose.push_back(name(j));
@@ -250,8 +255,10 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
                       precision_advice(a, worstRole)};
         (none ? bad : caution).push_back(v);
     } else if (const auto iK = kin::param_index(m, kin::Role::HalfSat);
-               iK && !atBound[static_cast<size_t>(*iK)] && m != kin::ModelId::ProgressCurve) {
+               iK && !atBound[static_cast<size_t>(*iK)] && !f.fixed[static_cast<size_t>(*iK)] &&
+               m != kin::ModelId::ProgressCurve && m != kin::ModelId::TightBinding) {
         // Precise, but only because the curve is extrapolated beyond the data.
+        // (Not for a K the user fixed, nor tight binding, whose range is set by [E]t.)
         const auto jK = static_cast<size_t>(*iK);
         const double K = f.p[jK];
         const std::string x(def.xName), k = name(jK), times = " \xC3\x97 ";
@@ -348,6 +355,9 @@ void App::draw_right_panel() {
         ImGui::Spacing();
     }
     if (!ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_DrawSelectedOverline)) return;
+    // A tab asked for (requestedTab_) is selected when it is submitted; the
+    // request then lapses at the end of the bar, so one made while drawing a
+    // later tab is lost.
     auto tab = [&](const char* label, Tab t, void (App::*fn)(), bool* open = nullptr) {
         const ImGuiTabItemFlags f = (requestedTab_ && *requestedTab_ == t) ? ImGuiTabItemFlags_SetSelected : 0;
         if (ImGui::BeginTabItem(label, open, f)) {
@@ -461,6 +471,7 @@ void App::draw_getting_started() {
 void App::draw_results_tab() {
     const float fs = ImGui::GetFontSize();
     if (!analysis_) {
+        focusCalcX_ = focusCalcY_ = false;  // no Calculate box to put the cursor in
         // Another run has results, but not this one: why its fit failed, or
         // how to fit it.
         const auto& failure = runs_[static_cast<size_t>(current_)].error;
@@ -521,6 +532,7 @@ void App::draw_results_summary(const kin::Analysis& a, bool twoColumns) {
     const float gap = fs * 1.5f;
     // The Calculate box, for a curve of one variable.
     const bool calc = !kin::uses_level(a.model());
+    if (!calc) focusCalcX_ = focusCalcY_ = false;  // Alt+X and Alt+Y have no box to go to
     const float boxW = calc ? prediction_box_width(a) : 0.0f;
     if (twoColumns) {
         ImGui::BeginGroup();
@@ -572,6 +584,7 @@ void App::draw_result_notes(const kin::Analysis& a) {
     };
     // The runs fitted together: how many, at how many levels.
     if (!a.z.empty()) {
+        // a.z is in order of level (core/analysis.cpp), so unique() leaves each level once.
         std::vector<double> levels(a.z);
         levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
         const std::string z(kin::model_def(a.model()).zName);
@@ -633,6 +646,8 @@ void App::draw_parameter_values(const kin::Analysis& a) {
     // between the rows hold it together as a table. Quantities derived from
     // the constants (kcat, activation parameters) follow them.
     const auto& def = kin::model_def(a.model());
+    // The equation's parameters, then rows of their own (Arrhenius's Ea in
+    // kJ/mol, its unit in its name), then from `own` on the derived quantities.
     auto rows = a.parameter_rows();
     const size_t own = rows.size();
     for (auto& r : a.derived_quantities()) rows.push_back(std::move(r));
@@ -642,6 +657,7 @@ void App::draw_parameter_values(const kin::Analysis& a) {
     struct Cells {
         std::string value, sd, unit, pct, ci, tag, full;
         double pctValue = NAN;
+        bool judged = true;  // a relative SD over 10% is a warning, as in the verdict
     };
     std::vector<Cells> cells(rows.size());
     bool anyUnit = false, anyTag = false;
@@ -654,6 +670,7 @@ void App::draw_parameter_values(const kin::Analysis& a) {
         if (i < def.params.size()) c.unit = unit_of(def.params[i].role, a.model());
         else if (i >= own) c.unit = kin::fill_x_unit(r.unit, xUnit_, def.xName);
         c.pctValue = r.value != 0.0 ? std::fabs(r.sd * 100.0 / r.value) : NAN;
+        if (i < def.params.size()) c.judged = judged_by_relative_sd(def.params[i].role, def.family);
         if (!r.fixed && std::isfinite(c.pctValue)) c.pct = format_percent(c.pctValue);
         const bool hasCi = std::isfinite(r.lo) && std::isfinite(r.hi);
         if (hasCi) c.ci = format_value_sd(r.lo, r.sd).value + " to " + format_value_sd(r.hi, r.sd).value;
@@ -669,6 +686,7 @@ void App::draw_parameter_values(const kin::Analysis& a) {
     // The columns' widths: the large type for the table, the normal type for
     // the headings and the interval.
     const float pad = fs * 0.45f;
+    // The widest of a column's heading and its rows' text(i), with the cell padding.
     auto widest = [&](auto text, const char* heading, bool large) {
         float w = ImGui::CalcTextSize(heading).x;
         if (large) push_large_font();
@@ -766,7 +784,7 @@ void App::draw_parameter_values(const kin::Analysis& a) {
         ImGui::TableNextColumn();
         if (!c.pct.empty()) {
             right_aligned(c.pct.c_str(), wPct);
-            if (c.pctValue <= 10.0) ImGui::TextUnformatted(c.pct.c_str());
+            if (c.pctValue <= 10.0 || !c.judged) ImGui::TextUnformatted(c.pct.c_str());
             else ImGui::TextColored(palette().warning, "%s", c.pct.c_str());
         }
         if (showCi) {
@@ -859,8 +877,11 @@ void App::draw_residuals_section(const kin::Analysis& a) {
 
 const kin::EquationComparison& App::comparison_of(const kin::Analysis& a) {
     // What the comparison was made for: made again when that changes.
+    // (The enzyme, time unit and assay values change the rivals' derived rows,
+    // which Use adopts.)
     std::vector<double> key = {static_cast<double>(a.model()), static_cast<double>(a.data.size()), a.fit.sse,
-                               static_cast<double>(a.request.weighting), a.request.enzyme};
+                               static_cast<double>(a.request.weighting), a.request.enzyme,
+                               static_cast<double>(a.request.rateTime), a.request.assaySubstrate, a.request.assayKm};
     key.insert(key.end(), a.fit.p.begin(), a.fit.p.end());
     for (double& v : key)
         if (std::isnan(v)) v = -1e300;  // NaN would never compare equal
@@ -878,8 +899,12 @@ void App::use_compared(const kin::EquationComparison::Row& row) {
     kin::AnalysisOutcome outcome;
     outcome.analysis = row.analysis;
     const bool together = joint_;
+    // Results already out of date (the options changed since) stay so: the
+    // rival was fitted with the options of the results shown.
+    const bool wasStale = results_stale();
     set_model(row.model);
     apply_analysis(std::move(outcome), analysisRun_, together);
+    if (wasStale) mark_stale();
     info(std::string("Now using ") + equation_name(row.model) + ".");
 }
 
@@ -993,13 +1018,15 @@ void App::draw_history_section(const kin::Analysis& a) {
                     kin::fmt_g(a.fit.initial[static_cast<size_t>(j)]).c_str());
     }
     const bool gn = a.fit.method == kin::Method::GaussNewton;
+    // Iteration, SSE, Marquardt's lambda or Gauss-Newton's step fraction, whether
+    // the step was accepted, then each parameter.
     if (ImGui::BeginTable("##history", 4 + np, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollY,
                           ImVec2(0, ImGui::GetFontSize() * 16.0f))) {
         ImGui::TableSetupScrollFreeze(0, 1);
         ImGui::TableSetupColumn("Iter.");
         ImGui::TableSetupColumn("Sum of squares");
         ImGui::TableSetupColumn(gn ? "Step" : "Lambda");
-        ImGui::TableSetupColumn("Step");
+        ImGui::TableSetupColumn("Outcome");
         for (const auto& p : def.params) ImGui::TableSetupColumn(std::string(p.name).c_str());
         ImGui::TableHeadersRow();
         for (const auto& h : a.fit.history) {
@@ -1025,7 +1052,8 @@ void App::draw_history_section(const kin::Analysis& a) {
 
 std::optional<std::pair<double, double>> App::calculated_point(const kin::Analysis& a) const {
     double v = 0.0;
-    if (parse_cell(calcInput_, v) != CellState::Number) return std::nullopt;
+    // Not for runs fitted together: a curve per level, and the box is hidden.
+    if (kin::uses_level(a.model()) || parse_cell(calcInput_, v) != CellState::Number) return std::nullopt;
     if (calcInputIsX_) {
         if (const double y = kin::evaluate(a.model(), v, a.fit.p); std::isfinite(y)) return std::pair{v, y};
         return std::nullopt;
@@ -1095,6 +1123,7 @@ void App::draw_prediction_box(const kin::Analysis& a, float width) {
                                            ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY |
                                                ImGuiChildFlags_AlwaysUseWindowPadding,
                                            ImGuiWindowFlags_NoScrollbar);
+    // The child has taken its colours and padding; what is in it uses the usual ones.
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
     if (visible) {
@@ -1124,6 +1153,8 @@ void App::draw_prediction_box(const kin::Analysis& a, float width) {
             const bool typed = !calcInput_.empty() && calcInputIsX_ == isX;
             const bool answer = !typed && pt.has_value();
             const double value = answer ? (isX ? pt->first : pt->second) : NAN;
+            // Made afresh each frame (ImGui keeps its own copy while the field
+            // is edited); an edit makes this field the one typed in.
             std::string text = typed ? calcInput_ : answer ? kin::fmt_g(value, 4) : std::string();
             ImGui::PushID(isX ? "x" : "y");
             if (std::exchange(isX ? focusCalcX_ : focusCalcY_, false)) ImGui::SetKeyboardFocusHere();
@@ -1202,6 +1233,13 @@ void App::draw_report_tab() {
         no_results_text();
         return;
     }
+    // Out-of-date results are reported as they were fitted: say so here too.
+    bool stale = results_stale();
+    for (int k = 0; k < static_cast<int>(runs_.size()) && !stale; ++k) stale = run_analysis(k) && run_stale(k);
+    if (stale)
+        warning_text("Some results are out of date: the equation or options have changed since they were fitted. "
+                     "Fit again to report the current ones.",
+                     "");
     if (primary_button("Write report")) write_report();
     item_tooltip(report_file_tooltip());
     ImGui::SameLine();
@@ -1231,6 +1269,7 @@ void App::draw_report_tab() {
     }
 
     ImGui::Spacing();
+    // The report as it would be written, made afresh every frame and read-only.
     std::string text = current_report_text(false);
     if (fonts().mono) ImGui::PushFont(fonts().mono, 0.0f);
     ImGui::InputTextMultiline("##preview", &text, ImGui::GetContentRegionAvail(), ImGuiInputTextFlags_ReadOnly);

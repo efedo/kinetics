@@ -1,5 +1,6 @@
 // Help topics, adapted from KIN_HLP.CPP of v3.51 for the new interface. The
-// order matches HelpId (help_text.hpp).
+// order matches HelpId (help_text.hpp). Non-ASCII text is written as UTF-8
+// escapes (\xC2\xB5 is the micro sign).
 
 #include "app/help_text.hpp"
 
@@ -81,7 +82,8 @@ constexpr HelpTopic kTopics[] = {
      "Under the linear, non-linear I50 and tight-binding equations, 'Assay [S]' and 'Km' take the "
      "substrate's concentration in the assays and its Km, in the units of [I]. The results then add "
      "Ki for a competitive inhibitor, I50 / (1 + [S]/Km) (Cheng and Prusoff), and for an "
-     "uncompetitive one, I50 / (1 + Km/[S]); a noncompetitive inhibitor's Ki is the I50 itself.\n\n"
+     "uncompetitive one, I50 / (1 + Km/[S]); a noncompetitive inhibitor's Ki is the I50 itself. For "
+     "tight binding, Ki,app takes the place of the I50.\n\n"
      "## Kinds of inhibition: runs at several [I]\n\n"
      "To tell how an inhibitor acts, measure v against [S] at several [I], a run for each [I]. Give "
      "each run its [I] under the Run line (or name the runs [I] = 5 and so on in a spreadsheet of "
@@ -204,7 +206,8 @@ constexpr HelpTopic kTopics[] = {
      "Writing reports).\n\n"
      "## Tables of runs\n\n"
      "Save the sheet as CSV (comma-separated) or tab-separated text, with the concentrations in the "
-     "first column and the velocities of one run in each further column:\n\n"
+     "first column and the velocities of one run in each further column. A file separated by "
+     "semicolons may use decimal commas (0,5), as European spreadsheets save them:\n\n"
      "    [S],   Run 1,  Run 2,  Run 3\n"
      "    0.5,   0.474,  0.727,  0.274\n"
      "    1,     1.464,  1.870,  1.062\n"
@@ -216,7 +219,7 @@ constexpr HelpTopic kTopics[] = {
      "a run is edited). Runs measured at different "
      "concentrations, or with replicates, are written by the export with as many rows for a "
      "concentration as needed, and empty cells elsewhere. File > Open example > Substrate "
-     "saturation > Hill shows the layout, and the group File formats the others.\n\n"
+     "saturation > Hill: four runs of an allosteric enzyme shows the layout, and the group File formats the others.\n\n"
      "## Spreadsheet print files (version 3.51)\n\n"
      "Version 3.51 read a spreadsheet printed to a file (it suggested Lotus 1-2-3 or Quattro Pro). "
      "A file with a line 'S=' is read in that format:\n\n"
@@ -254,8 +257,9 @@ constexpr HelpTopic kTopics[] = {
      "the data. If those are too far from the answer you can enter your own (see Fitting options).\n\n"
      "## Reading the results\n\n"
      "The Results tab shows, from the top: a verdict on the fit, the constants, the range of the data, "
-     "the Calculate box, the graph, and folded sections with the residual tests and the iteration "
-     "history. On a wide window the constants sit beside the graph.\n\n"
+     "the Calculate box, the graph, Compare equations (where there are rival equations), and folded "
+     "sections with the residual tests and the iteration history. On a wide window the constants sit "
+     "beside the graph.\n\n"
      "Beside each constant is its 95% confidence interval: the value \xC2\xB1 t \xC3\x97 SD, with t from "
      "Student's distribution for the fit's degrees of freedom. Like the SD, it assumes the equation "
      "suits the data. Quantities derived from the constants, such as kcat, follow them, marked "
@@ -282,8 +286,9 @@ constexpr HelpTopic kTopics[] = {
      "## Messages from the fit\n\n"
      "Gauss-Newton may report 'Local minimum found', meaning that no step could reduce the sum of "
      "squares further within the tolerances; this is not critical but better initial estimates may "
-     "give a better fit. 'Maximum of 30 iterations' means no solution was found within 30 iterations, "
-     "which usually means the wrong equation was chosen or there are not enough data.\n\n"
+     "give a better fit. 'Maximum of N iterations reached' means no solution was found within the "
+     "iteration limit (200 for Marquardt-Levenberg and 30 for Gauss-Newton, unless set under Fitting "
+     "options), which usually means the wrong equation was chosen or there are not enough data.\n\n"
      "You need more data points than parameters + 1; the program warns you otherwise. If you choose "
      "Fit anyway, the data cannot pin the curve down and the fitted values mean little."},
 
@@ -294,9 +299,12 @@ constexpr HelpTopic kTopics[] = {
      "## The plots\n\n"
      "The NORMAL plot shows [S], [A], [I], X or T against v, Y or log10(v), with a strip of the "
      "residuals under it on the same X axis. Only plots that make sense for the equation are offered: "
-     "Normal, Log-log and Residual plots for the linear equation; Normal, Saturation, Job and Residual "
-     "plots for the inhibition equations; Normal, Arrhenius and Residual plots for the Arrhenius "
-     "equation.\n\n"
+     "all but Job and Arrhenius for substrate saturation and activators; Normal, Saturation, Job and "
+     "Residual plots for "
+     "the linear, I50 and K50 inhibition equations and tight binding; Normal, Double-reciprocal and "
+     "Residual plots for the kinds of inhibition and two substrates; Normal and Residual plots for pH "
+     "and time courses; Normal, Arrhenius and Residual plots for the Arrhenius equation; and Normal, "
+     "Log-log and Residual plots for the linear equation.\n\n"
      "Some plots are included for historical reasons. Lineweaver-Burk (double-reciprocal) and "
      "Eadie-Hofstee plots are not good for estimating kinetic constants (see any book by A. "
      "Cornish-Bowden), but many people are used to them.\n\n"
@@ -310,7 +318,9 @@ constexpr HelpTopic kTopics[] = {
      "The Display list controls the display, as the space bar did in version 3.51: include the origin "
      "in the axes, extend the curve to the Y axis, and, on the straight-line plots, extend the line to "
      "where it crosses Y = 0 (for example to -1/Km on a Lineweaver-Burk plot). It also turns the point "
-     "numbers and the residual strip on or off. Points are numbered as in the data table. Hold the "
+     "numbers and the residual strip on or off. Points are numbered in order of X (for runs fitted "
+     "together, of their level, then X), counting complete rows only: as in the data table once it is "
+     "sorted (Edit > Sort data). Hold the "
      "mouse over a point to see its values; its row in the data table is highlighted.\n\n"
      "Drag to pan, scroll to zoom, double-click or 'Reset view' to fit the axes, and right-click for "
      "more options. The graph is at least a third as high as it is wide, and the residual strip a "
@@ -420,13 +430,15 @@ constexpr HelpTopic kTopics[] = {
      "results, the graph and the residuals share one screen, and a verdict says whether the fit can "
      "be trusted. Every run of a file is held at once and can be edited, runs can be added by hand, "
      "and a whole analysis can be saved and opened again.\n\n"
-     "Version 4 adds the substrate inhibition equation, weights, 95% confidence intervals, R\xC2\xB2 "
-     "and AICc, kcat and kcat/Km, and activation parameters and Q10 for the Arrhenius equation. "
-     "Analyses that use the new equation or weights are saved in a format that older versions refuse, "
-     "rather than fit differently.\n\n"
+     "Version 4 adds 13 equations (l to x: substrate inhibition, the kinds of inhibition, two "
+     "substrates, tight binding, pH profiles and time courses), runs fitted together, Compare "
+     "equations, weights, 95% confidence intervals, R\xC2\xB2 and AICc, kcat and kcat/Km, Ki from an "
+     "I50, and activation parameters and Q10 for the Arrhenius equation. Analyses that use a new "
+     "equation or weights are saved in a format that older versions refuse, rather than fit "
+     "differently.\n\n"
      "View > Text size (Ctrl+= and Ctrl+-) makes the text larger or smaller, View > Theme chooses "
      "a light or dark theme (by default it follows the system), and View > Style chooses the look: "
-     "Soft, Slate, Paper, or Flat, the look of the first versions. Drag the gap between the two "
+     "Default, Soft, Slate, Paper, or Flat, the look of the first versions. Drag the gap between the two "
      "panels to widen either. Messages, such as a file that cannot be opened, appear in the status bar "
      "instead of a dialog, and Clear can be undone from there."},
 };
@@ -437,6 +449,7 @@ static_assert(std::size(kTopics) == static_cast<size_t>(HelpId::Changes) + 1, "o
 
 std::span<const HelpTopic> help_topics() { return kTopics; }
 
+// Every topic once, in the Help menu's order.
 std::span<const HelpEntry> help_contents() {
     static constexpr HelpEntry kContents[] = {
         {nullptr, HelpId::GettingStarted},

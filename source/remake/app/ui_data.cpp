@@ -68,6 +68,7 @@ constexpr EquationInfo kEquations[] = {
     {kin::ModelId::Linear, "Linear regression", "A straight line, Y against X.", false},
 };
 
+// The first entry stands in for an equation missing from the list.
 const EquationInfo& equation_info(kin::ModelId id) {
     for (const auto& e : kEquations)
         if (e.id == id) return e;
@@ -79,6 +80,7 @@ struct EquationGroup {
     kin::Family a, b;  // the families in the group (b may repeat a)
 };
 
+// Every family is in exactly one group, so each equation is listed once.
 constexpr EquationGroup kGroups[] = {
     {"Substrate saturation", kin::Family::MichaelisMenten, kin::Family::Hill},
     {"Activators", kin::Family::Activation, kin::Family::Activation},
@@ -129,6 +131,8 @@ double thumbnail_y(kin::ModelId id, double x) {
     return 0.0;
 }
 
+// The thumbnail at p (its top left): the left and bottom axes, and the curve
+// through 24 points.
 void draw_thumbnail(kin::ModelId id, ImVec2 p, ImVec2 size, ImU32 col, ImU32 axes) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddLine(ImVec2(p.x, p.y), ImVec2(p.x, p.y + size.y), axes);
@@ -172,6 +176,7 @@ void App::draw_run_row() {
     const float buttons = ImGui::GetFrameHeight() * 3.0f + ImGui::GetStyle().ItemSpacing.x * 3.0f;
     ImGui::SetNextItemWidth(std::clamp(ImGui::GetContentRegionAvail().x - buttons, fs * 6.0f, fs * 16.0f));
     if (begin_combo("##run", preview.c_str())) {
+        // select_run() keeps the number of runs, so the loop can go on after it.
         for (int k = 0; k < n; ++k) {
             ImGui::PushID(k);
             if (ImGui::Selectable(run_label(k).c_str(), k == current_) && k != current_) select_run(k);
@@ -217,9 +222,12 @@ void App::draw_level_row() {
     const float fs = ImGui::GetFontSize();
     field_label(level_heading() + " in this run");
     ImGui::SetNextItemWidth(fs * 5.5f);
+    // Edited in runs_ itself: the level is not among the members commit_run() and load_run() copy.
     if (ImGui::InputTextWithHint("##runlevel", "none", &runs_[static_cast<size_t>(current_)].level,
-                                 ImGuiInputTextFlags_CharsScientific))
+                                 ImGuiInputTextFlags_CharsScientific)) {
+        runsAsImported_ = false;  // reading the file again would lose it
         level_changed();
+    }
     item_tooltip(kin::uses_level(model_)
                      ? "The " + level_heading() + " at which this run was measured. The equation fits all the runs "
                                                   "together, each at its own value. Saved with the analysis."
@@ -260,6 +268,7 @@ void App::draw_model_section() {
     help_link(HelpId::Equation);
     heading_gap();
     if (!equationOpen_) return;
+    // The equation at the start of the frame: one chosen from the list shows its formula from the next.
     const auto& def = kin::model_def(model_);
     const float fs = ImGui::GetFontSize();
     // In a short window the formula goes into the list's tooltip.
@@ -304,7 +313,8 @@ void App::draw_model_section() {
                 const std::string use = fit_text(info.useWhen, right - x);
                 dl->AddText(ImVec2(x, p.y + lineH + st.ItemSpacing.y * 0.25f), ImGui::GetColorU32(palette().textDim),
                             use.c_str());
-                // v3.51's menu letters still choose an equation while the list is open.
+                // v3.51's menu letters still choose an equation while the list is open
+                // (ImGuiKey_A to ImGuiKey_Z are consecutive; the letters run from a to x).
                 if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(ImGuiKey_A + (m.letter - 'a')), false) &&
                     !ImGui::GetIO().KeyCtrl && !ImGui::GetIO().KeyAlt) {
                     if (!selected) set_model(m.id);
@@ -399,6 +409,7 @@ void App::draw_parameter_table() {
             ImGui::TableSetupColumn("Max", ImGuiTableColumnFlags_WidthFixed, numWidth);
         }
         ImGui::TableHeadersRow();
+        // params_ holds one setting per parameter of model_ (set_model, open_analysis_file).
         for (size_t j = 0; j < def.params.size(); ++j) {
             auto& s = params_[j];
             const auto& pd = def.params[j];
@@ -416,6 +427,7 @@ void App::draw_parameter_table() {
 
             ImGui::TableNextColumn();
             const bool editable = s.fixed || manual;
+            // Tight binding's [E]t fixed without a value of its own takes the one typed under the equation.
             if (pd.role == kin::Role::EnzymeConc && s.fixed && !(s.value > 0.0)) {
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextDisabled("as above");
@@ -455,12 +467,21 @@ void App::draw_parameter_table() {
     if (manual) {
         ImGui::SameLine();
         if (ImGui::SmallButton("Use automatic estimates")) {
-            const auto pts = kin::clean_data(table_points());
-            if (pts.empty()) {
+            // From the data Fit uses: the run shown's, sorted by x (clean_data) as automatic_guess needs, or,
+            // for an equation fitted to the runs together, every run's with its level. The fixed parameters
+            // keep their values.
+            std::vector<double> g;
+            if (kin::uses_level(model_)) {
+                const auto request = joint_request();
+                if (!request.data.empty()) g = kin::automatic_guess(model_, request.data, request.z, params_);
+            } else {
+                const auto pts = kin::clean_data(table_points());
+                if (!pts.empty()) g = kin::automatic_guess(model_, pts, params_);
+            }
+            if (g.empty()) {
                 error("Enter data first: the estimates are calculated from the data.");
             } else {
-                const auto g = kin::automatic_guess(model_, pts, params_);
-                for (size_t j = 0; j < params_.size(); ++j)
+                for (size_t j = 0; j < params_.size() && j < g.size(); ++j)
                     if (!params_[j].fixed) params_[j].value = g[j];
                 mark_stale();
             }
@@ -498,7 +519,8 @@ bool play_button(const char* label) {
 
 void App::draw_fit_button() {
     const auto& def = kin::model_def(model_);
-    const bool haveData = !kin::clean_data(table_points()).empty();
+    // An equation fitted to the runs together needs data in any run, not this one.
+    const bool haveData = kin::uses_level(model_) ? have_data() : !kin::clean_data(table_points()).empty();
 
     ImGui::Spacing();
     ImGui::BeginDisabled(!haveData);
@@ -537,28 +559,33 @@ void App::draw_fit_section() {
 
 void App::draw_fit_settings() {
     const bool linear = kin::model_def(model_).family == kin::Family::Linear;
+    // A group, so that one tooltip (at the end) covers the form, all disabled for linear regression.
     ImGui::BeginGroup();
     ImGui::BeginDisabled(linear);
     if (ImGui::BeginTable("##fitform", 2, ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("label");
         ImGui::TableSetupColumn("field", ImGuiTableColumnFlags_WidthStretch);
         form_row("Method");
-        if (ImGui::RadioButton("Marquardt-Levenberg", method_ == kin::Method::Marquardt)) {
+        // RadioButton(label, bool) is true on a click even on the option already chosen.
+        if (ImGui::RadioButton("Marquardt-Levenberg", method_ == kin::Method::Marquardt) &&
+            method_ != kin::Method::Marquardt) {
             method_ = kin::Method::Marquardt;
             mark_stale();
         }
         ImGui::SameLine();
-        if (ImGui::RadioButton("Gauss-Newton", method_ == kin::Method::GaussNewton)) {
+        if (ImGui::RadioButton("Gauss-Newton", method_ == kin::Method::GaussNewton) &&
+            method_ != kin::Method::GaussNewton) {
             method_ = kin::Method::GaussNewton;
             mark_stale();
         }
         form_row("Initial estimates");
-        if (ImGui::RadioButton("Automatic", guess_ == kin::GuessMode::Automatic)) {
+        if (ImGui::RadioButton("Automatic", guess_ == kin::GuessMode::Automatic) &&
+            guess_ != kin::GuessMode::Automatic) {
             guess_ = kin::GuessMode::Automatic;
             mark_stale();
         }
         ImGui::SameLine();
-        if (ImGui::RadioButton("Manual", guess_ == kin::GuessMode::Manual)) {
+        if (ImGui::RadioButton("Manual", guess_ == kin::GuessMode::Manual) && guess_ != kin::GuessMode::Manual) {
             guess_ = kin::GuessMode::Manual;
             mark_stale();
         }
@@ -587,6 +614,7 @@ void App::draw_fit_settings() {
                          "more).");
         form_row("Iteration limit");
         ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
+        // 0 stands for the method's default.
         if (ImGui::InputInt("##maxit", &maxIterations_, 10, 50)) {
             maxIterations_ = std::clamp(maxIterations_, 0, 100000);
             mark_stale();
@@ -609,7 +637,8 @@ namespace {
 // a few rows (the panel scrolls if the window is too short for both).
 float table_height(float footer) {
     const float minHeight = ImGui::GetFrameHeightWithSpacing() * 6.0f;
-    // Measured from the panel's height, not the space left below the cursor,
+    // Measured from the panel's height and the cursor's place in its content
+    // (unaffected by scrolling), not the space left below the cursor,
     // which shrinks while the panel is scrolled and would keep it scrolled.
     // (A card's padding at the bottom counts, or the panel would always
     // scroll by that much.)
@@ -624,7 +653,8 @@ void highlight_row() {
     ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg1, ImGui::GetColorU32(ImVec4(a.x, a.y, a.z, 0.35f)));
 }
 
-// Narrow columns: numbers need about 10 font heights, not the panel's width.
+// Narrow columns: numbers need about 10 font heights each, so the grid is at
+// most 24 wide, not the panel's width.
 float table_width() {
     return std::min(ImGui::GetContentRegionAvail().x, ImGui::GetFontSize() * 24.0f);
 }
@@ -639,6 +669,7 @@ void App::draw_data_table() {
     help_link(HelpId::Data);
     heading_gap();
 
+    // The table always ends with a blank row, to type the next point into.
     if (rows_.empty() || !rows_.back().x.empty() || !rows_.back().y.empty()) rows_.push_back({});
     if (!dataOpen_) return;
     draw_run_row();
@@ -656,7 +687,8 @@ void App::draw_data_table() {
     ImGui::SameLine();
     ImGui::BeginDisabled(!haveData);
     if (icon_button("##save", Icon::Save, "Save this run's data as a two-column CSV file"))
-        show_save_dialog(FilePurpose::SaveTable, tablePath_.empty() ? default_dir() + "data.csv" : tablePath_.string());
+        show_save_dialog(FilePurpose::SaveTable,
+                         tablePath_.empty() ? default_dir() + "data.csv" : path_to_utf8(tablePath_));
     ImGui::SameLine();
     if (icon_button("##clear", Icon::Clear, "Clear this run's data (Undo in the status bar)")) clear_table();
     ImGui::EndDisabled();
@@ -698,13 +730,17 @@ void App::draw_data_table() {
     // on grey, and blank rows to the bottom, to type in anywhere. A cell's
     // text field is the whole cell, without a box of its own; the cell being
     // edited has an outline.
+    // A row's menu only notes an insertion or deletion: it is made after the
+    // table, so that the row indices hold while it is drawn.
     int insertAt = -1, deleteAt = -1;
     const float fs = ImGui::GetFontSize();
-    // (Whole pixels, so that every row is the same height.)
+    // (Whole pixels, so that every row is the same height, as the clipper
+    // below assumes.)
     const ImVec2 pad(std::round(fs * 0.5f), std::round(fs * 0.22f));
     const float rowH = std::ceil(fs) + 2.0f * pad.y;
-    const int headRows = arrhenius ? 1 : 2;
-    // As many rows as fit, so that the grid ends on a whole row.
+    const int headRows = arrhenius ? 1 : 2;  // the headings, and the units (none for Arrhenius)
+    // As many rows as fit, so that the grid ends on a whole row; blank rows
+    // below the data fill it (`shown` counts them).
     const float room = table_height(leftFooterHeight_);
     const int fit = std::max(static_cast<int>((room - 2.0f) / rowH) - headRows, 3);
     const int stored = static_cast<int>(rows_.size());  // the last of them is blank
@@ -751,7 +787,7 @@ void App::draw_data_table() {
             std::tie(focusRow, focusCol) = *nextCell_;
         }
         nextCell_.reset();
-        focusRow = std::min(focusRow, shown - 1);
+        focusRow = std::min(focusRow, shown - 1);  // down from the last row stays on it
 
         // The headings, with the units under them, stay in view while the
         // rows scroll.
@@ -790,6 +826,8 @@ void App::draw_data_table() {
             }
         }
 
+        // Only the rows in view are drawn, and those the cursor or the
+        // highlight go to, so that focus and scrolling can reach them.
         ImGuiListClipper clipper;
         clipper.Begin(shown, rowH);
         if (focusRow >= 0) clipper.IncludeItemByIndex(focusRow);
@@ -826,7 +864,8 @@ void App::draw_data_table() {
 
                 for (int c = 0; c < 2; ++c) {
                     ImGui::TableNextColumn();
-                    // Rows below the data come into being when typed in.
+                    // Rows below the data come into being when typed in: the
+                    // field edits `none`, which is then copied into the new row.
                     std::string none;
                     const bool exists = i < static_cast<int>(rows_.size());
                     std::string& cell = !exists ? none : c == 0 ? rows_[static_cast<size_t>(i)].x

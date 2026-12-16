@@ -47,7 +47,8 @@ const std::vector<PlotGroup>& plot_groups() {
 }
 
 // The data point nearest the mouse on the current plot, within a little
-// under a font height, or -1. xs and ys are in plot coordinates.
+// under a font height, or -1. xs and ys are in plot coordinates. Call between
+// BeginPlot and EndPlot.
 int point_under_mouse(const std::vector<double>& xs, const std::vector<double>& ys) {
     if (!ImPlot::IsPlotHovered()) return -1;
     const ImVec2 mouse = ImGui::GetMousePos();
@@ -66,7 +67,8 @@ int point_under_mouse(const std::vector<double>& xs, const std::vector<double>& 
     return best;
 }
 
-// The colour of the nth level's points and curve.
+// The colour of the nth level's points and curve: the colormap's colours in
+// turn, with the plot's fade applied to the alpha.
 ImVec4 level_colour(size_t n, float fade) {
     ImVec4 c = ImPlot::GetColormapColor(static_cast<int>(n % static_cast<size_t>(ImPlot::GetColormapSize())));
     c.w *= fade;
@@ -154,6 +156,7 @@ void App::draw_plot_controls() {
             changed |= ImGui::Checkbox("Extend the line to the X intercept", &plotOptions_.extendToXIntercept);
             ImGui::SetItemTooltip("Draws the line to where it crosses Y = 0 and labels that X value");
         }
+        // Of these options only the point numbers and the strip are kept in the settings.
         bool save = ImGui::Checkbox("Number the points", &numberPoints_);
         if (plotType_ == kin::PlotType::Normal) {
             if (ImGui::Checkbox("Show the residuals under the graph", &residualStrip_)) {
@@ -202,7 +205,8 @@ void App::draw_plot(const ImVec2& size) {
                       yLabel = axis_label(pd.yLabel, yUnit, def.family);
 
     // ImPlot ignores ImGui's global alpha, so out-of-date results are greyed
-    // out here by fading the plot's own colours.
+    // out here by fading the plot's own colours. The theme sets these style
+    // colours explicitly (theme.cpp); an IMPLOT_AUTO_COL could not be faded.
     const float fade = results_stale() ? kStaleAlpha : 1.0f;
     auto faded = [fade](ImVec4 c) { return ImVec4(c.x, c.y, c.z, c.w * fade); };
     int pushed = 0;
@@ -213,6 +217,7 @@ void App::draw_plot(const ImVec2& size) {
             ++pushed;
         }
     }
+    // Taken once for the frame: the graph and the strip both use it.
     const bool refit = std::exchange(refitPlot_, false);
 
     // Axes through the origin, as in v3.51's plots.
@@ -258,7 +263,8 @@ void App::draw_plot(const ImVec2& size) {
             ImPlot::PlotScatter("Data", pd.px.data(), pd.py.data(), static_cast<int>(pd.px.size()), pts);
         } else {
             // Each level's points and curve in its colour, under one name in
-            // the legend ("[I] = 5").
+            // the legend ("[I] = 5"). kin::analyse sorts the points by level,
+            // so unique leaves each level once, in the order of pd.curves.
             const std::string zName(def.zName);
             std::vector<double> zs(pd.pz);
             zs.erase(std::unique(zs.begin(), zs.end()), zs.end());
@@ -285,14 +291,15 @@ void App::draw_plot(const ImVec2& size) {
         }
 
         if (numberPoints_) {
-            ImPlotSpec label;
-            label.LineColor = faded(palette().textDim);
+            // Dim numbers: PlotText draws in ImPlotCol_InlayText and ignores the spec's colours.
+            ImPlot::PushStyleColor(ImPlotCol_InlayText, faded(palette().textDim));
             for (size_t i = 0; i < pd.px.size(); ++i) {
                 if (!std::isfinite(pd.px[i]) || !std::isfinite(pd.py[i])) continue;
                 char buf[16];
                 std::snprintf(buf, sizeof buf, "%d", pd.labels[i]);
-                ImPlot::PlotText(buf, pd.px[i], pd.py[i], ImVec2(9.0f, -9.0f), label);
+                ImPlot::PlotText(buf, pd.px[i], pd.py[i], ImVec2(9.0f, -9.0f));
             }
+            ImPlot::PopStyleColor();
         }
 
         if (interceptMeaningful && plotOptions_.extendToXIntercept && pd.xIntercept) {
@@ -319,6 +326,7 @@ void App::draw_plot(const ImVec2& size) {
         // data table highlighted.
         if (const int k = point_under_mouse(pd.px, pd.py); k >= 0) {
             ring(pd.px[static_cast<size_t>(k)], pd.py[static_cast<size_t>(k)]);
+            // Labels are 1-based indices into a.data: this is the results' point index.
             hoverNext_ = pd.labels[static_cast<size_t>(k)] - 1;
             point_tooltip(a, hoverNext_);
         }
@@ -331,6 +339,9 @@ void App::draw_plot(const ImVec2& size) {
         const std::string residualLabel = yUnit.empty() ? std::string("Residual") : "Residual (" + yUnit + ")";
         ImPlot::SetupAxes(xLabel.c_str(), residualLabel.c_str());
         if (refit) {
+            // Symmetric about zero: 2.5 residual SDs, or a quarter more than the
+            // largest residual. (With weights the SD is of the weighted residuals;
+            // a.resid are not weighted.)
             double r = 2.5 * (std::isfinite(a.fit.stdDev) ? a.fit.stdDev : 0.0);
             for (double e : a.resid)
                 if (std::isfinite(e)) r = std::max(r, std::fabs(e) * 1.25);
@@ -388,6 +399,7 @@ void App::draw_plot(const ImVec2& size) {
     };
 
     if (strip) {
+        // Row heights. The caller gives size.y >= plot_min_height(size.x), so the first is positive.
         float ratios[2] = {size.y - stripH, stripH};
         if (ImPlot::BeginSubplots("##plots", 2, 1, size,
                                   ImPlotSubplotFlags_NoTitle | ImPlotSubplotFlags_LinkCols | ImPlotSubplotFlags_NoResize,

@@ -78,6 +78,8 @@ Task<int> get_date::get_current_date(int xloc, int yloc, int& d, int& m, int& y,
         scr.restore_previous_screen();
         co_return i1;
     }
+    // YEAR is the system's year too, so this cannot happen now (except across
+    // a New Year's midnight, still within one).
     if (y < (YEAR - 1) || y > (YEAR + 1)) {
         // v3.51: this box is not taken off the screen afterwards.
         screen es(10, 5, 70, 11, RED, DOUBLE, YELLOW);
@@ -101,6 +103,7 @@ Task<int> get_date::get_current_date(int xloc, int yloc, int& d, int& m, int& y,
     co_return 1;
 }
 
+// Asks for a date ("dNN" changes the day only) until it is valid; 0 for ESC.
 Task<int> get_date::change_date(screen& scr, int& d, int& m, int& y) {
     char s[11] = "", sday[3] = "";
     int flag;
@@ -178,7 +181,8 @@ const char* get_date::get_day(int d) {
 }
 
 int get_date::get_any_day_of_week(int d, int m, int y) {
-    // 0=SUN, 1=MON, 2=TUE, 3=WED, 4=THUR, 5=FRI, 6=SAT
+    // 0=SUN, 1=MON, 2=TUE, 3=WED, 4=THUR, 5=FRI, 6=SAT; the day count is a
+    // multiple of 7 on a Saturday.
     const long factor = get_factor(d, m, y);
     const long a = factor - 7L * (factor / 7L);
     if (a == 0) return 6;
@@ -191,6 +195,9 @@ long get_date::days_between_dates(int d1, int m1, int y1, int d2, int m2, int y2
     return factor2 - factor1;
 }
 
+// The Gregorian date's day number: 365 a year plus the leap days so far
+// (to the year before, in January and February), and 31 a month less
+// int(0.4 m + 2.3) for the shorter months from March on.
 long get_date::get_factor(int d, int m, int y) {
     long factor;
     if (m == 1 || m == 2)
@@ -225,8 +232,10 @@ Task<int> get_date::get_new_date(int xloc, int yloc, const char* prompt, int& d,
     co_return key;
 }
 
+// "YYYY-MM-DD".
 void get_date::date_to_sstring(char* s, int d, int m, int y) { std::snprintf(s, 11, "%4d-%02d-%02d", y, m, d); }
 
+// "Tuesday, December 15, 2026".
 void get_date::date_to_lstring(char* s, int d, int m, int y) {
     const int z = get_any_day_of_week(d, m, y);
     std::snprintf(s, 80, "%s, %s %i, %i", get_day(z), get_month(m), d, y);

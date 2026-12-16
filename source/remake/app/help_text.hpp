@@ -28,6 +28,7 @@ struct HelpTopic {
     const char* body;
 };
 
+// Indexed by HelpId.
 std::span<const HelpTopic> help_topics();
 
 // The topics in the order they are listed. `group`, when set, starts a group

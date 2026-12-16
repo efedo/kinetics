@@ -5,6 +5,7 @@
 
 namespace kin {
 
+// Dense, row-major, no bounds checks.
 class Matrix {
 public:
     Matrix() = default;
@@ -22,11 +23,12 @@ private:
     std::vector<double> data_;
 };
 
-// Solves A x = b by LU decomposition with partial pivoting (A is copied).
-// Returns false if A is singular to working precision.
+// Solves A x = b by LU decomposition with partial pivoting (A is copied);
+// b is replaced by x. Returns false if A is singular to working precision
+// (smallest pivot below 1e-15 of the largest) or x is not finite.
 bool solve(Matrix a, std::vector<double>& b);
 
-// Inverse of a square matrix; returns false if singular.
+// Inverse of a square matrix; returns false if singular or not finite.
 bool invert(const Matrix& a, Matrix& out);
 
 }  // namespace kin

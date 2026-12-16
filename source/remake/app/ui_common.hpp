@@ -20,6 +20,9 @@ inline constexpr float kStaleAlpha = 0.45f;
 
 enum class CellState { Blank, Number, Invalid };
 
+// A table cell's text: blank (spaces and tabs only), a finite number (out is
+// set only then), or anything else, including inf and nan. strtod reads it in
+// the C locale, which the program never changes.
 inline CellState parse_cell(const std::string& s, double& out) {
     size_t b = s.find_first_not_of(" \t");
     if (b == std::string::npos) return CellState::Blank;
@@ -32,15 +35,30 @@ inline CellState parse_cell(const std::string& s, double& out) {
     return CellState::Number;
 }
 
+// A value as a table cell's text: ten significant digits, blank for NaN.
+// The shortest text, from 10 significant digits up, that reads back as the
+// same double, so that a table cell keeps a value read from a file exactly.
 inline std::string number_text(double v) {
     if (!std::isfinite(v)) return {};
     char buf[48];
-    std::snprintf(buf, sizeof buf, "%.10g", v);
+    for (int digits = 10; digits <= 17; ++digits) {
+        std::snprintf(buf, sizeof buf, "%.*g", digits, v);
+        if (std::strtod(buf, nullptr) == v) break;
+    }
     return buf;
 }
 
+// A path from UTF-8 text (SDL's dialogs, the command line). Constructing one
+// from a std::string would read it in the ANSI code page on Windows.
 inline std::filesystem::path path_from_utf8(const std::string& s) {
     return std::filesystem::path(std::u8string(reinterpret_cast<const char8_t*>(s.data()), s.size()));
+}
+
+// A path as UTF-8 text, for the screen, the settings and SDL. (path::string()
+// is in the ANSI code page on Windows, and throws for a character outside it.)
+inline std::string path_to_utf8(const std::filesystem::path& p) {
+    const auto u = p.u8string();
+    return std::string(reinterpret_cast<const char*>(u.data()), u.size());
 }
 
 // A tooltip for the last item that wraps long text.
@@ -97,7 +115,9 @@ inline bool begin_combo(const char* id, const char* preview, ImGuiComboFlags fla
 // an orange that reads on both themes.
 inline ImVec4 prediction_colour() { return ImVec4(0.93f, 0.49f, 0.13f, 1.0f); }
 
-// Text in a larger size of the heading (or the current) font.
+// Text in a larger size of the heading (or the current) font; pop with
+// ImGui::PopFont(). Sizes are multiples of the current unscaled size, which
+// ImGui then scales by View > Text size and the display's scale.
 inline void push_heading_font(float scale = 1.12f) {
     ImGui::PushFont(fonts().heading, ImGui::GetStyle().FontSizeBase * scale);
 }
@@ -164,7 +184,8 @@ inline bool foldable_heading(const char* title, bool& open, bool first = false) 
 // The space under a foldable heading's line, clear of its underline.
 inline void heading_gap() { ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.3f)); }
 
-// Text drawn at the right edge of the line, after SameLine.
+// Puts the next item, `width` wide, at the right edge of the last item's line.
+// Call after that item; on a full line the two overlap.
 inline void same_line_right(float width) {
     const float x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - width;
     ImGui::SameLine(std::max(x, ImGui::GetCursorPosX()));
@@ -268,7 +289,8 @@ inline bool icon_button(const char* id, Icon icon, const char* tooltip) {
     return pressed;
 }
 
-// Text that fits `width`, shortened with "..." at the end if need be.
+// Text that fits `width`, shortened with "..." at the end if need be (cut at
+// a UTF-8 character boundary).
 inline std::string fit_text(const std::string& text, float width) {
     if (ImGui::CalcTextSize(text.c_str()).x <= width) return text;
     const float dots = ImGui::CalcTextSize("...").x;
@@ -308,6 +330,8 @@ inline ValueText format_value_sd(double v, double sd) {
         std::snprintf(a, sizeof a, "%.6g", v);
         return {a, ""};
     }
+    // Decimals that give the SD two significant figures; negative rounds to
+    // tens, hundreds and so on.
     const int sdExp = static_cast<int>(std::floor(std::log10(sd)));
     const int decimals = 1 - sdExp;
     if (std::max(std::fabs(v), sd) < 1e6 && decimals <= 6) {
@@ -349,6 +373,7 @@ inline int residual_decimals(double sd) {
     return std::clamp(2 - static_cast<int>(std::floor(std::log10(sd))), 0, 8);
 }
 
+// v with `decimals` decimals (a + sign when `sign`), without "-0.00"; "n/a" if not finite.
 inline std::string format_fixed(double v, int decimals, bool sign = false) {
     char buf[64];
     if (!std::isfinite(v)) return "n/a";

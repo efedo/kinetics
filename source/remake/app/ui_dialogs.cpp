@@ -1,6 +1,6 @@
-// Modal dialogs and the help window: the "too few points" question, report
-// options (v3.51 "printer Options"), help topics and About. Errors go to the
-// message bar above the tabs instead (ui_results.cpp).
+// Modal dialogs and the help window: the "too few points" question, replacing
+// the runs, report options (v3.51 "printer Options"), help topics and About.
+// Errors go to the status bar instead (ui_frame.cpp).
 
 #include <SDL3/SDL_version.h>
 #include <imgui.h>
@@ -27,6 +27,7 @@ void center_next_window() {
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 }
 
+// A dialog's closing button, where keyboard navigation starts.
 bool close_button(const char* label = "OK") {
     const bool pressed = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 6.0f, 0));
     ImGui::SetItemDefaultFocus();
@@ -35,6 +36,8 @@ bool close_button(const char* label = "OK") {
 
 }  // namespace
 
+// The flags let code anywhere ask for a dialog; it is opened here, at the
+// root of the ID stack, where BeginPopupModal looks for it.
 void App::draw_dialogs() {
     if (openFewPoints_) {
         ImGui::OpenPopup("Too few data points##modal");
@@ -51,7 +54,8 @@ void App::draw_dialogs() {
 
     center_next_window();
     if (ImGui::BeginPopupModal("Too few data points##modal", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
-        const auto n = kin::clean_data(table_points()).size();
+        // The points Fit uses: every run's, for an equation fitted to the runs together.
+        const auto n = kin::uses_level(model_) ? joint_request().data.size() : kin::clean_data(table_points()).size();
         const int k = kin::free_param_count(model_, params_);
         ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
         ImGui::Text("You have %zu data point%s and %d parameters to fit.", n, n == 1 ? "" : "s", k);
@@ -65,6 +69,7 @@ void App::draw_dialogs() {
         ImGui::SameLine();
         if (ImGui::Button("Fit anyway")) {
             ImGui::CloseCurrentPopup();
+            // As many points as parameters still fit (with no SDs); fewer cannot.
             if (n >= static_cast<size_t>(k)) fit_now();
             else error(std::to_string(n) + " data points cannot determine " + std::to_string(k) + " parameters.");
         }
@@ -98,6 +103,7 @@ void App::draw_replace_dialog() {
     ImGui::PopTextWrapPos();
     ImGui::Spacing();
     if (ImGui::Button("Replace")) {
+        // Moved out and cleared before it runs, so a replace it asks for in turn is kept.
         auto action = std::move(pendingReplace_);
         pendingReplace_ = nullptr;
         ImGui::CloseCurrentPopup();
@@ -132,9 +138,11 @@ std::string App::report_options_summary() const {
         s += o.layout == kin::ReportLayout::Csv ? ", comma-separated" : ", text columns";
     if (o.numbering == kin::Numbering::Sequential) s += ", numbered from " + std::to_string(report_.nextNumber);
     else if (o.numbering == kin::Numbering::RunNumber) s += ", numbered by file run";
-    if (kIsWeb) s += ", downloaded as " + (report_.file.empty() ? std::string("results.txt") : report_.file.filename().string());
+    if (kIsWeb)
+        s += ", downloaded as " +
+             (report_.file.empty() ? std::string("results.txt") : path_to_utf8(report_.file.filename()));
     else if (report_.file.empty()) s += ", no file chosen yet";
-    else s += (report_.newFile ? ", starting " : ", appended to ") + report_.file.filename().string();
+    else s += (report_.newFile ? ", starting " : ", appended to ") + path_to_utf8(report_.file.filename());
     return s + ".";
 }
 
@@ -156,6 +164,8 @@ void App::draw_report_options_form() {
                           "residuals and tests.");
     ImGui::BeginDisabled(o.format == kin::ReportFormat::Long);
     form_row("Layout");
+    // The radio values are the enums' (ReportLayout Csv 0, Text 1; Numbering Off 0,
+    // Sequential 1, RunNumber 2).
     int layout = static_cast<int>(o.layout);
     ImGui::RadioButton("Comma-separated (spreadsheet)", &layout, 0);
     ImGui::SameLine();
@@ -196,8 +206,8 @@ void App::draw_report_options_form() {
     } else {
         if (report_.file.empty()) ImGui::TextDisabled("None chosen yet");
         else {
-            ImGui::TextUnformatted(report_.file.filename().string().c_str());
-            ImGui::SetItemTooltip("%s", report_.file.string().c_str());
+            ImGui::TextUnformatted(path_to_utf8(report_.file.filename()).c_str());
+            ImGui::SetItemTooltip("%s", path_to_utf8(report_.file).c_str());
         }
         ImGui::SameLine();
         if (ImGui::SmallButton("Choose...")) {
@@ -240,7 +250,7 @@ void App::draw_about_dialog() {
     ImGui::TextDisabled("Built with SDL %d.%d.%d, Dear ImGui %s and ImPlot %s.", SDL_MAJOR_VERSION,
                         SDL_MINOR_VERSION, SDL_MICRO_VERSION, IMGUI_VERSION, IMPLOT_VERSION);
     if (kIsWeb) ImGui::TextDisabled("WebAssembly build. Preferences are kept in this browser's local storage.");
-    else ImGui::TextDisabled("Preferences: %s", (prefDir_ / "kinetics.ini").string().c_str());
+    else ImGui::TextDisabled("Preferences: %s", path_to_utf8(prefDir_ / "kinetics.ini").c_str());
     ImGui::Spacing();
     if (close_button() || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
@@ -250,7 +260,8 @@ namespace {
 
 // A help topic's body: paragraphs separated by blank lines, where "## " starts
 // a heading, lines indented by four spaces are a fixed-width block and lines
-// starting with "- " are a list.
+// starting with "- " are a list. A paragraph's first line decides its kind; in
+// a list every line is an item.
 void draw_help_body(std::string_view body) {
     const float fs = ImGui::GetFontSize();
     size_t pos = 0;
@@ -326,6 +337,7 @@ void App::draw_help_window() {
         ImGui::EndChild();
         ImGui::SameLine();
         if (ImGui::BeginChild("##body", ImVec2(0, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_AlwaysUseWindowPadding)) {
+            // Another topic starts at its top.
             static int shownTopic = -1;
             if (std::exchange(shownTopic, helpTopic_) != helpTopic_) ImGui::SetScrollY(0.0f);
             const auto& t = topics[static_cast<size_t>(helpTopic_)];

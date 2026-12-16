@@ -13,6 +13,7 @@ option(KINETICS_BUILD_APP   "Build the SDL3 + Dear ImGui desktop application" ON
 option(KINETICS_BUILD_TESTS "Build the core library tests" ON)
 option(KINETICS_COVERAGE    "Instrument the core library and tests for gcov-style coverage (Clang or GCC, including Emscripten)" OFF)
 
+# /utf-8: the sources hold UTF-8 text (µ, °) in string literals.
 if(MSVC)
     set(KINETICS_WARNINGS /W4 /permissive- /utf-8)
 else()
@@ -90,6 +91,7 @@ if(KINETICS_BUILD_APP)
             "-sSTACK_SIZE=1048576"
             "-sENVIRONMENT=web"
             "-sEXPORTED_FUNCTIONS=_main,_malloc,_free")
+        # Relink when the page changes (and the examples, below).
         set_property(TARGET kinetics APPEND PROPERTY LINK_DEPENDS "${CMAKE_SOURCE_DIR}/web/shell.html")
     else()
         set_target_properties(kinetics PROPERTIES OUTPUT_NAME "Kinetics")
@@ -97,11 +99,16 @@ if(KINETICS_BUILD_APP)
             target_sources(kinetics PRIVATE source/remake/app/kinetics.rc)  # the program icon
             target_link_libraries(kinetics PRIVATE dwmapi)  # the title bar in the app's theme
         endif()
-        # Example data next to the executable, for File > Open example
+        # Example data next to the executable, for File > Open example,
+        # copied each time the program is linked.
         add_custom_command(TARGET kinetics POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory
                     "${CMAKE_SOURCE_DIR}/examples" "$<TARGET_FILE_DIR:kinetics>/examples")
     endif()
+    # An edited example relinks the program, which embeds it (web) or copies
+    # it beside the executable (desktop). CONFIGURE_DEPENDS notices a new file.
+    file(GLOB_RECURSE KINETICS_EXAMPLE_FILES CONFIGURE_DEPENDS "${CMAKE_SOURCE_DIR}/examples/*")
+    set_property(TARGET kinetics APPEND PROPERTY LINK_DEPENDS ${KINETICS_EXAMPLE_FILES})
 endif()
 
 # ---------------------------------------------------------------------------
@@ -120,6 +127,7 @@ if(KINETICS_BUILD_TESTS)
     add_executable(kinetics_tests ${KINETICS_TEST_SOURCES})
     target_link_libraries(kinetics_tests PRIVATE kinetics_core)
     target_compile_options(kinetics_tests PRIVATE ${KINETICS_WARNINGS})
+    # The tests read examples/ in the source tree (tests/helpers.hpp).
     target_compile_definitions(kinetics_tests PRIVATE
         KINETICS_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples")
     if(EMSCRIPTEN)

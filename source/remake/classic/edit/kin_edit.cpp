@@ -30,6 +30,7 @@ void clean_up();
 
 // ---- writing back to the session ----------------------------------------------------
 
+// The classic flag (VARIABLE or FIXED) for a fixable role; -1 for the others.
 int role_flag(kin::Role role) {
     switch (role) {
         case kin::Role::Vmax: return Vmax;
@@ -67,12 +68,14 @@ void bounds_from_session() {
 
 using Pairs = std::vector<std::pair<float, float>>;
 
+// The first n (X, Y) pairs of the grid.
 Pairs grid_pairs(int n) {
     Pairs out;
     for (int i = 1; i <= n; ++i) out.emplace_back(val[1][i], val[2][i]);
     return out;
 }
 
+// The session's table as the grid's floats (all of it, even past MAX_VALUES).
 Pairs session_pairs() {
     Pairs out;
     for (const auto& pt : session().table()) out.emplace_back(static_cast<float>(pt.x), static_cast<float>(pt.y));
@@ -98,6 +101,7 @@ std::string imported_source(bool edited) {
 // change too. Here a value keeps the session's own number when that rounds
 // to the same float, and otherwise becomes the shortest decimal that does.
 void store_grid_data(const std::string& source, std::optional<int> run) {
+    // X and Y share one map: it only maps a float to the double it came from.
     std::map<float, double> known;
     for (const auto& pt : session().table()) {
         known.emplace(static_cast<float>(pt.x), pt.x);
@@ -117,6 +121,7 @@ void store_grid_data(const std::string& source, std::optional<int> run) {
 
 // ---- equation menu ------------------------------------------------------------------
 
+// The equation menu: returns the equation (MM..LINEAR), or 0 on ESC.
 Task<int> get_number() {
     static int ans = 1;
     const int pos[] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
@@ -150,6 +155,8 @@ Task<int> get_number() {
     co_return ans;
 }
 
+// Asks which of the equation's fixable parameters are fixed (all start
+// VARIABLE), then counts and lists the variable ones.
 Task<void> fixed_or_not() {
     Vmax = VARIABLE;
     v0 = VARIABLE;
@@ -244,6 +251,10 @@ Task<void> fixed_intercept_window() {
     else INTERCEPT = FIXED;
 }
 
+// From select_parameters' num_parameters: tot_num_parameters (Arrhenius adds
+// Ea in kJ/mol), the number of variable parameters, and listp[] with the
+// variable ones first (only a fixed Vmax or vmin beside a variable v0 needs
+// the swap). kin_cd.cpp has a copy that starts from the core's count.
 void clean_up() {
     int i;
 
@@ -309,6 +320,8 @@ Task<void> choose_eq() {
     bounds_from_session();
 }
 
+// The data grid. what: 2 edits the data entered; 3 imports a run of the
+// imported file first (KIN_EDIT's "edit iMported data") and edits that.
 Task<int> edit_data(int& ch, int what) {
     // v3.51 strcpy'd the headings into these string literals, so after
     // another equation an Arrhenius grid kept the old headings; here they
@@ -337,7 +350,9 @@ Task<int> edit_data(int& ch, int what) {
             co_return M_EDIT;
         }
     }
+    // The grid as opened, to tell whether an imported run was edited.
     const Pairs before = sorted(grid_pairs(num_per_column[1]));
+    // Columns 1 and 2 are X and Y; val[0] is unused (1-based, as in v3.51).
     float* const columns[3] = {val[0], val[1], val[2]};
     for (;;) {
         // v3.51: an Alt key that is not a menu key comes back here, and with
@@ -346,7 +361,9 @@ Task<int> edit_data(int& ch, int what) {
                                       c, lc, xv, yv, flag);
         if (ch == ESC || is_altkey(ch)) break;
     }
-    if (!(num_vals = num_per_column[1])) DATA_ENTERED = NO;
+    // Complete pairs only. (v3.51 counted the X column, which paired X values
+    // without a Y with whatever val[2] still held.)
+    if (!(num_vals = std::min(num_per_column[1], num_per_column[2]))) DATA_ENTERED = NO;
     else {
         sort();
         DATA_ENTERED = YES;

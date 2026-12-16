@@ -12,6 +12,7 @@ namespace {
 
 // The loop each topic of v3.51 repeated: page through the text until ESC
 // (back to the topic menu, 0) or an Alt key (a menu, -1).
+// s[0] is the topic's title, s[1..ne] its lines (ne < 80).
 Task<int> show_topic(const char s[][80], int ne, int& ch) {
     int lista[80] = {}, colour[80], START = 1, item = 1, special = NO;
     d_data dd(2, 5, 80, 23, BLUE, YELLOW);
@@ -367,13 +368,14 @@ Task<int> help_print(int& ch) {
 
 }  // namespace
 
+// Returns 0 for ESC, -1 for an Alt key (a menu, in ch).
 Task<int> help_option(int& ch) {
     screen help(1, 4, 80, 23, BLUE);
     int ans = 1;
     // v3.51: "Changing the minimization type..." has the same letter as
     // "Calculating the answer" (C), which is found first; it can only be
     // chosen with the arrow keys and RETURN.
-    const int pos[] = {0, 12, 15, 9, 0, 1, 5, 0, 0, 0};
+    const int pos[] = {0, 12, 15, 9, 0, 1, 5, 0, 0, 0};  // key letter of each option (0-based)
     const char* const s[] = {"choosing an Equation", "adding/editing Data",
                              "entering File data", "Calculating the answer",
                              "pLotting your data", "what Residuals tell you",

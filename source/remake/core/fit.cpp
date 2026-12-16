@@ -13,6 +13,7 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
+// What the solvers share: references into fit_nonlinear's arguments.
 struct Problem {
     ModelId model;
     const std::vector<Point>& data;
@@ -24,11 +25,13 @@ struct Problem {
     double level(size_t i) const { return z.empty() ? 0.0 : z[i]; }
 };
 
+// v within parameter j's bounds (j indexes the full parameter vector).
 double clamp_param(const Problem& pr, int j, double v) {
     const auto& s = pr.settings[static_cast<size_t>(j)];
     return std::clamp(v, s.min, s.max);
 }
 
+// Weighted SSE at p, or +inf if the model can't be evaluated at some point.
 double sum_of_squares(const Problem& pr, const std::vector<double>& p) {
     double sse = 0.0;
     for (size_t i = 0; i < pr.data.size(); ++i) {
@@ -39,8 +42,10 @@ double sum_of_squares(const Problem& pr, const std::vector<double>& p) {
     return sse;
 }
 
-// Normal equations over the free parameters: A = J'J, g = J'r.
-// Returns the sum of squares, or +inf if the model can't be evaluated.
+// Normal equations over the free parameters: A = J'WJ, g = J'Wr, with
+// r = y - f(p) and W the weights. Returns the sum of squares, or +inf if the
+// model or any derivative (fixed parameters' too) can't be evaluated; A and g
+// are then left half built (lower triangle only), so callers must check.
 double normal_equations(const Problem& pr, const std::vector<double>& p, Matrix& a,
                         std::vector<double>& g) {
     const int m = static_cast<int>(pr.free.size());
@@ -80,6 +85,7 @@ bool finite_diagonal(const Matrix& a) {
     return true;
 }
 
+// D^-1 A D^-1 with D = diag(d).
 Matrix scaled(const Matrix& a, const std::vector<double>& d) {
     Matrix s(a.rows(), a.cols());
     for (int j = 0; j < a.rows(); ++j)
@@ -93,7 +99,7 @@ Matrix scaled(const Matrix& a, const std::vector<double>& d) {
 // different units (Km = 1e-4 M with Vmax = 1e4) give pivots about 1e16
 // apart and the system looks singular. A parameter with no effect (zero
 // diagonal) gets lambda itself on the diagonal, so Gauss-Newton (lambda 0)
-// still reports it as singular.
+// still reports it as singular. Solves for y = D x, then x = y / d.
 bool solve_scaled(const Matrix& a, const std::vector<double>& g, double lambda, std::vector<double>& x) {
     if (!finite_diagonal(a)) return false;  // J'J overflowed: not representable
     const auto d = unit_diagonal_scale(a);
@@ -111,6 +117,8 @@ bool solve_scaled(const Matrix& a, const std::vector<double>& g, double lambda, 
 // for the others. v3.51 clamped the whole step instead, which stalls short
 // of the constrained minimum when the parameters are correlated (for
 // example a Hill coefficient held at h = 1 while Km and Vmax still move).
+// delta is indexed like pr.free (0 for held ones). The held set only grows,
+// so this loops at most m times. Returns false if a subsystem is singular.
 bool constrained_step(const Problem& pr, const std::vector<double>& p, const Matrix& a,
                       const std::vector<double>& g, double lambda, std::vector<double>& delta) {
     const int m = a.rows();
@@ -145,7 +153,9 @@ bool constrained_step(const Problem& pr, const std::vector<double>& p, const Mat
 }
 
 // Parameter standard deviations from the inverse curvature matrix at the
-// solution, scaled by the residual variance.
+// solution, scaled by the residual variance: cov = s^2 (J'WJ)^-1 over the free
+// parameters, parameters at a bound included. Runs for every outcome, failures
+// too, and recomputes sse at res.p.
 void finish(const Problem& pr, FitResult& res) {
     const int m = static_cast<int>(pr.free.size());
     res.n = static_cast<int>(pr.data.size());
@@ -205,6 +215,9 @@ void marquardt(const Problem& pr, FitResult& res, int maxIter) {
     }
     record(res, 0, sse, 0.0, true, p);
 
+    // lambda falls tenfold after each accepted step and rises tenfold after
+    // each rejected one; `small` counts consecutive accepted negligible steps.
+    // Rejected iterations count towards maxIter.
     double lambda = 1e-3;
     int small = 0;
     int it = 0;
@@ -213,6 +226,7 @@ void marquardt(const Problem& pr, FitResult& res, int maxIter) {
         ++it;
         std::vector<double> delta;
         if (!constrained_step(pr, p, a, g, lambda, delta)) {
+            // Singular even with this damping: damp more.
             lambda *= 10.0;
             record(res, it, sse, lambda, false, p);
             if (lambda > 1e12) {
@@ -222,6 +236,8 @@ void marquardt(const Problem& pr, FitResult& res, int maxIter) {
             }
             continue;
         }
+        // The trial point, clamped into the bounds; maxRelStep is the largest
+        // relative move it actually makes.
         std::vector<double> trial = p;
         double maxRelStep = 0.0;
         for (int j = 0; j < m; ++j) {
@@ -232,9 +248,17 @@ void marquardt(const Problem& pr, FitResult& res, int maxIter) {
         }
         const double sseTry = sum_of_squares(pr, trial);
         if (sseTry < sse) {
+            // Downhill: accept, and converge after two negligible steps in a row.
             const double relDecrease = (sse - sseTry) / std::max(sse, 1e-300);
             p = trial;
             sse = normal_equations(pr, p, a, g);
+            if (!std::isfinite(sse)) {
+                // The value is finite here but a derivative is not: every later
+                // trial would look downhill from an infinite SSE.
+                res.status = FitStatus::Failed;
+                res.message = "The equation's derivatives cannot be evaluated at these estimates.";
+                break;
+            }
             lambda = std::max(lambda * 0.1, 1e-15);
             record(res, it, sse, lambda, true, p);
             if (relDecrease < kRelTol || maxRelStep < kStepTol) ++small;
@@ -272,6 +296,8 @@ void gauss_newton(const Problem& pr, FitResult& res, int maxIter) {
     constexpr int kMaxHalvings = 21;
     const int m = static_cast<int>(pr.free.size());
 
+    // The normal equations are rebuilt (and checked) at the top of each
+    // iteration, so only the SSE is needed here.
     std::vector<double> p = res.p;
     double sse = sum_of_squares(pr, p);
     if (!std::isfinite(sse)) {
@@ -300,6 +326,7 @@ void gauss_newton(const Problem& pr, FitResult& res, int maxIter) {
             res.message = "Run has converged.";
             break;
         }
+        // Line search: the full step, then halved up to 20 times (to 2^-20).
         double step = 1.0;
         bool improved = false;
         std::vector<double> trial = p;
@@ -323,6 +350,12 @@ void gauss_newton(const Problem& pr, FitResult& res, int maxIter) {
             res.message = "Local minimum found: no step reduced the sum of squares further.";
             break;
         }
+        // Converged when the SSE change (phi2) and every parameter's move
+        // (phi1) are within kEps relative, with kTau as an absolute floor; the
+        // moves are those of the accepted, possibly halved, step. (v3.51's
+        // test. The floor is loose for values far below 1, but the steps
+        // shrink quadratically near the minimum, so the result is the same:
+        // see the test fit_small_units.)
         const double phi2 = std::fabs(sse - sseTry) - kEps * (sse + kTau);
         double phi1 = -INFINITY;
         for (int j = 0; j < m; ++j) {
@@ -371,6 +404,8 @@ std::vector<double> point_weights(std::span<const Point> data, Weighting w, std:
             out[i] = w == Weighting::InverseY ? 1.0 / y : 1.0 / (y * y);
         }
     } else {
+        // Replicates: the points with exactly the same x (and z). Each group's
+        // weight is 1 / its sample variance.
         auto key = [&](size_t i) { return std::pair(data[i].x, i < z.size() ? z[i] : 0.0); };
         std::map<std::pair<double, double>, std::vector<double>> groups;
         for (size_t i = 0; i < data.size(); ++i) groups[key(i)].push_back(data[i].y);
@@ -385,6 +420,7 @@ std::vector<double> point_weights(std::span<const Point> data, Weighting w, std:
         }
         for (size_t i = 0; i < data.size(); ++i) out[i] = weight[key(i)];
     }
+    // Scale to a mean of 1.
     double sum = 0.0;
     for (double v : out) sum += v;
     for (double& v : out) v *= static_cast<double>(out.size()) / sum;
@@ -417,6 +453,8 @@ FitResult fit_nonlinear(ModelId model, const std::vector<Point>& data,
         res.fixed[j] = settings[j].fixed;
         if (!settings[j].fixed) pr.free.push_back(static_cast<int>(j));
     }
+    // Free parameters start inside their bounds; fixed ones keep their value,
+    // even outside them.
     res.initial = start;
     res.p = start;
     for (int idx : pr.free) res.p[static_cast<size_t>(idx)] = clamp_param(pr, idx, res.p[static_cast<size_t>(idx)]);

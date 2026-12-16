@@ -623,3 +623,18 @@ TEST_CASE(report_units_long, "report: LONG gives a Units line and units with the
     CHECK(has_line(mu, "    Km: 2.5 +/- 0.125 \xC2\xB5M  (5.00%)"));
     CHECK(has_line(mu, "    Vmax: 10 +/- 0.25  (2.50%)"));
 }
+
+// A progress curve plots product (Y) against time (X): its Km is a
+// concentration and its Vmax a rate. Tight binding's [E]t and sequential's
+// KiA share X's unit; kinact is per unit of time.
+TEST_CASE(report_parameter_unit_v4, "report: units of version 4's parameters") {
+    CHECK(parameter_unit(ModelId::ProgressCurve, Role::HalfSat, "min", "uM") == "uM");
+    CHECK(parameter_unit(ModelId::ProgressCurve, Role::Vmax, "min", "uM") == "uM per min");
+    CHECK(parameter_unit(ModelId::ProgressCurve, Role::Vmax, "", "uM").empty());
+    CHECK(parameter_unit(ModelId::ProgressCurve, Role::RateConst, "min", "uM").empty());  // no other roles
+    CHECK(parameter_unit(ModelId::TightBinding, Role::EnzymeConc, "nM", "v") == "nM");
+    CHECK(parameter_unit(ModelId::Sequential, Role::Dissociation, "uM", "v") == "uM");
+    CHECK(parameter_unit(ModelId::Inactivation, Role::RateConst, "min", "%") == "1/min");
+    CHECK(parameter_unit(ModelId::Inactivation, Role::RateConst, "", "%").empty());
+    CHECK(parameter_unit(ModelId::Inactivation, Role::InhibitorConst, "min", "%").empty());
+}

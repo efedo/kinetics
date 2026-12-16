@@ -71,16 +71,21 @@ inline int listp[MAX_PARMS + 1];
 inline int DF[5];
 inline float p[MAX_PARMS + 1], p_max[MAX_PARMS + 1], p_min[MAX_PARMS + 1], sd[MAX_PARMS + 1], T[5];
 // v3.51 allocated float **val with val[1][i] = X and val[2][i] = Y, i from 1.
+// Most of the arrays here are 1-based, as in v3.51.
 inline float val[3][MAX_VALUES + 1];
 inline int num_per_column[3];
 inline char HEADER[80];
 inline char p_name[MAX_PARMS + 1][30];
+// v0, Vmax, vmin and INTERCEPT are FIXED or VARIABLE flags, not values (those are in p[]).
+// FILENUM is the imported file's run or dataset number.
 inline int num_vals, eqn_type, v0, Vmax, vmin, num_parameters, tot_num_parameters, reverse, GUESS_TYPE,
     MINIMIZATION_TYPE, HILL, ACTIVATION, INHIBITION, N_ITERS, INTERCEPT, FILENUM, EQN_CHOSEN, DATA_ENTERED,
     PARMS_CALCULATED;
 inline float corr, std_dev, Y_min, Y_max;
 
-// The shared session, set by the host while the program runs.
+// The shared session, set by the host while the program runs. Only the
+// program changes it meanwhile: the modern interface is idle, and leaving
+// the classic one destroys the program (Host::stop) before it runs again.
 Session& session();
 void set_session(Session* s);
 
@@ -89,6 +94,7 @@ kin::ModelId model_of(int eqnType);
 int eqn_type_of(kin::ModelId id);
 // Fills the globals from the session (equation, fixed flags and values,
 // data, results, guess and minimization types, import and output settings).
+// Only the first MAX_VALUES points of the table are loaded.
 void load_from_session();
 // p_name, p_min/p_max, num_parameters, HILL/ACTIVATION/INHIBITION for
 // eqn_type (KIN_EDIT select_parameters).
@@ -100,7 +106,8 @@ void store_equation();
 // Writes val[1..2][1..num_vals] to the session's data table.
 void store_data(const std::string& source = "Entered by hand", std::optional<int> run = std::nullopt);
 // Stores a fit in the session and copies its values into p, sd, std_dev,
-// N_ITERS, DF, T and corr. Sets PARMS_CALCULATED.
+// N_ITERS, and for a regression corr and DF[1] (the caller sets T). Sets
+// PARMS_CALCULATED.
 void store_results(const kin::Analysis& a, std::optional<int> run = std::nullopt);
 void store_guess_and_minimization();  // GUESS_TYPE, MINIMIZATION_TYPE
 void store_output_options();          // output.format, header, numbering, path...
@@ -138,6 +145,9 @@ Task<void> printer_options();
 Task<void> print_results(int ASK);
 Task<void> import_data(int ASK);
 Task<int> get_output_file_name();
+// Browser: downloads the reports an automatic analysis held back, if any
+// (when it is interrupted, or the classic interface is left).
+void flush_report_download();
 
 // ---- KIN_VIEW (kin_view.cpp; PLOT.CPP, residual tests from STAT.CPP) ---------------------
 Task<int> view_option(int& ch);

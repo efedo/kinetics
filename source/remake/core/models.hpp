@@ -85,10 +85,10 @@ struct ModelDef {
     std::string_view shortName;  // e.g. "Michaelis-Menten" (report header)
     std::string_view equation;   // display formula
     Family family;
-    std::string_view xName;      // "[S]", "[A]", "[I]", "T (°C)" or "X"
-    std::string_view yName;      // "v", "log10(v)" or "Y"
+    std::string_view xName;      // "[S]", "[A]", "[I]", "T (°C)", "pH", "t" or "X"
+    std::string_view yName;      // "v", "log10(v)", "A", "P" or "Y"
     std::string_view zName;      // the second variable, one value per run ("[I]"); empty for none
-    std::vector<ParamDef> params;
+    std::vector<ParamDef> params;  // in the order evaluate() reads p
 };
 
 const ModelDef& model_def(ModelId id);
@@ -111,13 +111,15 @@ inline constexpr double kKjPerKcal = 4.184;
 // negative base so that the curve stays defined (and monotonic) below zero.
 double signed_pow(double base, double exponent);
 
-// Model value at x (and z, for the equations that have one). Returns NaN
-// where the equation is undefined.
+// Model value at x (and z, for the equations that have one; the first form
+// takes z = 0). p holds param_count(id) values. Returns NaN where the
+// equation is undefined; v3.51's equations may also return +-inf on overflow.
 double evaluate(ModelId id, double x, std::span<const double> p);
 double evaluate(ModelId id, double x, double z, std::span<const double> p);
 
 // Partial derivatives dy/dp_j (out.size() must equal param_count(id)).
-// Returns false if any value is not finite.
+// Returns false if any derivative (or, for version 4's equations after
+// substrate inhibition, the value) is not finite.
 bool gradient(ModelId id, double x, std::span<const double> p, std::span<double> out);
 bool gradient(ModelId id, double x, double z, std::span<const double> p, std::span<double> out);
 

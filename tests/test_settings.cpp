@@ -178,3 +178,13 @@ TEST_CASE(settings_failures, "settings: missing files and unwritable paths") {
     CHECK(!s.save(kTmp / "no_such_folder" / "x.ini"));
     clean_tmp();
 }
+
+TEST_CASE(settings_int_whole_value, "settings: an integer setting must be the whole value") {
+    Settings s;
+    s.set("a", "12abc");
+    s.set("b", " 12");
+    s.set("c", "-7");
+    CHECK(s.get_int("a", 5) == 5);
+    CHECK(s.get_int("b", 5) == 5);
+    CHECK(s.get_int("c", 5) == -7);
+}

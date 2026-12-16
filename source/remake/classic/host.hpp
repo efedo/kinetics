@@ -33,6 +33,7 @@ public:
 
     // (Re)starts the program at its title screen, with the session's state.
     void start(Session& session, SDL_Window* window);
+    // Destroys the program wherever it waits; work not yet stored in the session is dropped.
     void stop();
     // Frees the textures and audio; call before the renderer and SDL go.
     void release();
@@ -41,7 +42,8 @@ public:
     void handle_event(const SDL_Event& e);
     // Resumes the program if input is waiting, then draws the screen.
     void frame(SDL_Renderer* renderer);
-    // True while the program is busy or a blink is due: keep drawing frames.
+    // True while the program waits for a frame (a fit's progress, a delay),
+    // not for a key: the app's main loop then keeps drawing without idling.
     bool wants_frames() const;
 
     // Types keys as if pressed, for scripted screenshots: a comma-separated
@@ -49,6 +51,7 @@ public:
     // down, left, right, home, end, pgup, pgdn, ins, del, f1..f10, alt+a..z).
     void inject_keys(std::string_view spec);
 
+    // Polled by the main loop after each frame; each returns true once per request.
     bool take_switch_request();
     bool take_quit_request();
 
@@ -62,15 +65,16 @@ private:
     Session* session_ = nullptr;
     SDL_Window* window_ = nullptr;
     SDL_Renderer* renderer_ = nullptr;
-    std::optional<Task<void>> program_;
+    std::optional<Task<void>> program_;  // run_program(); destroying it unwinds every suspended task
     bool running_ = false;
-    bool fatal_ = false;
+    bool fatal_ = false;  // an error screen is up; the program stays suspended until a key restarts it
     bool switchRequested_ = false;
     bool quitRequested_ = false;
 
     SDL_Texture* textTex_ = nullptr;
     SDL_Texture* gfxTex_ = nullptr;
     SDL_Texture* barTex_ = nullptr;
+    // What the textures last showed, to redraw them only when it changes.
     uint64_t drawnChanges_ = ~0ull;
     int drawnBlink_ = -1;
     bool drawnGraphics_ = false;

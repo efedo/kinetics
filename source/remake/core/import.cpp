@@ -62,6 +62,7 @@ private:
     size_t pos_ = 0;
 };
 
+// Lines without their "\n" or "\r\n"; a lone '\r' does not end a line.
 std::vector<std::string_view> split_lines(std::string_view text) {
     std::vector<std::string_view> lines;
     size_t start = 0;
@@ -79,6 +80,8 @@ std::vector<std::string_view> split_lines(std::string_view text) {
     return lines;
 }
 
+// A whole cell as a finite number, ignoring surrounding spaces and quotes;
+// nothing for a blank cell, text, or a number followed by anything else.
 std::optional<double> parse_number(std::string_view s) {
     while (!s.empty() && (std::isspace(static_cast<unsigned char>(s.front())) || s.front() == '"')) s.remove_prefix(1);
     while (!s.empty() && (std::isspace(static_cast<unsigned char>(s.back())) || s.back() == '"')) s.remove_suffix(1);
@@ -90,23 +93,59 @@ std::optional<double> parse_number(std::string_view s) {
     return v;
 }
 
-// The cells of a line: split on , ; or tab, or if none is present, on runs
-// of spaces.
-std::vector<std::string_view> split_cells(std::string_view line) {
-    std::vector<std::string_view> cells;
-    const bool delimited = line.find_first_of(",;\t") != std::string_view::npos;
-    size_t start = 0;
-    for (size_t i = 0; i <= line.size(); ++i) {
-        const bool sep = i == line.size() || (delimited ? (line[i] == ',' || line[i] == ';' || line[i] == '\t')
-                                                        : line[i] == ' ');
-        if (!sep) continue;
-        const auto cell = line.substr(start, i - start);
-        if (delimited || !cell.empty()) cells.push_back(cell);
-        start = i + 1;
+// The cells of a line. One delimiter, found outside quotes: a tab if there is
+// one, else ';', else ',', else runs of spaces (so a space-separated line
+// can't hold an empty cell). A delimiter inside quotes is part of the cell
+// ("[S], mM"); the quotes stay, and are trimmed from each cell afterwards.
+// Where ',' is not the delimiter, a number with a decimal comma (0,5, as a
+// European spreadsheet saves it with ';') is read with a point.
+std::vector<std::string> split_cells(std::string_view line) {
+    bool quoted = false, tab = false, semicolon = false, comma = false;
+    for (char ch : line) {
+        if (ch == '"') quoted = !quoted;
+        else if (!quoted) {
+            tab = tab || ch == '\t';
+            semicolon = semicolon || ch == ';';
+            comma = comma || ch == ',';
+        }
     }
+    const char delim = tab ? '\t' : semicolon ? ';' : comma ? ',' : ' ';
+    std::vector<std::string> cells;
+    auto add = [&](std::string_view cell) {
+        if (delim == ' ' && cell.empty()) return;  // a run of spaces is one separator
+        std::string c(cell);
+        if (delim != ',' && std::count(c.begin(), c.end(), ',') == 1 && c.find('.') == std::string::npos) {
+            std::string dotted = c;
+            std::replace(dotted.begin(), dotted.end(), ',', '.');
+            if (parse_number(dotted)) c = std::move(dotted);
+        }
+        cells.push_back(std::move(c));
+    };
+    quoted = false;
+    size_t start = 0;
+    for (size_t i = 0; i < line.size(); ++i) {
+        if (line[i] == '"') quoted = !quoted;
+        else if (!quoted && line[i] == delim) {
+            add(line.substr(start, i - start));
+            start = i + 1;
+        }
+    }
+    add(line.substr(start));
     return cells;
 }
 
+// The shortest text, from 10 significant digits up, that reads back as the
+// same double, so that a file written and read again gives the same numbers.
+std::string exact_number(double v) {
+    char buf[40];
+    for (int digits = 10; digits <= 17; ++digits) {
+        std::snprintf(buf, sizeof buf, "%.*g", digits, v);
+        if (std::strtod(buf, nullptr) == v) break;
+    }
+    return buf;
+}
+
+// A cell with nothing but spaces and quotes: missing, rather than text.
 bool blank_cell(std::string_view s) {
     for (char ch : s)
         if (!std::isspace(static_cast<unsigned char>(ch)) && ch != '"') return false;
@@ -145,11 +184,14 @@ SpreadsheetParse parse_spreadsheet(std::string_view text) {
         out.error = "Incorrect file format: expected 'S=<number of columns>' followed by '#' and the substrate values.";
         return out;
     };
+    // As in v3.51: the first 's' anywhere in the file, then the next '=' (so
+    // a '=' in a title line before "S=" misleads it).
     if (!sc.find('s') || !sc.find('=')) return badFormat();
     const auto nTok = sc.next();
     // The column count must fit an int (written so that NaN is rejected too).
     if (nTok.kind != Scanner::Kind::Number || !(nTok.value >= 1 && nTok.value <= 1e6)) return badFormat();
     const int ns = static_cast<int>(nTok.value);
+    // The substrate values follow the first '#'; anything before it is skipped.
     if (!sc.find('#')) return badFormat();
 
     SpreadsheetFile file;
@@ -162,6 +204,8 @@ SpreadsheetParse parse_spreadsheet(std::string_view text) {
         }
         file.x.push_back(t.value);
     }
+    // Runs up to the closing '#' (or the end): a run number, then ns values.
+    // Line breaks mean nothing: tokens are read in order.
     for (;;) {
         const auto rn = sc.next();
         if (rn.kind != Scanner::Kind::Number) break;  // '#' or end of file
@@ -193,27 +237,28 @@ SpreadsheetParse parse_spreadsheet(std::string_view text) {
 SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows) {
     SpreadsheetParse out;
     // The table's cells, without blank lines.
-    std::vector<std::vector<std::string_view>> grid;
+    std::vector<std::vector<std::string>> grid;
     for (auto line : split_lines(text)) {
         auto cells = split_cells(line);
         bool any = false;
-        for (auto c : cells) any = any || !blank_cell(c);
+        for (const auto& c : cells) any = any || !blank_cell(c);
         if (any) grid.push_back(std::move(cells));
     }
     // A table with a run in each row is read as its transpose.
     if (runsInRows) {
         size_t w = 0;
         for (const auto& r : grid) w = std::max(w, r.size());
-        std::vector<std::vector<std::string_view>> t(w);
+        std::vector<std::vector<std::string>> t(w);
         for (size_t c = 0; c < w; ++c)
-            for (const auto& r : grid) t[c].push_back(c < r.size() ? r[c] : std::string_view());
+            for (const auto& r : grid) t[c].push_back(c < r.size() ? r[c] : std::string());
         grid = std::move(t);
     }
 
     // Rows that start with a number hold the data; the last row before the
-    // first of them, if any, names the runs.
-    const std::vector<std::string_view>* heading = nullptr;
-    std::vector<const std::vector<std::string_view>*> rows;
+    // first of them, if any, names the runs. Text rows after the data are
+    // ignored, but numeric rows further down still count as data.
+    const std::vector<std::string>* heading = nullptr;
+    std::vector<const std::vector<std::string>*> rows;
     for (const auto& r : grid) {
         if (!r.empty() && parse_number(r[0])) rows.push_back(&r);
         else if (rows.empty()) heading = &r;
@@ -230,6 +275,8 @@ SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows) {
 
     SpreadsheetFile file;
     for (const auto* r : rows) file.x.push_back(*parse_number((*r)[0]));
+    // Each further column is a run. Numbers count the runs kept, but the name
+    // comes from the heading's cell in the same column c.
     for (size_t c = 1; c < width; ++c) {
         SpreadsheetRun run;
         bool any = false;
@@ -278,6 +325,8 @@ std::optional<HeadingLevel> level_from_heading(std::string_view heading) {
     return out;
 }
 
+// Some line starts (after spaces, tabs or quotes) with 's' or 'S', then
+// optional spaces and '='.
 bool is_v351_spreadsheet(std::string_view text) {
     for (auto line : split_lines(text)) {
         size_t i = 0;
@@ -297,14 +346,12 @@ std::string format_run_table(const std::vector<NamedPoints>& runs, std::string_v
         for (char c : s) out += (c == ',' || c == ';' || c == '\t' || c == '"' || c == '\n' || c == '\r') ? ' ' : c;
         return out;
     };
-    const auto num = [](double v) {
-        char buf[40];
-        std::snprintf(buf, sizeof buf, "%.10g", v);
-        return std::string(buf);
-    };
+    const auto num = [](double v) { return exact_number(v); };
     std::string s = cell(xHeading);
     for (const auto& r : runs) s += "," + cell(r.name);
     s += "\n";
+    // Every x at which some run has a complete point, ascending; x values are
+    // compared exactly. A run's replicates at one x go on consecutive rows.
     std::vector<double> xs;
     for (const auto& r : runs)
         for (const auto& p : r.points)
@@ -338,6 +385,7 @@ MpaParse parse_mpa_dataset(std::string_view text, int dataset, int count) {
         return out;
     }
     const auto lines = split_lines(text);
+    // Records start after the three header lines, one per line.
     const size_t first = 3 + static_cast<size_t>(dataset - 1) * static_cast<size_t>(count);
     for (int i = 0; i < count; ++i) {
         const size_t li = first + static_cast<size_t>(i);
@@ -348,6 +396,8 @@ MpaParse parse_mpa_dataset(std::string_view text, int dataset, int count) {
             return out;
         }
         const auto line = lines[li];
+        // The velocity is the first number after the first comma, read with
+        // v3.51's tokenizer: text before it is skipped, and a lone '-' reads as 0.
         const size_t comma = line.find(',');
         std::optional<double> v;
         if (comma != std::string_view::npos) {
@@ -383,7 +433,7 @@ std::vector<Point> parse_xy_table(std::string_view text) {
         const auto y = parse_number(cells[1]);
         const bool xOk = x || blank_cell(cells[0]);
         const bool yOk = y || blank_cell(cells[1]);
-        if (!xOk || !yOk || (!x && !y)) continue;  // heading or empty row
+        if (!xOk || !yOk || (!x && !y)) continue;  // heading, text or empty row
         rows.push_back({x.value_or(kNaN), y.value_or(kNaN)});
     }
     return rows;
@@ -392,17 +442,10 @@ std::vector<Point> parse_xy_table(std::string_view text) {
 std::string format_xy_table(const std::vector<Point>& rows, std::string_view xName, std::string_view yName) {
     std::ostringstream os;
     os << '"' << xName << "\",\"" << yName << "\"\n";
-    char buf[64];
     for (const auto& r : rows) {
-        if (std::isfinite(r.x)) {
-            std::snprintf(buf, sizeof buf, "%.10g", r.x);
-            os << buf;
-        }
+        if (std::isfinite(r.x)) os << exact_number(r.x);
         os << ',';
-        if (std::isfinite(r.y)) {
-            std::snprintf(buf, sizeof buf, "%.10g", r.y);
-            os << buf;
-        }
+        if (std::isfinite(r.y)) os << exact_number(r.y);
         os << '\n';
     }
     return os.str();
@@ -413,14 +456,33 @@ std::optional<std::string> read_text_file(const std::filesystem::path& path) {
     if (!in) return std::nullopt;
     std::ostringstream ss;
     ss << in.rdbuf();
-    return ss.str();
+    std::string text = ss.str();
+    // A UTF-8 byte order mark (Excel's "CSV UTF-8") is not part of the first cell.
+    if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
+    return text;
 }
 
 bool write_text_file(const std::filesystem::path& path, std::string_view text, bool append) {
-    std::ofstream out(path, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
-    if (!out) return false;
-    out.write(text.data(), static_cast<std::streamsize>(text.size()));
-    return static_cast<bool>(out);
+    // A new file is written beside the old one and renamed over it, so that a
+    // failed write (a full disk) leaves the old file as it was.
+    std::filesystem::path target = path;
+    if (!append) target += ".tmp";
+    std::ofstream out(target, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
+    if (out) {
+        out.write(text.data(), static_cast<std::streamsize>(text.size()));
+        out.close();  // the last buffer is written here, and its error counts too
+    }
+    std::error_code ec;
+    if (!out) {  // not opened, or a write failed: no half-written temporary file stays
+        if (!append) std::filesystem::remove(target, ec);
+        return false;
+    }
+    if (append) return true;
+    std::filesystem::rename(target, path, ec);
+    if (!ec) return true;
+    std::error_code ignored;
+    std::filesystem::remove(target, ignored);
+    return false;
 }
 
 }  // namespace kin

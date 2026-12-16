@@ -62,6 +62,7 @@ struct Values {
     int na = 0;
 };
 
+// pv and sv: the parameters and their SDs to show, the fit's or an iteration's.
 Values values_of(const Analysis& an, const std::vector<double>& pv, const std::vector<double>& sv) {
     Values v;
     const int n = kin::param_count(an.model());
@@ -105,7 +106,8 @@ void put_parameters(screen& scr, const Analysis& an, const Values& v, int x, int
 
 // The lines under the parameters of print_mrq_results / print_gn_results:
 // substrate and velocity ranges, fold activation and the Hill-coefficient
-// test.
+// test. They start at row 9 + i, where i = v.na + 1. a[1] is always the
+// half-saturation constant (Km, Ka, I50 or K50).
 void put_interpretation(screen& scr, const Analysis& an, const Values& v, int i) {
     const int L = 5;
     const kin::ModelId m = an.model();
@@ -167,6 +169,7 @@ void put_interpretation(screen& scr, const Analysis& an, const Values& v, int i)
         if (std::isnan(s)) return;  // not estimable: nothing to test
         const double tstat = s != 0.0 ? std::fabs((a[j + 1] - 1.0) / s) : 1.0e5;
         const double t_test_result = an.fit.dof > 0 ? kin::p_bin(kin::t_two_tailed_p(tstat, an.fit.dof)) : 1.0;
+        // p_bin gives 1.0 when P >= 0.1, hence the 0.6 cut.
         if (t_test_result > 0.6) scr.put_str(L, A, "Hill coeff. is NOT significantly different from 1.", WHITE);
         else {
             l = scr.put_str(L, A, "Hill coeff. is significantly different from 1 at the ", WHITE);
@@ -315,6 +318,8 @@ std::vector<double> sds_at(const Analysis& an, const std::vector<double>& pv, do
     return out;
 }
 
+// The residual SD for a sum of squares, as FitResult::stdDev; NaN without
+// degrees of freedom.
 double std_dev_of(const Analysis& an, double sse) {
     const int dof = static_cast<int>(an.data.size()) - an.fit.nFree;
     return dof > 0 && std::isfinite(sse) ? std::sqrt(sse / dof) : NAN;
@@ -343,7 +348,8 @@ Task<int> show_progress(const Analysis& a, bool abortable) {
         if (h[i].iteration >= 1) steps.push_back(i);
     if (steps.empty() || a.linear) co_return 0;
 
-    // One frame per iteration, at most about two seconds in all.
+    // One frame per iteration, at most about two seconds in all: with more
+    // iterations, every `every`-th one is drawn, and always the last.
     constexpr size_t kMaxFrames = 120;
     const size_t every = (steps.size() + kMaxFrames - 1) / kMaxFrames;
     const bool gn = a.fit.method == kin::Method::GaussNewton;

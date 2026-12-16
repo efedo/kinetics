@@ -6,6 +6,7 @@
 namespace kin {
 namespace {
 
+// Without surrounding spaces, tabs and line ends (a "\r" from a CRLF file).
 std::string trim(const std::string& s) {
     const auto b = s.find_first_not_of(" \t\r\n");
     if (b == std::string::npos) return {};
@@ -22,6 +23,7 @@ bool Settings::load(const std::filesystem::path& path) {
     while (std::getline(in, line)) {
         line = trim(line);
         if (line.empty() || line[0] == '#') continue;
+        // Split at the first '=', so a key can't hold one but a value can.
         const auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         values_[trim(line.substr(0, eq))] = trim(line.substr(eq + 1));
@@ -34,7 +36,8 @@ bool Settings::save(const std::filesystem::path& path) const {
     if (!out) return false;
     out << "# Kinetics preferences\n";
     for (const auto& [k, v] : values_) out << k << " = " << v << "\n";
-    return static_cast<bool>(out);
+    out.close();  // the last buffer is written here, and its error counts too
+    return !out.fail();
 }
 
 std::string Settings::get(const std::string& key, const std::string& fallback) const {
@@ -48,7 +51,8 @@ int Settings::get_int(const std::string& key, int fallback) const {
     int v = fallback;
     const auto& s = it->second;
     const auto res = std::from_chars(s.data(), s.data() + s.size(), v);
-    return res.ec == std::errc() ? v : fallback;
+    // The whole value must be the number: "12abc" is not 12.
+    return res.ec == std::errc() && res.ptr == s.data() + s.size() ? v : fallback;
 }
 
 bool Settings::get_bool(const std::string& key, bool fallback) const {

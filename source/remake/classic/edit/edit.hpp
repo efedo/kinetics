@@ -33,6 +33,9 @@ class edit {
     int max_n_values = 0;
     int bkg_colour = 0;
     int check_equal_entries = 0;
+    // The cursor: row and col on screen (1-based); top_row and left_col, the
+    // first value and column shown; yvar = top_row + row - 1 and xvar =
+    // left_col + col - 1, the value and column under it (set by check_row_cols).
     int top_row = 1;
     int left_col = 1;
     int num_screen_cols = 0;
@@ -42,8 +45,8 @@ class edit {
     int col = 1;
     int yvar = 1;
     int xvar = 1;
-    int insert = ON;
-    int c_pos[31] = {};
+    int insert = ON;      // ON: a number typed is inserted; OFF: it replaces
+    int c_pos[31] = {};   // c_pos[i]: the x of on-screen column i
 
     float* const* value = nullptr;
     int* n_per_col = nullptr;
@@ -64,7 +67,10 @@ class edit {
 public:
     edit(int l, int t, int r, int b, int c, const char* const* s, int soe, int nc, int mnv, int cee, int ns);
     // Returns the key that ended the editing: ESC, an Alt key, or the key
-    // that answered one of its windows.
+    // that answered one of its windows. r, tr, c, lc, xv and yv carry the
+    // cursor (row, top_row, col, left_col, xvar, yvar) from call to call;
+    // `verify` with data entered first asks KEEP or START over, which sets
+    // `flag`.
     Task<int> enter_values(float* const* v, int* npc, int data_entered, const char* m, int verify, int& r, int& tr,
                            int& c, int& lc, int& xv, int& yv, int& flag);
     void show_screen(float* const* v, int* npc, int r, int c, int tr, int lc, int xv, int yv);

@@ -13,6 +13,8 @@ namespace {
 
 Machine g_machine;
 
+// The (character, attribute) pair at 1-based screen column x, row y. Not
+// checked: callers keep x and y on the screen.
 uint8_t* cell(Machine& m, int x, int y) { return &m.vram[((y - 1) * kCols + (x - 1)) * 2]; }
 
 void clear_text(Machine& m, int attribute) {
@@ -42,6 +44,7 @@ void text_mode(Machine& m) {
     clear_text(m, 0x07);
 }
 
+// Moves the text window up a line and blanks its bottom line in the current attribute.
 void scroll_window(Machine& m) {
     for (int y = m.winTop; y < m.winBottom; ++y)
         for (int x = m.winLeft; x <= m.winRight; ++x) {
@@ -95,6 +98,8 @@ bool Machine::pump() {
         h.resume();
         ran = true;
     }
+    // One step of a loop polling with next_frame(). This includes a waiter
+    // the task above registered during this same pump.
     if (frameWaiter) {
         auto h = frameWaiter;
         frameWaiter = {};
@@ -151,9 +156,12 @@ void clrscr() {
 }
 
 void textattr(int attribute) { machine().attr = attribute & 0xFF; }
+// As Borland: textcolor keeps the background and takes the blink bit (0x80)
+// from c; textbackground keeps the foreground and blink.
 void textcolor(int c) { auto& m = machine(); m.attr = (m.attr & 0x70) | (c & 0x8F); }
 void textbackground(int c) { auto& m = machine(); m.attr = (m.attr & 0x8F) | ((c & 0x07) << 4); }
 
+// Borland ignores a window that is not on the screen, and a gotoxy outside the window.
 void window(int left, int top, int right, int bottom) {
     if (left < 1 || top < 1 || right > kCols || bottom > kRows || left > right || top > bottom) return;
     auto& m = machine();
@@ -175,6 +183,9 @@ void gotoxy(int x, int y) {
 int wherex() { return machine().curX; }
 int wherey() { return machine().curY; }
 
+// Writes at the cursor in the current attribute, wrapping at the window's
+// right edge and scrolling at its bottom. '\r', '\n' (line feed only), BELL
+// and backspace are controls, as in conio.
 void putch(int ch) {
     auto& m = machine();
     const int width = m.winRight - m.winLeft + 1, height = m.winBottom - m.winTop + 1;
@@ -217,6 +228,8 @@ void beep() { ++machine().pendingBeeps; }
 
 // ---- BGI -----------------------------------------------------------------------
 
+// The path to the BGI driver is not needed. Graphics mode leaves vram as it
+// is; closegraph/restorecrtmode then clear it, as the BIOS mode set did.
 void initgraph(int* driver, int* mode, const char*) {
     if (driver) *driver = VGA;
     if (mode) *mode = VGAHI;
@@ -247,6 +260,7 @@ void putpixel(int x, int y, int c) {
     machine().pixels[y][x] = c ? 1 : 0;
 }
 
+// Bresenham, both end points included, clipped pixel by pixel.
 void line(int x1, int y1, int x2, int y2) {
     auto& m = machine();
     const int dx = std::abs(x2 - x1), sx = x1 < x2 ? 1 : -1;
@@ -292,6 +306,7 @@ void outtextxy(int x, int y, const char* s) {
     // Measured against v3.51 in DOSBox: horizontally centred text starts
     // one pixel right of x - width / 2; vertically centred text at
     // y - height / 2.
+    // How far the text's start lies before the reference point, along an axis.
     auto offset = [](int just, int extent) {
         return just == CENTER_TEXT ? extent / 2 - 1 : (just == RIGHT_TEXT ? extent : 0);
     };

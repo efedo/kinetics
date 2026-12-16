@@ -69,16 +69,25 @@ std::string cp437(std::string_view utf8);
 class colours {
     int video_mode = 3;  // 80x25 colour text
 protected:
+    // The attribute byte for a background (0..7) and text colour (0..15);
+    // REVERSE for either gives the reverse of the background.
     int set_colour(int bkg_col, int tx_col);
 };
 
+// A text window drawn off screen: write into it, then print_screen() shows it.
+// Positions passed to it are 1-based and inside the border, if there is one;
+// writes outside are dropped and strings cut at the right edge.
 class screen : public colours {
-    int left, right, top, bottom;
-    int SIZE, width, num_lines;
+    int left, right, top, bottom;  // on the screen, border included
+    int SIZE, width, num_lines;    // bytes, bytes per row, rows
     int bkgd_col, boarder_type, boarder_colour;
+    // The window's (character, attribute) pairs, and what was underneath
+    // when it was made (restore_previous_screen puts that back).
     std::vector<unsigned char> buf_n, buf_o;
-    int blink = OFF;
+    int blink = OFF;  // add the blink bit to what is written (the input cursor)
     void draw_boarder();
+    // Offsets in buf_n of (x, y)'s character byte and of the last attribute
+    // byte that row may use; 0 if (x, y) is outside.
     int get_locations(int x, int y, int& place, int& last_loc);
     Task<int> get_number(int x, int y, const char* prompt, double& v, int size, int& flag, int prompt_colour,
                          int number_colour, int flag2);
@@ -86,6 +95,7 @@ class screen : public colours {
 
 public:
     screen(int l, int t, int r, int b, int sc, int bt = NONE, int bc = WHITE);
+    // put_* return the column after what was written (0 if off the window); x = 0 centres a string.
     int put_str(int x, int y, const char* str, int c);
     int put_char(int x, int y, int ch, int c);
     int put_int(int x, int y, const char* format, int i, int c);
@@ -97,22 +107,32 @@ public:
     void change_screen_colour(int foreground, int bkgd, int bc = WHITE);
     void print_screen();
     void delete_line(int x_start, int x_end, int y);
+    // Input fields, after an optional prompt. They return the key that ended
+    // the input (RETURN, TAB, ESC, a special key's scan code, or for get_char
+    // the letter or digit typed). `flag` on entry: show the current value; on
+    // return: 1 if a new value was stored. Number fields take at most size
+    // characters (size <= 55).
     Task<int> get_int(int x, int y, const char* prompt, int& i, int size, int& flag, int prompt_colour, int int_colour);
     Task<int> get_float(int x, int y, const char* prompt, float& v, int size, int& flag, int prompt_colour,
                         int float_colour);
     Task<int> get_double(int x, int y, const char* prompt, double& d, int size, int& flag, int prompt_colour,
                          int double_colour);
     Task<int> get_char(int x, int y, const char* prompt, char& c, int& flag, int prompt_colour, int char_colour);
-    // `s` must hold at least size + 1 characters.
+    // `s` must hold at least size + 1 characters; size <= 50.
     Task<int> get_string(int x, int y, const char* prompt, char* s, int size, int& flag, int prompt_colour,
                          int string_colour);
+    // Write a blinking cursor character, or a space, and leave blink on or off.
     int add_cursor(int x, int y, int c, int co);
     int remove_cursor(int x, int y, int co);
     void set_blink(int how);
+    // Copy the buffer bytes from (startX, startY) to (stopX, stopY) inclusive,
+    // in buffer order (rows run on), not a rectangle. Unused.
     void put_subscreen(int startX, int startY, int stopX, int stopY, const char* block);
     void get_subscreen(int startX, int startY, int stopX, int stopY, char* block);
 };
 
+// The message windows draw themselves when made, sized and centred on the
+// text where l, r (and t, b) are 0, and keep what was underneath.
 class single_line_window {
     int top, bottom, left, right;
     std::vector<unsigned char> buf_o;
@@ -135,14 +155,16 @@ public:
     void restore_previous_screen();
 };
 
-// The strings and the highlight-position array must outlive the window.
+// A menu: s1 holds np prompts then no options; how is NO_PROMPTS (plain),
+// FN_KEYS ("F1".. prefixes) or USER_DEF (hll[i] is the offset of option i's
+// hot letter). The strings are copied; the hll array must outlive the window.
 class single_response_window {
     int top, bottom, left, right;
     int how, boarder_type, screen_colour, prompt_colour, option_colour, highlight_colour, boarder_colour;
     int num_options_lines, num_options, num_prompts, options_per_line, option_length, line_length;
     int start_options, start_prompts, space;
-    int hl[51] = {};
-    int opt_locx[52] = {};
+    int hl[51] = {};        // 1-based: highlighted prefix length (FN_KEYS' "Fn")
+    int opt_locx[52] = {};  // 1-based option positions in the window
     int opt_locy[52] = {};
     const int* opt_hl_loc;
     int p_locx;
@@ -155,6 +177,8 @@ public:
     single_response_window(int l, int t, int r, int b, const char* const s1[], const int* hll, int np, int no,
                            int opl, int h, int sc, int pc, int oc, int hc, int bt = NONE, int bc = WHITE);
     void show_window(int choice, int boarder_colour);
+    // Returns the option chosen (1-based), 0 for ESC, or -1 for an Alt key;
+    // `key` gets the last key read. `choice` is the option highlighted first (0: no bar).
     Task<int> get_single_response(int choice, int& key);
     void restore_previous_screen();
 };

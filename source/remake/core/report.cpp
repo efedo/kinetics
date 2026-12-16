@@ -5,6 +5,7 @@
 #include <cstdarg>
 #include <cstdio>
 #include <ctime>
+#include <limits>
 #include <sstream>
 #include <string_view>
 #include <vector>
@@ -12,6 +13,7 @@
 namespace kin {
 namespace {
 
+// printf into a string; anything past 511 bytes is cut off.
 std::string printf_str(const char* fmt, ...) {
     char buf[512];
     va_list args;
@@ -21,6 +23,7 @@ std::string printf_str(const char* fmt, ...) {
     return buf;
 }
 
+// A CSV cell in double quotes, its own quotes doubled.
 std::string csv_quote(std::string_view s) {
     std::string out = "\"";
     for (char c : s) {
@@ -30,6 +33,7 @@ std::string csv_quote(std::string_view s) {
     return out + "\"";
 }
 
+// Eight significant digits; an empty cell for NaN or infinity.
 std::string csv_num(double v) {
     if (!std::isfinite(v)) return "";
     return fmt_g(v, 8);
@@ -69,6 +73,8 @@ Units units_of(const Analysis& a, const ReportContext& ctx) {
     u.x = ctx.xUnit;
     u.y = ctx.yUnit;
     u.any = !u.x.empty() || !u.y.empty();
+    // The rows after the equation's parameters (derived quantities) have
+    // their unit in their name already.
     const size_t n = report_rows(a, u.x).size();
     for (size_t i = 0; i < n; ++i)
         u.params.push_back(i < def.params.size() ? parameter_unit(a.model(), def.params[i].role, u.x, u.y) : "");
@@ -79,8 +85,16 @@ std::string with_unit(std::string_view name, const std::string& unit) {
     return unit.empty() ? std::string(name) : std::string(name) + " (" + unit + ")";
 }
 
+// NaN as printf prints it everywhere ("nan"): MSVC prints a negative NaN, as
+// 0/0 gives, as "-nan(ind)".
+double nan_plain(double v) { return std::isnan(v) ? std::numeric_limits<double>::quiet_NaN() : v; }
+
+// A column wide enough for s, and at least `least`. Widths count bytes, as
+// printf pads, so a column with a multibyte character (µ, °) looks narrower.
 int width_for(const std::string& s, int least) { return std::max(least, static_cast<int>(s.size())); }
 
+// SHORT: one line per run, each parameter's value and SD; headings only at
+// the top of a file. Without units, the text layout cuts names to 12 bytes.
 std::string format_short(const Analysis& a, const ReportOptions& opt, const ReportContext& ctx) {
     const auto u = units_of(a, ctx);
     const auto rows = report_rows(a, ctx.xUnit);
@@ -105,7 +119,7 @@ std::string format_short(const Analysis& a, const ReportOptions& opt, const Repo
         }
         os << printf_str("%5s", number_text(num).c_str());
         for (const auto& r : rows)
-            os << printf_str("  %12.5g  %12.5g", r.value, r.sd);
+            os << printf_str("  %12.5g  %12.5g", nan_plain(r.value), nan_plain(r.sd));
         os << '\n';
     } else {
         // With units the headings are not cut: each column fits its heading.
@@ -118,12 +132,15 @@ std::string format_short(const Analysis& a, const ReportOptions& opt, const Repo
         }
         os << printf_str("%5s", number_text(num).c_str());
         for (size_t i = 0; i < rows.size(); ++i)
-            os << printf_str("  %*.5g  %12.5g", width_for(labels[i], 12), rows[i].value, rows[i].sd);
+            os << printf_str("  %*.5g  %12.5g", width_for(labels[i], 12), nan_plain(rows[i].value),
+                             nan_plain(rows[i].sd));
         os << '\n';
     }
     return os.str();
 }
 
+// MEDIUM: the data (x, the run's level if any, y) beside the parameter rows,
+// for as many lines as the longer of the two, then a blank line.
 std::string format_medium(const Analysis& a, const ReportOptions& opt, const ReportContext& ctx) {
     const auto& def = model_def(a.model());
     const auto rows = report_rows(a, ctx.xUnit);
@@ -142,6 +159,7 @@ std::string format_medium(const Analysis& a, const ReportOptions& opt, const Rep
                << csv_quote(yh) << ',' << csv_quote("PARM") << ',' << csv_quote("VALUE") << ',' << csv_quote("SD")
                << '\n';
         for (size_t i = 0; i < lines; ++i) {
+            // v3.51 marks the lines after the first with a quoted blank.
             os << (i == 0 ? number_text(num) : std::string("\" \""));
             if (i < a.data.size())
                 os << ',' << csv_num(a.data[i].x) << ',' << (levels ? csv_num(a.z[i]) + "," : "")
@@ -171,10 +189,12 @@ std::string format_medium(const Analysis& a, const ReportOptions& opt, const Rep
                 const std::string zcol = levels ? printf_str("  %*.5g", zw, a.z[i]) : std::string();
                 line += printf_str("  %*.5g%s  %*.5g", xw, a.data[i].x, zcol.c_str(), yw, a.data[i].y);
             } else {
+                // Blank data columns: the same width as the printf above.
                 line += std::string(static_cast<size_t>(4 + xw + yw + (levels ? 2 + zw : 0)), ' ');
             }
             if (i < rows.size())
-                line += printf_str("  %*.*s  %12.5g  %12.5g", pw, pw, names[i].c_str(), rows[i].value, rows[i].sd);
+                line += printf_str("  %*.*s  %12.5g  %12.5g", pw, pw, names[i].c_str(), nan_plain(rows[i].value),
+                                   nan_plain(rows[i].sd));
             while (!line.empty() && line.back() == ' ') line.pop_back();
             os << line << '\n';
         }
@@ -183,8 +203,11 @@ std::string format_medium(const Analysis& a, const ReportOptions& opt, const Rep
     return os.str();
 }
 
+// An empty field is a line to fill in by hand.
 std::string blank_or(const std::string& s) { return s.empty() ? std::string(40, '_') : s; }
 
+// LONG: the header, the results, the interpretation and notes, the table of
+// residuals and the residual tests, ending with a rule of '='.
 std::string format_long(const Analysis& a, const ReportOptions& opt, const ReportContext& ctx) {
     const auto& def = model_def(a.model());
     const std::string in = "    ";
@@ -219,7 +242,8 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
         const auto& r = rows[i];
         os << in << r.name << ": " << fmt_g(r.value) << " +/- " << fmt_g(r.sd);
         if (u.any && !u.params[i].empty()) os << " " << u.params[i];
-        if (r.value != 0.0 && std::isfinite(r.sd)) os << printf_str("  (%.2f%%)", std::fabs(r.sd * 100.0 / r.value));
+        if (r.value != 0.0 && std::isfinite(r.value) && std::isfinite(r.sd))
+            os << printf_str("  (%.2f%%)", std::fabs(r.sd * 100.0 / r.value));
         if (r.derived) os << "  (derived)";
         os << "\n";
     }
@@ -231,6 +255,7 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
     if (!a.notes.empty()) os << "\n";
     for (const auto& note : a.notes) os << in << "Note: " << note << "\n";
 
+    // The table of residuals; columns padded in bytes, as v3.51's printf did.
     const std::string x(def.xName), y(def.yName);
     const bool arrhenius = a.model() == ModelId::Arrhenius;
     const std::string yhat = arrhenius ? "log10(vhat)" : y + "hat";
@@ -272,10 +297,21 @@ std::optional<int> report_number(const ReportOptions& opt, const ReportContext& 
 }
 
 std::string parameter_unit(ModelId model, Role role, const std::string& xUnit, const std::string& yUnit) {
-    if (model_def(model).family == Family::Arrhenius) return {};
+    const auto family = model_def(model).family;
+    if (family == Family::Arrhenius) return {};
+    // A progress curve's X is time and its Y the product formed: Km is a
+    // concentration, in Y's unit, and Vmax a rate, Y per X.
+    if (family == Family::Progress) {
+        if (role == Role::HalfSat) return yUnit;
+        if (role == Role::Vmax) return xUnit.empty() || yUnit.empty() ? std::string() : yUnit + " per " + xUnit;
+        return {};
+    }
     switch (role) {
         case Role::HalfSat:
-        case Role::SubstrateKi: return xUnit;
+        case Role::SubstrateKi:
+        case Role::Dissociation:  // KiA, in [A]'s unit
+        case Role::EnzymeConc: return xUnit;  // [E]t, in [I]'s unit (tight binding)
+        case Role::RateConst: return xUnit.empty() ? std::string() : "1/" + xUnit;  // kinact; X is time
         case Role::Vmax:
         case Role::V0:
         case Role::Vmin:
@@ -294,6 +330,7 @@ std::string format_report(const Analysis& a, const ReportOptions& opt, const Rep
     return {};
 }
 
+// Today's local date in English, e.g. "Friday, November 13, 2026".
 std::string today_string() {
     static const char* const days[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
     static const char* const months[] = {"January", "February", "March",     "April",   "May",      "June",

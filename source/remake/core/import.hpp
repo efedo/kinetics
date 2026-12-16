@@ -20,11 +20,11 @@ namespace kin {
 //   RN2   v21  v22  v23 ...
 //   #
 //
-// Letters and quotes are ignored, numbers may be separated by spaces, commas
-// or tabs. A velocity of -1 (any negative value in v3.51) marks a missing
-// measurement.
+// Letters, quotes and other text are skipped (a stray '-' or '.' reads as 0,
+// as atof() did); numbers may be separated by spaces, commas or tabs. A
+// velocity of -1 (any negative value in v3.51) marks a missing measurement.
 struct SpreadsheetRun {
-    int number = 0;
+    int number = 0;         // the number on its line; in a table of runs, 1, 2, ... in order
     std::vector<double> y;  // one per substrate column; NaN for an empty cell
     std::string name;       // the run's heading in a table of runs, if any
 };
@@ -33,6 +33,7 @@ struct SpreadsheetFile {
     std::vector<double> x;  // substrate concentrations (column headings)
     std::vector<SpreadsheetRun> runs;
 
+    // The first run with that number, or null.
     const SpreadsheetRun* find_run(int number) const;
     // Points of a run, skipping missing values: empty cells, and with
     // negativeIsMissing (the v3.51 rule) every negative value; otherwise only
@@ -59,7 +60,8 @@ SpreadsheetParse parse_spreadsheet(std::string_view text);
 // row a run, its name in the first cell. Cells are separated as in
 // parse_xy_table. A heading row (column) names the runs, which are numbered
 // 1, 2, ... in order; a column (row) without a number is left out. An empty
-// or non-numeric cell is a missing value, and so is -1.
+// or non-numeric cell is a missing value, and so is -1 (or, with points()'s
+// negativeIsMissing, any negative value).
 SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows = false);
 
 // Whether the text is in v3.51's spreadsheet format (a line "S=n"), rather
@@ -68,8 +70,9 @@ bool is_v351_spreadsheet(std::string_view text);
 
 // What a run's heading says it was measured at, when the runs differ in a
 // second concentration (an inhibitor's, say): a number alone ("5"), or a
-// name, '=' and a number ("[I] = 5", "[I]=5 uM", any unit after the number
-// ignored). Nothing for a heading such as "Run 2" or "WT".
+// name, '=' and a number ("[I] = 5", "[I]=5 uM": a unit after the number and
+// a space is ignored, but "5uM" is not a number). Nothing for a heading such
+// as "Run 2" or "WT".
 struct HeadingLevel {
     std::string name;  // "[I]"; empty for a number alone
     double value = 0.0;
@@ -94,21 +97,29 @@ std::string format_run_table(const std::vector<NamedPoints>& runs, std::string_v
 // (1-based) is the block of `count` records starting at record
 // (k - 1) * count. Only velocities are read; X values come from the table.
 struct MpaParse {
-    std::vector<double> y;
+    std::vector<double> y;  // empty when error is set
     std::string error;
 };
+// A record without a number after its comma, or with a negative one, is an
+// error, as is a dataset that runs past the end of the file.
 MpaParse parse_mpa_dataset(std::string_view text, int dataset, int count);
+// The number of whole datasets after the header (blank lines count as records).
 int mpa_dataset_count(std::string_view text, int count);
 
 // ---- Two-column data file --------------------------------------------------
 // Comma, semicolon, tab or space separated; non-numeric lines (headings) are
-// skipped; an empty cell is read as missing (NaN).
+// skipped; an empty cell is read as missing (NaN). Columns after the second
+// are ignored, and a line with one cell is skipped.
 std::vector<Point> parse_xy_table(std::string_view text);
+// Quoted headings, then "x,y" lines with as many digits as read back the same
+// number (10 at least); a value that is not finite is written as an empty cell.
 std::string format_xy_table(const std::vector<Point>& rows, std::string_view xName,
                             std::string_view yName);
 
 // ---- File helpers -----------------------------------------------------------
+// The file's bytes as they are (binary: line ends and any BOM are kept).
 std::optional<std::string> read_text_file(const std::filesystem::path& path);
+// Replaces the file, or appends to it; false if it can't be opened or written.
 bool write_text_file(const std::filesystem::path& path, std::string_view text, bool append);
 
 }  // namespace kin

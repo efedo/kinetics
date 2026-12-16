@@ -58,14 +58,17 @@ public:
     int curX = 1, curY = 1;  // relative to the window
     int cursorType = _NORMALCURSOR;
 
-    // ---- graphics mode
+    // ---- graphics mode: the host shows pixels instead of vram while set
     bool graphics = false;
-    uint8_t pixels[kGfxHeight][kGfxWidth] = {};
-    int color = 1;
+    uint8_t pixels[kGfxHeight][kGfxWidth] = {};  // 0 black, 1 white
+    int color = 1;  // BGI's current colour, reduced to 0 or 1
     int textDir = HORIZ_DIR, textSize = 1, justH = LEFT_TEXT, justV = TOP_TEXT;
 
     // ---- keyboard: the bytes getch() would return, oldest first
     std::deque<uint8_t> keys;
+    // The suspended innermost task, if any (one chain, so one waiter). Not
+    // owned: they dangle once Host::stop() destroys the program, until
+    // reset() clears them; only Host::pump() (gated on running) resumes them.
     std::coroutine_handle<> keyWaiter;
     std::coroutine_handle<> frameWaiter;  // a task that asked to let a frame be drawn
 
@@ -86,6 +89,8 @@ public:
 Machine& machine();
 
 // ---- conio (text mode) -----------------------------------------------------
+// gettext/puttext copy a screen rectangle as (character, attribute) pairs,
+// row by row; a rectangle not wholly on the screen does nothing and gives 0.
 int gettext(int left, int top, int right, int bottom, void* dest);
 int puttext(int left, int top, int right, int bottom, const void* src);
 void clrscr();
@@ -103,6 +108,8 @@ void beep();  // putchar(BELL)
 
 // ---- keyboard ---------------------------------------------------------------
 // `co_await getch()`: the next byte, as Borland's getch() returned it.
+// Doesn't suspend when a byte is queued; Machine::pump() resumes a waiter
+// only once a byte is there for await_resume.
 struct GetchAwaiter {
     bool await_ready() const noexcept { return !machine().keys.empty(); }
     void await_suspend(std::coroutine_handle<> h) noexcept { machine().keyWaiter = h; }
@@ -117,7 +124,8 @@ inline GetchAwaiter getch() { return {}; }
 inline bool kbhit() { return !machine().keys.empty(); }
 
 // `co_await next_frame()`: let the host draw the screen and collect input,
-// for long loops that poll kbhit().
+// for long loops that poll kbhit(). The task resumes at the next pump: each
+// frame, and also each SDL event.
 struct FrameAwaiter {
     bool await_ready() const noexcept { return false; }
     void await_suspend(std::coroutine_handle<> h) noexcept { machine().frameWaiter = h; }
@@ -135,8 +143,10 @@ void cleardevice();
 int getmaxx();
 int getmaxy();
 void setcolor(int c);
+// Clipped to the screen. Doesn't bump Machine::changes (line and outtextxy do).
 void putpixel(int x, int y, int c);
 void line(int x1, int y1, int x2, int y2);
+// The font is ignored: always the 8x8 DEFAULT_FONT, magnified by size (1..10).
 void settextstyle(int font, int direction, int size);
 void settextjustify(int horiz, int vert);
 int textwidth(const char* s);

@@ -12,8 +12,8 @@
 //   iteration limit = 0
 //   x unit = uM
 //   y unit =
-//   parameter = Km; fixed = 0; value = 0; min = 0; max = 1e+30
-//   parameter = Vmax; fixed = 0; value = 0; min = 0; max = 1e+30
+//   parameter = Km; fixed = 0; value = 0; min = 9.9999999999999995e-07; max = 1000000
+//   parameter = Vmax; fixed = 0; value = 0; min = 9.9999999999999995e-07; max = 1000000
 //
 // Version 4 adds, when they are set:
 //
@@ -36,7 +36,8 @@
 //   ...
 //
 // The equation is v3.51's menu letter; method and estimates use the
-// numbers of kinetics.ini. A point's empty cell is left empty.
+// numbers of kinetics.ini. Numbers are written with 17 significant digits,
+// so that they read back exactly. A point's empty cell is left empty.
 //
 // A file is format 2 when an older version would fit it differently: with
 // an equation added in version 4 (letters l to x) or with weights. Older

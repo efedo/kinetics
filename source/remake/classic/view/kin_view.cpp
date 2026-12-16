@@ -34,12 +34,15 @@ const kin::Analysis* current_result() {
     return a;
 }
 
+// The fitted parameter with this role, or the fallback if the equation has
+// none.
 double param_of(const kin::Analysis& a, kin::Role role, double fallback) {
     const auto i = kin::param_index(a.model(), role);
     if (!i || static_cast<size_t>(*i) >= a.fit.p.size()) return fallback;
     return a.fit.p[static_cast<size_t>(*i)];
 }
 
+// The residual plot. The values are copied before the plot waits for keys.
 Task<void> plot_residuals() {
     const kin::Analysis* res = current_result();
     if (!res) {
@@ -60,10 +63,12 @@ Task<void> plot_residuals() {
 
 }  // namespace
 
+// Returns 0 for ESC, -1 for an Alt key (another menu, in ch), else what the
+// chosen command returns (M_VIEW, or M_CALCULATE without results).
 Task<int> view_option(int& ch) {
-    static int oldans = 1;
+    static int oldans = 1;  // the highlight comes back on the last choice
     int ans;
-    const int pos[] = {0, 2, 0, 3};
+    const int pos[] = {0, 2, 0, 3};  // key letter of each option (0-based)
     const char* const s[] = {"caLculated parameters  -altL", "Graph                  -altG",
                              "resIduals              -altI"};
     single_response_window srw(37, 2, 0, 0, s, pos, 0, 3, 1, USER_DEF, GREEN, WHITE, BLACK, WHITE, DOUBLE, WHITE);
@@ -88,6 +93,8 @@ Task<void> show_results() {
     }
 }
 
+// The plot menu, until ESC (M_VIEW) or an Alt key (-1). The menu's options
+// are numbered as the plot types, P_NORMAL (1) to P_RESIDUAL (10).
 Task<int> plot_data(int& ch) {
     int plot_type = 1;
     const int pos[] = {0, 0, 0, 6, 0, 0, 0, 0, 0, 0, 0};
@@ -107,7 +114,7 @@ Task<int> plot_data(int& ch) {
     scr.put_str(2, 2, "SELECT TYPE OF PLOT DESIRED", YELLOW);
     single_response_window srw(0, 0, 0, 0, s, pos, 0, 10, 1, USER_DEF, BLUE, YELLOW, WHITE, LIGHTRED);
 
-    gettext(1, 1, 80, 2, buf);
+    gettext(1, 1, 80, 2, buf);  // the menu bar and header, which a plot clears
     while (plot_type > 0) {
         puttext(1, 1, 80, 2, buf);
         scr.print_screen();
@@ -125,6 +132,8 @@ Task<int> plot_data(int& ch) {
     else co_return M_VIEW;
 }
 
+// The residual table, with the runs and signs tests below it. Returns -1 for
+// an Alt key (a menu), else M_VIEW.
 Task<int> print_residuals(int& ch) {
     const kin::Analysis* res = current_result();
     if (!res) {
@@ -133,7 +142,7 @@ Task<int> print_residuals(int& ch) {
         ch = ESC;
         co_return M_CALCULATE;
     }
-    const kin::Analysis a = *res;
+    const kin::Analysis a = *res;  // a copy: the table waits for keys
     // v3.51: the pairs val[1..num_vals]; the result's pairs are the same,
     // sorted and without incomplete rows.
     const int n = static_cast<int>(std::min<size_t>(a.data.size(), MAX_VALUES));
@@ -157,7 +166,7 @@ Task<int> print_residuals(int& ch) {
     else scr.put_str(2, 3, "The # of +ve and -ve residuals is NOT random at the P < 0.05 level.", WHITE);
     std::snprintf(str[0], sizeof str[0], "%s",
                   "Pair #    [S]         v           vhat         v-vhat        > 2 S.D. ?");
-    if (ACTIVATION) str[0][11] = 'A';
+    if (ACTIVATION) str[0][11] = 'A';  // the S of "[S]"
     else if (INHIBITION) str[0][11] = 'I';
     else if (eqn_type == ARR)
         std::snprintf(str[0], sizeof str[0], "%s",
@@ -193,8 +202,13 @@ Task<int> print_residuals(int& ch) {
     else co_return M_VIEW;
 }
 
+// One plot (P_NORMAL .. P_ARRHENIUS); plots that don't suit the equation
+// are refused silently, as in v3.51. txal/tyal: start with the curve
+// extended to the x- and y-axes; origin: with the axes through (0, 0).
 Task<void> show_plot(int plot_type) {
     int origin, txal, tyal;
+    // Axis labels by plot type; [1] is for the Arrhenius equation's normal
+    // plot unless replaced below.
     std::string xlabel[] = {"",       "T (°C)",       "1/[S]", "[S]",      "v",   "log[S]",
                             "log[S]", "log([S]/Km) ", "[I]",   "1/T (°K)", "Yhat"};
     std::string ylabel[] = {"",       "log10(v)", "1/v",  "[S]/v",    "v/[S]",   "log10(Vmax-v)/v",
@@ -209,6 +223,7 @@ Task<void> show_plot(int plot_type) {
         ylabel[1] = "v";
     }
 
+    // The S of each "[S]" becomes A or I.
     if (ACTIVATION) xlabel[1][1] = xlabel[2][3] = xlabel[3][1] = xlabel[5][4] = xlabel[6][4] = xlabel[7][5] = 'A';
     else if (INHIBITION) {
         xlabel[1][1] = xlabel[2][3] = xlabel[3][1] = xlabel[5][4] = xlabel[6][4] = 'I';
@@ -241,7 +256,7 @@ Task<void> show_plot(int plot_type) {
         co_await print_error("Parameters NOT calculated!!");  // not in v3.51
         co_return;
     }
-    const kin::Analysis a = *res;
+    const kin::Analysis a = *res;  // a copy: the plot waits for keys
 
     plot pl;
     if (plot_type == P_NORMAL && eqn_type == LINEAR) {

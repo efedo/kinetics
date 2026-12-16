@@ -14,7 +14,7 @@ Task<int> display_wait(d_data& dd, const char s[][80], const int* entcol, int* l
     const int key = co_await ks.get_keystroke(sp);
     auto& keys = machine().keys;
     keys.push_front(static_cast<uint8_t>(key));
-    if (sp) keys.push_front(key::SPECIAL);
+    if (sp) keys.push_front(key::SPECIAL);  // in front of the scan code, as getch() gave them
     co_return co_await dd.display_data(s, entcol, listd, ne, top_item, item, DISPLAY_WAIT, NO);
 }
 

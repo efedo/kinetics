@@ -11,14 +11,16 @@ d_data::d_data(int l, int t, int r, int b, int bkgcol, int hlightcol)
     // the row above `top`, which holds the heading.
     winLeft = std::max(1, left - 1);
     winTop = std::max(1, top - 1);
-    Width = right - winLeft + 1;
-    num_screen_rows = std::max(1, bottom - top + 1);
+    Width = right - winLeft + 1;                      // columns
+    num_screen_rows = std::max(1, bottom - top + 1);  // entry rows, below the heading
     underneath.assign(static_cast<size_t>(2 * Width * (bottom - winTop + 1)), 0);
     gettext(winLeft, winTop, right, bottom, underneath.data());
 }
 
 Task<int> d_data::display_data(const char s[][80], const int* entcol, int* listd, int ne, int& top_item, int& item,
                                int show_f, int restore) {
+    // s[0..ne], entcol[1..ne] and listd[1..ne] are 1-based like the entries.
+    // Keep item and top_item in range, and the bar's item on the screen.
     const bool bar = show_f == SHOW_BAR || show_f == TAG_ON;
     if (ne < 1) ne = 0;
     item = std::clamp(item, 1, std::max(1, ne));

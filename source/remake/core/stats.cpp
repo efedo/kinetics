@@ -2,11 +2,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace kin {
 namespace {
 
-// Continued fraction for the incomplete beta function (modified Lentz).
+// Continued fraction for the incomplete beta function (modified Lentz, as
+// Numerical Recipes' betacf); converges fast for x < (a + 1)/(a + b + 2).
 double beta_cf(double a, double b, double x) {
     constexpr int kMaxIter = 300;
     constexpr double kEps = 3e-16;
@@ -45,6 +47,7 @@ struct Group {
     int count;
 };
 
+// Each run of equal x in data sorted by x, with its mean y and count.
 std::vector<Group> group_by_x(std::span<const Point> sorted) {
     std::vector<Group> out;
     for (size_t i = 0; i < sorted.size();) {
@@ -77,7 +80,11 @@ void fill_t_tests(LinearRegression& lr) {
     // With a zero SD the estimate is exact: a non-zero difference is as
     // significant as it gets, but a difference of exactly 0 is no evidence
     // at all (0/0), so t = 0 and P = 1.
-    auto t = [](double num, double sd) { return sd > 0.0 ? std::fabs(num) / sd : (num != 0.0 ? 1e6 : 0.0); };
+    // A NaN SD (no residual variance estimate) gives a NaN t, so P = 1.
+    auto t = [](double num, double sd) {
+        if (std::isnan(sd)) return std::numeric_limits<double>::quiet_NaN();
+        return sd > 0.0 ? std::fabs(num) / sd : (num != 0.0 ? 1e6 : 0.0);
+    };
     lr.tSlopeVs0 = t(lr.slope, lr.sdSlope);
     lr.tSlopeVs1 = t(lr.slope - 1.0, lr.sdSlope);
     lr.pSlopeVs0 = t_two_tailed_p(lr.tSlopeVs0, lr.df);
@@ -88,11 +95,20 @@ void fill_t_tests(LinearRegression& lr) {
     }
 }
 
+// log C(n, r); -inf where C(n, r) = 0. The tests sum ratios of these, which
+// overflow as plain doubles beyond about 1030 residuals.
+double log_combinations(int n, int r) {
+    if (r < 0 || n < 0 || r > n) return -INFINITY;
+    return std::lgamma(n + 1.0) - std::lgamma(r + 1.0) - std::lgamma(n - r + 1.0);
+}
+
 }  // namespace
 
 double incomplete_beta(double a, double b, double x) {
     if (x <= 0.0) return 0.0;
     if (x >= 1.0) return 1.0;
+    // x^a (1-x)^b / B(a, b); the fraction is used directly below the
+    // switch-over, and through I_x(a, b) = 1 - I_{1-x}(b, a) above it.
     const double lbt = std::lgamma(a + b) - std::lgamma(a) - std::lgamma(b) + a * std::log(x) +
                        b * std::log(1.0 - x);
     const double bt = std::exp(lbt);
@@ -100,12 +116,14 @@ double incomplete_beta(double a, double b, double x) {
     return 1.0 - bt * beta_cf(b, a, 1.0 - x) / b;
 }
 
+// P(|T| >= t) = I_{df/(df + t^2)}(df/2, 1/2); infinite t gives 0, NaN gives 1.
 double t_two_tailed_p(double t, int df) {
     if (df <= 0 || !std::isfinite(t)) return std::isinf(t) ? 0.0 : 1.0;
     const double v = df;
     return incomplete_beta(v / 2.0, 0.5, v / (v + t * t));
 }
 
+// Bisection on the two-tailed p, once hi is doubled past the root (to 1e6 at most).
 double t_critical(double confidence, int df) {
     if (df <= 0) return NAN;
     const double p = 1.0 - confidence;
@@ -118,6 +136,7 @@ double t_critical(double confidence, int df) {
     return 0.5 * (lo + hi);
 }
 
+// P(F >= f) = I_{dfd/(dfd + dfn f)}(dfd/2, dfn/2); negative or NaN f gives 1.
 double f_upper_p(double f, int dfn, int dfd) {
     if (dfn <= 0 || dfd <= 0 || !(f >= 0.0)) return 1.0;
     if (std::isinf(f)) return 0.0;
@@ -134,6 +153,7 @@ double p_bin(double p) {
 double combinations(int n, int r) {
     if (r < 0 || n < 0 || r > n) return 0.0;
     r = std::min(r, n - r);
+    // Each partial product is the integer C(n - r + i, i), so it is exact while c (n - r + i) < 2^53.
     double c = 1.0;
     for (int i = 1; i <= r; ++i) c = c * (n - r + i) / i;
     return c;
@@ -154,6 +174,8 @@ LinearRegression linear_regression(std::span<const Point> data) {
         return lr;
     }
 
+    // One-pass raw sums, then corrected for the means: digits are lost when
+    // X or Y is offset far from zero relative to its spread.
     const double n = lr.n;
     double sx = 0, sx2 = 0, sy = 0, sy2 = 0, sxy = 0;
     for (const auto& pt : data) {
@@ -177,7 +199,9 @@ LinearRegression linear_regression(std::span<const Point> data) {
     // do. (With replicated X values, v3.51 used the deviations-from-
     // regression mean square below, df = groups - 2, and an arbitrary 1e5
     // when there were only two distinct X values.)
-    const double ssResidual = syy - lr.ssRegression;
+    // A difference of two sums: for points exactly on a line it is a few
+    // ulps either side of 0, not necessarily 0.
+    const double ssResidual = std::max(0.0, syy - lr.ssRegression);
     lr.msError = ssResidual / (lr.n - 2);
     lr.df = lr.n - 2;
 
@@ -208,7 +232,7 @@ LinearRegression linear_regression(std::span<const Point> data) {
         }
         lr.ssPureError = std::max(0.0, ssPure);
         lr.ssGroups = lr.ssTotal - lr.ssPureError;
-        lr.ssDeviation = ssResidual - lr.ssPureError;
+        lr.ssDeviation = std::max(0.0, ssResidual - lr.ssPureError);
         lr.dfGroups = lr.groups - 1;
         lr.dfDeviation = lr.groups - 2;
         lr.dfPureError = lr.n - lr.groups;
@@ -251,19 +275,22 @@ LinearRegression regression_through_point(std::span<const Point> data, double in
         lr.error = "All X values are zero.";
         return lr;
     }
+    // Uncentred: sums of squares about the fixed intercept, total df n,
+    // residual df n - 1. No lack-of-fit split (replicates stays false).
     lr.groups = static_cast<int>(group_by_x(sorted_copy(data)).size());
     lr.dfTotal = lr.n;
     lr.dfDeviation = lr.n - 1;
     lr.df = lr.dfDeviation;
     lr.ssTotal = sy2;
     lr.ssRegression = sxy * sxy / sx2;
-    lr.ssDeviation = lr.ssTotal - lr.ssRegression;
+    lr.ssDeviation = std::max(0.0, lr.ssTotal - lr.ssRegression);  // not a few ulps below 0
     lr.msError = lr.ssDeviation / lr.dfDeviation;
     lr.intercept = intercept;
     lr.sdIntercept = 0.0;
     lr.slope = sxy / sx2;
     lr.sdSlope = std::sqrt(lr.msError / sx2);
     lr.r = (sy2 > 0.0) ? sxy / std::sqrt(sx2 * sy2) : 0.0;
+    // n - 2 as in v3.51, though the residual df here is n - 1.
     lr.sdR = lr.n > 2 ? std::sqrt(std::max(0.0, 1.0 - lr.r * lr.r) / (lr.n - 2.0)) : NAN;
     lr.fRegression = regression_f(lr);
     lr.pRegression = f_upper_p(lr.fRegression, 1, lr.df);
@@ -278,6 +305,7 @@ ResidualTests residual_tests(ModelId model, std::span<const Point> data, std::sp
     return residual_tests(r);
 }
 
+// Signs and runs; zero residuals are shown but count in neither test.
 ResidualTests residual_tests(std::span<const double> residuals) {
     ResidualTests rt;
     char last = ' ';
@@ -297,32 +325,41 @@ ResidualTests residual_tests(std::span<const double> residuals) {
         }
     }
 
-    // Sign test: are + and - residuals equally likely?
+    // Sign test: are + and - residuals equally likely? P = 2 P(X >= larger
+    // count), X ~ Binomial(total, 1/2), capped at 1. Each term is computed in
+    // log space, so any number of residuals works.
     const int total = rt.positives + rt.negatives;
     const int k = std::max(rt.positives, rt.negatives);
+    const double logHalfPow = -total * std::log(2.0);  // log 0.5^total
     double tail = 0.0;
-    for (int i = k; i <= total; ++i) tail += combinations(total, i);
-    rt.signP = total > 0 ? std::min(1.0, 2.0 * tail * std::pow(0.5, total)) : 1.0;
+    for (int i = k; i <= total; ++i) tail += std::exp(log_combinations(total, i) + logHalfPow);
+    rt.signP = total > 0 ? std::min(1.0, 2.0 * tail) : 1.0;
     rt.signsRandom = rt.signP >= 0.05;
 
-    // Runs test (exact): probability of this few runs or fewer.
+    // Runs test (exact): probability of this few runs or fewer, given m and
+    // n. Of the C(m + n, m) orders, 2k runs arise in 2 C(m-1, k-1) C(n-1, k-1)
+    // and 2k + 1 runs in C(m-1, k) C(n-1, k-1) + C(m-1, k-1) C(n-1, k). Each
+    // count is divided by C(m + n, m) in log space.
     rt.runsTestable = total >= 8;
     if (rt.runsTestable) {
         const int m = std::min(rt.positives, rt.negatives);
         const int n = std::max(rt.positives, rt.negatives);
+        const double logOrders = log_combinations(m + n, m);
+        auto share = [&](double logCount) { return std::exp(logCount - logOrders); };
         double prob = 0.0;
+        // With one sign only (m = 0) P stays 0: a single run fails the test.
         if (m >= 1) {
             for (int u = 2; u <= rt.runs; ++u) {
                 if (u % 2 == 0) {
                     const int kk = u / 2;
-                    prob += 2.0 * combinations(m - 1, kk - 1) * combinations(n - 1, kk - 1);
+                    prob += share(std::log(2.0) + log_combinations(m - 1, kk - 1) + log_combinations(n - 1, kk - 1));
                 } else {
                     const int kk = (u - 1) / 2;
-                    prob += combinations(m - 1, kk) * combinations(n - 1, kk - 1) +
-                            combinations(m - 1, kk - 1) * combinations(n - 1, kk);
+                    prob += share(log_combinations(m - 1, kk) + log_combinations(n - 1, kk - 1)) +
+                            share(log_combinations(m - 1, kk - 1) + log_combinations(n - 1, kk));
                 }
             }
-            prob /= combinations(m + n, m);
+            prob = std::min(1.0, prob);
         }
         rt.runsP = prob;
         rt.runsRandom = prob > 0.05;

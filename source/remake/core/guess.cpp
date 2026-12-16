@@ -14,6 +14,7 @@ struct Range {
     double yMax = 0.0;
 };
 
+// data must not be empty.
 Range y_range(std::span<const Point> data) {
     Range r{data.front().y, data.front().y};
     for (const auto& pt : data) {
@@ -24,7 +25,8 @@ Range y_range(std::span<const Point> data) {
 }
 
 // Half-saturation estimate for Michaelis-Menten-like curves with a known
-// plateau: the X where the data first cross the half-way level.
+// plateau: the X where the data (sorted by x) first cross the half-way level,
+// rising or falling; the last X if they never do.
 double crossing_x(std::span<const Point> data, double level, bool rising) {
     for (size_t i = 0; i < data.size(); ++i) {
         const bool crossed = rising ? data[i].y > level : data[i].y < level;
@@ -34,7 +36,8 @@ double crossing_x(std::span<const Point> data, double level, bool rising) {
 }
 
 double typical_x(std::span<const Point> data) {
-    // Middle of the positive X values (fallback when no estimate is possible).
+    // Middle of the positive X values (fallback when no estimate is possible);
+    // the median only because the data are sorted by x.
     std::vector<double> xs;
     for (const auto& pt : data)
         if (pt.x > 0.0) xs.push_back(pt.x);
@@ -62,6 +65,8 @@ std::vector<double> clamp_to_bounds(std::vector<double> p, const std::vector<Par
 // for the error that taking reciprocals brings, starts close.
 std::vector<double> version4_guess(ModelId model, std::span<const Point> data, std::span<const double> z,
                                    const std::vector<ParamSetting>& settings) {
+    // Typical scales: the medians of the positive x and z, and the highest y.
+    // The runs' data need not be sorted here.
     auto level = [&](size_t i) { return i < z.size() ? z[i] : 0.0; };
     std::vector<double> xs, zs;
     double yMax = 0.0;
@@ -79,7 +84,9 @@ std::vector<double> version4_guess(ModelId model, std::span<const Point> data, s
     const double xMid = middle(xs), zMid = middle(zs);
     const bool two = model == ModelId::PingPong || model == ModelId::Sequential;
 
-    // Fits top/y = sum b_k f_k(x, z), top being x (or x z for two substrates).
+    // Fits top/y = sum b_k f_k(x, z), top being x (or x z for two substrates),
+    // with terms 0: 1, 1: x, 2: z, 3: x z. Weights y^4/top^2 undo the error
+    // that dividing by y brings. Uses only points with y > 0 and top > 0.
     auto linear = [&](std::initializer_list<int> terms, std::vector<double>& b) {
         std::vector<std::vector<double>> rows;
         std::vector<double> y, w;
@@ -106,8 +113,11 @@ std::vector<double> version4_guess(ModelId model, std::span<const Point> data, s
     case ModelId::Uncompetitive:
     case ModelId::Noncompetitive:
     case ModelId::MixedInhibition: {
-        // [S]/v = Km/Vmax + [S]/Vmax + Km [I]/(Vmax Kic) + [S][I]/(Vmax Kiu)
-        if (!linear({0, 1, 2, 3}, b)) b = {xMid, 1.0, xMid / zMid, 1.0 / zMid};
+        // [S]/v = Km/Vmax + [S]/Vmax + Km [I]/(Vmax Kic) + [S][I]/(Vmax Kiu), so
+        // Vmax = 1/b1, Km = b0/b1, Kic = b0/b2, Kiu = b1/b3.
+        // Without a fit, typical values on the data's scale (Vmax = 1.5 yMax).
+        const double s = 1.0 / (1.5 * yMax);
+        if (!linear({0, 1, 2, 3}, b)) b = {xMid * s, s, xMid / zMid * s, s / zMid};
         const double v = ratio(1.0, b[1], 1.5 * yMax), km = ratio(b[0], b[1], xMid);
         const double kic = ratio(b[0], b[2], zMid), kiu = ratio(b[1], b[3], zMid);
         if (model == ModelId::Competitive) return {km, kic, v};
@@ -117,13 +127,18 @@ std::vector<double> version4_guess(ModelId model, std::span<const Point> data, s
     }
     case ModelId::PingPong:
         // [A][B]/v = (KmB [A] + KmA [B] + [A][B]) / Vmax
-        if (!linear({1, 2, 3}, b)) b = {zMid, xMid, 1.0};
+        if (!linear({1, 2, 3}, b)) b = {zMid / (2.0 * yMax), xMid / (2.0 * yMax), 1.0 / (2.0 * yMax)};
         return {ratio(b[1], b[2], xMid), ratio(b[0], b[2], zMid), ratio(1.0, b[2], 2.0 * yMax)};
     case ModelId::Sequential:
-        if (!linear({0, 1, 2, 3}, b)) b = {xMid * zMid, zMid, xMid, 1.0};
+        // [A][B]/v = (KiA KmB + KmB [A] + KmA [B] + [A][B]) / Vmax
+        if (!linear({0, 1, 2, 3}, b)) {
+            const double s = 1.0 / (2.0 * yMax);  // Vmax = 2 yMax
+            b = {xMid * zMid * s, zMid * s, xMid * s, s};
+        }
         return {ratio(b[0], b[1], xMid), ratio(b[2], b[3], xMid), ratio(b[1], b[3], zMid), ratio(1.0, b[3], 2.0 * yMax)};
     case ModelId::TightBinding: {
-        // The [I] that halves the highest rate, less half the enzyme.
+        // The [I] that halves the highest rate, less half the enzyme (Morrison:
+        // IC50 = Ki,app + [E]t/2). [E]t is its setting's value.
         double half = xMid, best = INFINITY;
         for (const auto& pt : data)
             if (pt.x > 0.0 && std::fabs(pt.y - 0.5 * yMax) < best) {
@@ -152,13 +167,15 @@ std::vector<double> version4_guess(ModelId model, std::span<const Point> data, s
         return {acid, alkaline, 1.2 * yMax};
     }
     case ModelId::Inactivation: {
-        // The fastest decline seen, relative to the highest activity.
+        // The fastest decline seen, relative to the highest activity: an
+        // observed rate, below kinact, so raised by half.
         double k = 0.0;
         for (const auto& pt : data)
             if (pt.x > 0.0 && pt.y > 0.0) k = std::max(k, std::log(yMax / pt.y) / pt.x);
         return {k > 0.0 ? 1.5 * k : 1.0, zMid, yMax};
     }
     case ModelId::ProgressCurve: {
+        // Km half the typical [S]0; Vmax above the fastest average rate P/t.
         double rate = 0.0;
         for (const auto& pt : data)
             if (pt.x > 0.0) rate = std::max(rate, pt.y / pt.x);
@@ -171,12 +188,14 @@ std::vector<double> version4_guess(ModelId model, std::span<const Point> data, s
 
 }  // namespace
 
+// v3.51's equations and substrate inhibition go to the overload below; it
+// sends the others back here, with no z.
 std::vector<double> automatic_guess(ModelId model, std::span<const Point> data, std::span<const double> z,
                                     const std::vector<ParamSetting>& settings) {
     if (!uses_level(model) && static_cast<int>(model) <= static_cast<int>(ModelId::SubstrateInhibition))
         return automatic_guess(model, data, settings);
-    if (data.empty()) return clamp_to_bounds(std::vector<double>(settings.size(), 1.0), settings);
-    auto p = version4_guess(model, data, z, settings);
+    auto p = data.empty() ? std::vector<double>(settings.size(), 1.0) : version4_guess(model, data, z, settings);
+    // Fixed parameters take their settings' values.
     for (size_t j = 0; j < p.size() && j < settings.size(); ++j)
         if (settings[j].fixed) p[j] = settings[j].value;
     return clamp_to_bounds(p, settings);
@@ -193,6 +212,7 @@ std::vector<double> automatic_guess(ModelId model, std::span<const Point> data,
         if (settings[j].fixed) p[j] = settings[j].value;
     if (data.empty()) return clamp_to_bounds(p, settings);
 
+    // Helpers over optional parameter indices: setFree writes only free ones.
     auto idx = [&](Role r) { return param_index(model, r); };
     auto isFree = [&](std::optional<int> i) { return i && !settings[static_cast<size_t>(*i)].fixed; };
     auto setFree = [&](std::optional<int> i, double v) {
@@ -221,7 +241,10 @@ std::vector<double> automatic_guess(ModelId model, std::span<const Point> data,
         case ModelId::ActivatorEq1: {
             const double base = (model == ModelId::ActivatorEq1) ? get(iV0) : 0.0;
             if (isFree(iV)) {
-                // Weighted linearisation used by v3.51 (weights b^4).
+                // Weighted linearisation used by v3.51: least squares of
+                // 1/b = (Km/(Vmax - base))/x + 1/(Vmax - base), b = v - base, with
+                // weights b^4. Its 2x2 normal equations, in the sums a1..a5, give
+                // Km = (a5 a2 - a3 a4)/a6 and Vmax - base = (a1 a2 - a3^2)/a6.
                 double a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0;
                 for (const auto& pt : data) {
                     if (pt.x == 0.0) continue;
@@ -242,6 +265,7 @@ std::vector<double> automatic_guess(ModelId model, std::span<const Point> data,
                     setFree(iV, yr.yMax * 1.05);
                 }
             } else {
+                // Vmax fixed: Km where the data cross half way up.
                 const double level = base + 0.5 * (get(iV) - base);
                 setFree(iK, crossing_x(data, level, true));
             }
@@ -292,7 +316,9 @@ std::vector<double> automatic_guess(ModelId model, std::span<const Point> data,
         }
         default: {
             // Hill-type: log10((v - bottom)/(top - v)) against log10(x) has
-            // slope h and intercept -h*log10(K).
+            // slope h and intercept -h*log10(K). For inhibition top is vmin and
+            // bottom v0, so the ratio is (v0 - v)/(v - vmin); the I50 equation's
+            // ratio is (x/K)^h / z5, hence its correction.
             const bool inhibition = fam == Family::Inhibition;
             const double top = inhibition ? get(iVmin) : get(iV);
             const double bottom = (fam == Family::Hill) ? 0.0 : get(iV0);

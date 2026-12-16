@@ -30,11 +30,13 @@ namespace {
 // interface).
 std::string g_fit_error;
 
+// v3.51's equations a to k. eqn_type is 0 after ESC in the equation menu.
 bool equation_valid() { return eqn_type >= MM && eqn_type <= LINEAR; }
 
 // KIN_EDIT clean_up for the current equation and fixed flags:
 // tot_num_parameters, listp and the number of variable parameters.
-// load_from_session() does not set them, so they are worked out again here.
+// load_from_session() does not set them, so they are worked out again here
+// (kin_edit.cpp has its own copy, which counts from select_parameters).
 void clean_up() {
     num_parameters = kin::param_count(model_of(eqn_type));
     tot_num_parameters = num_parameters;
@@ -58,6 +60,7 @@ Task<void> show_error(const std::string& msg) {
         co_await print_error(msg.c_str());
         co_return;
     }
+    // Wrap at spaces into lines of at most kWidth code page 437 characters.
     std::vector<std::string> lines;
     std::string line, word;
     auto flush_word = [&] {
@@ -112,6 +115,7 @@ bool has_zero_x() {
 }
 
 // check out if there are enough data pairs
+// Returns NO only if the user chose "Get out".
 Task<int> check_numbers() {
     static const int pos[] = {0, 0, 0};
     static const char* const s[] = {"Dear curve-fitting illiterate: ",
@@ -139,8 +143,10 @@ Task<int> check_numbers() {
 }
 
 // subroutine to enter initial fixed vals
+// Asks for the fixed v0, vmin and Vmax, which must be > 0, into p[] at their
+// places in the equation's order. Returns 0 on ESC.
 Task<int> enter_fixed_parameters() {
-    int a = 0, flag, z;
+    int a = 0, flag, z;  // a: the number of prompts, which sizes the window
     char str[80];
 
     if (v0 != FIXED && Vmax != FIXED && vmin != FIXED) co_return 1;
@@ -196,7 +202,7 @@ Task<int> enter_fixed_parameters() {
         }
     }
     flag = 0;
-    z = 3;
+    z = 3;  // Vmax's place in p[]
     if (eqn_type == MM || eqn_type == ACT_E1) z = 2;
     if (Vmax == FIXED) {
         for (;;) {
@@ -212,6 +218,8 @@ Task<int> enter_fixed_parameters() {
 }
 
 // determine what type of initial guess
+// With MANUAL guesses, asks for the free parameters' starting values and
+// puts them, clamped to their bounds, in the session. Returns 0 on ESC.
 Task<int> initial_estimate() {
     int i, nl, top, flag = 0;
     char str[80];
@@ -281,6 +289,7 @@ Task<void> calculate(std::optional<int> run, bool batch = false) {
             PARMS_CALCULATED = NO;
             co_return;
         }
+        // As v3.51: the fixed values and manual estimates are entered afresh.
         for (int i = 1; i <= 4; i++) p[i] = sd[i] = 0.0f;
         if (!co_await enter_fixed_parameters()) {
             g_fit_error = "Cancelled.";
@@ -315,6 +324,7 @@ Task<void> calculate(std::optional<int> run, bool batch = false) {
     // frames, so nearly every ESC would only cut a run's fit short.
     bool aborted = false;
     if (const int stop = co_await cd::show_progress(*outcome.analysis, !batch); stop > 0) {
+        // Fit again, stopping at that iteration: the result v3.51 kept.
         auto again = outcome.analysis->request;
         again.maxIterations = stop;
         if (auto partial = kin::analyse(again); partial.analysis) {
@@ -339,6 +349,7 @@ Task<void> calculate(std::optional<int> run, bool batch = false) {
 
 // ---- automatic analysis: one entry per run in the session's batch list ----
 
+// Empties the batch list, which the modern interface's Runs view shows.
 void begin_batch() {
     auto& bs = session().batch_state();
     bs.items.clear();
@@ -347,6 +358,8 @@ void begin_batch() {
     bs.status.clear();
 }
 
+// Adds the run just analysed (its result, or why it has none) and updates
+// the status line.
 void record_run() {
     auto& bs = session().batch_state();
     kin::BatchItem item;
@@ -408,6 +421,7 @@ Task<void> change_minimization_type() {
 Task<int> calculate_option(int& ch) {
     static int oldans = 1;
     int ans, rvalue = M_CALCULATE;
+    // pos[i]: where option i's highlighted letter is in its text.
     static const int pos[] = {0, 16, 27, 27, 16, 4, 4, 7, 7};
     static const char* const s[] = {"parameters from Raw/edited data       -altR",
                                     "parameters from file data: Single     -altS",
@@ -447,6 +461,9 @@ Task<void> single_analysis() {
     else co_await calculate(FILENUM);  // v3.51: not sorted here (the core sorts)
 }
 
+// Fits and reports the run asked for, then each following run of the
+// imported file until the file ends or ESC is pressed. Stops at once if the
+// first run does not fit; later runs that do not fit are only listed.
 Task<void> automatic_analysis() {
     screen scr(30, 4, 50, 4, CYAN);
 
@@ -484,6 +501,7 @@ Task<void> automatic_analysis() {
         co_await next_frame();  // let the screen be drawn and a key arrive
         if (kbhit()) {
             if (ESC == co_await getch()) {
+                flush_report_download();  // browser: the reports written so far
                 co_await print_error("Analysis interupted by USER");  // v3.51 spelling
                 co_return;
             }
@@ -491,10 +509,13 @@ Task<void> automatic_analysis() {
     }
 }
 
+// As automatic_analysis, but shows each run's plot instead of printing, and
+// stops at the first run that does not fit.
 Task<void> automatic_preview() {
     unsigned char buf[330];
     screen scr(30, 4, 50, 4, CYAN);
 
+    // The menu and header lines (80 x 2 cells, 320 bytes), which the plot overwrites.
     gettext(1, 1, 80, 2, buf);
     co_await import_data(YES);
     if (!DATA_ENTERED) {
@@ -538,6 +559,8 @@ Task<void> automatic_preview() {
     }
 }
 
+// Standard curve: the X on the fitted curve for each Y entered, until ESC or
+// a menu Alt key. Returns 0 (ESC), -1 (Alt key, in ch) or M_CALCULATE.
 Task<int> calculate_new_x(int& ch) {
     int l, flag = 0;
     float x, v = 0.0f;
@@ -588,6 +611,7 @@ Task<int> calculate_new_x(int& ch) {
     else co_return M_CALCULATE;
 }
 
+// The Y on the fitted curve for each X entered; as calculate_new_x.
 Task<int> calculate_new_y(int& ch) {
     int l, flag = 0;
     float x = 0.0f, v;

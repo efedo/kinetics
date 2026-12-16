@@ -62,19 +62,21 @@
 
 namespace {
 
+// The command line, as given (paths in UTF-8: SDL_main converts argv on Windows).
 struct Options {
     std::string open, import, importMpa, tab, screenshot, show, report, theme, style, classicKeys, predictX, predictY;
     std::string example, enzyme, weights;
     bool classic = false;
-    char model = 0;
-    int plot = 0;
-    int textSize = 0;
+    char model = 0;    // 0: the saved equation
+    int plot = 0;      // 0: the default plot
+    int textSize = 0;  // 0: the saved size
     bool fit = false;
     bool analyseAll = false;
     int width = 1400;
     int height = 880;
 };
 
+// Unknown options are ignored, and a missing value reads as empty.
 Options parse_args(int argc, char** argv) {
     Options o;
     for (int i = 1; i < argc; ++i) {
@@ -104,6 +106,7 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--classic") o.classic = true;
         else if (a == "--classic-keys") o.classicKeys = next();
         else if (a == "--size") {
+            // "<W>x<H>"; smaller than 640 x 400 keeps the default.
             const auto v = next();
             char* end = nullptr;
             const long w = std::strtol(v.c_str(), &end, 10);
@@ -121,10 +124,12 @@ Options parse_args(int argc, char** argv) {
 
 const char* first_existing(std::initializer_list<const char*> paths) {
     for (const char* p : paths)
-        if (std::filesystem::exists(p)) return p;
+        if (std::error_code ec; std::filesystem::exists(p, ec)) return p;
     return nullptr;
 }
 
+// The UI, heading and monospaced fonts from the system (or, on the web, the
+// embedded ones), falling back to ImGui's own. Sizes are in points at 100%.
 app::Fonts load_fonts() {
     app::Fonts f;
     ImGuiIO& io = ImGui::GetIO();
@@ -154,6 +159,7 @@ app::Fonts load_fonts() {
     if (!f.heading) f.heading = f.ui;
     if (mono && (f.mono = io.Fonts->AddFontFromFileTTF(mono, 15.0f)) && ui) {
         // Fill glyphs the monospaced font lacks (e.g. >= in equation names).
+        // MergeMode adds to the font added last, the monospaced one.
         ImFontConfig cfg;
         cfg.MergeMode = true;
         io.Fonts->AddFontFromFileTTF(ui, 15.0f, &cfg);
@@ -171,15 +177,17 @@ std::optional<app::Tab> tab_from_name(const std::string& n) {
     return std::nullopt;
 }
 
+// Everything the main loop needs; on the web it outlives main(), so it is
+// allocated with new.
 struct Context {
     Options opt;
     bool screenshot = false;
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     app::App app;
-    int busyFrames = 3;  // keep drawing a few frames after input, then idle
-    int idleTicks = 0;
-    int frameCount = 0;
+    int busyFrames = 3;  // keep drawing a few frames after input, then idle (0 when idle)
+    int idleTicks = 0;   // web: iterations while idle, to draw only every few (kept below 60)
+    int frameCount = 0;  // frames drawn, for --screenshot
     // The classic (v3.51) interface, sharing the App's session.
     classic::Host classicHost;
     std::unique_ptr<classic::Session> classicSession;
@@ -215,6 +223,8 @@ void fit_window_to_display(SDL_Window* window) {
                           usable.y + top + std::max(0, (maxH - fitH) / 2));
 }
 
+// Starts the classic program afresh each time (the App's session persists);
+// refused, with a message, for an equation v3.51 does not have.
 void enter_classic(Context& c) {
     if (!c.app.prepare_for_classic()) return;
     if (!c.classicSession) c.classicSession = app::make_classic_session(c.app);
@@ -225,14 +235,17 @@ void enter_classic(Context& c) {
 void leave_classic(Context& c) {
     c.classicHost.stop();
     c.classicActive = false;
-    // Keys released while the classic interface had the keyboard.
+    // Keys and buttons released while the classic interface had the input.
     ImGui::GetIO().ClearInputKeys();
+    ImGui::GetIO().ClearInputMouse();
 }
 
+// Ctrl+F12 switches to the classic interface (which handles its own way back).
 bool is_switch_key(const SDL_Event& e) {
     return e.type == SDL_EVENT_KEY_DOWN && e.key.key == SDLK_F12 && (e.key.mod & SDL_KMOD_CTRL);
 }
 
+// Sends an event to the interface in use. False when the program should end.
 bool handle_event(Context& c, const SDL_Event& e) {
     if (e.type == SDL_EVENT_QUIT) return false;
     if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(c.window)) return false;
@@ -250,10 +263,13 @@ bool handle_event(Context& c, const SDL_Event& e) {
 }
 
 // One pass of the main loop: events, then (unless idle) a frame.
-// Returns false when the program should end.
+// Returns false when the program should end. mayWait: the desktop, which may
+// block for events; the browser calls this once per animation frame instead.
 bool iterate(Context& c, bool mayWait) {
     bool running = true, any = false;
     SDL_Event e;
+    // Idle: sleep until an event, or 250 ms for tooltips and file dialogs'
+    // answers (their callbacks do not wake this wait).
     if (mayWait && !c.screenshot && c.busyFrames <= 0 && !app::platform_has_pending() &&
         SDL_WaitEventTimeout(&e, 250)) {
         running &= handle_event(c, e);
@@ -263,8 +279,14 @@ bool iterate(Context& c, bool mayWait) {
         running &= handle_event(c, e);
         any = true;
     }
+    // A queued file or clipboard result needs a frame of the App to be taken
+    // (only App::frame takes them, so they keep the loop busy in the classic
+    // interface or while minimized).
     if (app::platform_has_pending()) any = true;
-    c.busyFrames = any ? 3 : c.busyFrames - 1;
+    // The classic program waiting for a frame (a fit's progress, a delay)
+    // keeps the loop from sleeping between its steps.
+    const bool classicBusy = c.classicActive && c.classicHost.wants_frames();
+    c.busyFrames = any || classicBusy ? 3 : std::max(c.busyFrames - 1, 0);
     if (!running) return false;
 
     if (!c.screenshot && (SDL_GetWindowFlags(c.window) & SDL_WINDOW_MINIMIZED)) {
@@ -274,7 +296,10 @@ bool iterate(Context& c, bool mayWait) {
     // In the browser the canvas keeps its last frame, so when nothing is
     // happening draw only a few frames a second (enough for tooltips, and in
     // the classic interface for blinking).
-    if (!mayWait && c.busyFrames <= 0 && (++c.idleTicks % (c.classicActive ? 4 : 15)) != 0) return true;
+    if (!mayWait && c.busyFrames <= 0) {
+        c.idleTicks = (c.idleTicks + 1) % 60;  // 60 is a multiple of both 4 and 15
+        if (c.idleTicks % (c.classicActive ? 4 : 15) != 0) return true;
+    }
 
     if (c.classicActive) {
         c.classicHost.frame(c.renderer);
@@ -295,9 +320,12 @@ bool iterate(Context& c, bool mayWait) {
         }
         SDL_RenderClear(c.renderer);
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), c.renderer);
+        // View > Classic interface, after the frame that chose it.
         if (c.app.take_classic_request()) enter_classic(c);
     }
 
+    // The 8th frame, once ImGui's layout (auto-sized windows, tables) has
+    // settled; read back before the present.
     if (c.screenshot && ++c.frameCount >= 8) {
         if (SDL_Surface* shot = SDL_RenderReadPixels(c.renderer, nullptr)) {
             if (!SDL_SaveBMP(shot, c.opt.screenshot.c_str())) std::fprintf(stderr, "SDL_SaveBMP: %s\n", SDL_GetError());
@@ -312,6 +340,7 @@ bool iterate(Context& c, bool mayWait) {
 }
 
 #ifndef __EMSCRIPTEN__
+// The classic host's textures go before the renderer that made them.
 void shutdown(Context& c) {
     c.classicHost.release();
     c.app.shutdown();
@@ -324,8 +353,9 @@ void shutdown(Context& c) {
     SDL_Quit();
 }
 #else
-Context* g_web = nullptr;
+Context* g_web = nullptr;  // for kinetics_web_save, called from JavaScript
 
+// Once per animation frame. Ending leaves the page showing its last frame.
 void web_loop(void* p) {
     if (!iterate(*static_cast<Context*>(p), false)) emscripten_cancel_main_loop();
 }
@@ -369,6 +399,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void kinetics_web_save() {
 #endif
 
 int main(int argc, char** argv) {
+    // On the heap: in the browser, main returns while the loop goes on.
     auto* ctx = new Context;
     Context& c = *ctx;
     c.opt = parse_args(argc, argv);
@@ -392,7 +423,7 @@ int main(int argc, char** argv) {
     // re-creates it, and SDL 3.4's fill-document teardown then fails while
     // moving the canvas back into the page.
     if (app::kIsWeb) flags |= SDL_WINDOW_FILL_DOCUMENT | SDL_WINDOW_OPENGL;
-    else flags |= SDL_WINDOW_HIDDEN;
+    else flags |= SDL_WINDOW_HIDDEN;  // shown once sized and placed (never, for a screenshot)
     c.window = SDL_CreateWindow("Kinetics", static_cast<int>(c.opt.width * scale),
                                 static_cast<int>(c.opt.height * scale), flags);
     if (!c.window) {
@@ -413,6 +444,7 @@ int main(int argc, char** argv) {
 
     std::filesystem::path prefDir;
     if (app::kIsWeb) {
+        // An in-memory folder, filled from localStorage (platform.cpp).
         prefDir = "/prefs";
         app::restore_persisted_file(prefDir / "kinetics.ini");
     } else if (char* pref = SDL_GetPrefPath(nullptr, "Kinetics")) {  // %APPDATA%\Kinetics on Windows
@@ -421,32 +453,41 @@ int main(int argc, char** argv) {
         move_old_preferences(prefDir);
     }
     std::filesystem::path exeDir;
-    if (const char* base = SDL_GetBasePath()) exeDir = app::path_from_utf8(base);
+    if (const char* base = SDL_GetBasePath()) exeDir = app::path_from_utf8(base);  // SDL's; not freed
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImPlot::CreateContext();
     ImGuiIO& io = ImGui::GetIO();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    // ImGui keeps the pointer, so the string must live as long as the context.
+    // ImGui opens it as UTF-8.
     static std::string iniPath;
     if (c.screenshot || app::kIsWeb || prefDir.empty()) {
         io.IniFilename = nullptr;
     } else {
-        iniPath = (prefDir / "imgui.ini").string();
+        iniPath = app::path_to_utf8(prefDir / "imgui.ini");
         io.IniFilename = iniPath.c_str();
     }
     app::init_style(scale);
 
     ImGui_ImplSDL3_InitForSDLRenderer(c.window, c.renderer);
     ImGui_ImplSDLRenderer3_Init(c.renderer);
+    // After the SDL backend, whose clipboard functions the web build replaces.
     app::platform_init(c.window);
 
     app::fonts() = load_fonts();
+    // Screenshots ignore the saved preferences, and save none.
     c.app.init(c.screenshot ? std::filesystem::path() : prefDir, exeDir);
 
+    // The command line, in this order: data, then settings, then fitting
+    // and reports, then what to show. Settings given here (the equation,
+    // weights, report file, theme, text size...) are saved on exit like any.
     const Options& o = c.opt;
     if (o.model)
         if (auto m = kin::model_from_letter(o.model)) c.app.set_model(*m);
+    // Without asking: there is nothing to lose yet. (--example still asks
+    // when --open or --import has loaded data.)
     if (!o.open.empty()) {
         const auto path = app::path_from_utf8(o.open);
         if (path.extension() == ".kinetics") c.app.open_analysis_file(path, false);
@@ -472,6 +513,8 @@ int main(int argc, char** argv) {
                                                     : unit == "hour" ? kin::TimeUnit::Hour
                                                                      : kin::TimeUnit::Minute);
     }
+    // request_fit may only open the too-few-points question; the report then
+    // finds no results and says so.
     if (o.fit) c.app.request_fit();
     if (o.analyseAll) c.app.fit_all_runs();
     if (!o.report.empty() && (o.fit || o.analyseAll)) c.app.write_current_report();
@@ -492,7 +535,9 @@ int main(int argc, char** argv) {
 #ifdef __EMSCRIPTEN__
     g_web = ctx;
     js_install_save_hooks();
-    emscripten_set_main_loop_arg(web_loop, ctx, 0, false);  // returns; the page keeps running
+    // fps 0: the browser's animation frames. Returns; the page keeps running
+    // (the runtime is not exited, so ctx and the statics live on).
+    emscripten_set_main_loop_arg(web_loop, ctx, 0, false);
     return 0;
 #else
     while (iterate(c, true)) {

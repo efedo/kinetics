@@ -17,10 +17,12 @@ enum class Method { Marquardt = 1, GaussNewton = 2 };
 struct ParamSetting {
     bool fixed = false;
     double value = 0.0;  // fixed value, or the manual initial estimate
-    double min = 0.0;
-    double max = 0.0;
+    double min = 0.0;    // bounds on a free parameter (std::clamp: min must not exceed max);
+    double max = 0.0;    // a fixed value is not clamped
 };
 
+// The model's default bounds, all free except tight binding's [E]t; h starts
+// at 1, the rest at 0.
 std::vector<ParamSetting> default_param_settings(ModelId id);
 
 // Weights for the points (version 4; v3.51 had none). Each point's squared
@@ -41,7 +43,7 @@ std::vector<double> point_weights(std::span<const Point> data, Weighting w, std:
 
 struct SolverOptions {
     Method method = Method::Marquardt;
-    int maxIterations = 0;  // 0: 200 for Marquardt, 30 for Gauss-Newton (as in v3.51)
+    int maxIterations = 0;  // 0: 200 for Marquardt (v3.51 had no limit), 30 for Gauss-Newton (as in v3.51)
     std::vector<double> weights;  // one per point; empty for none
     std::vector<double> z;        // each point's second variable, for the equations with one
 };
@@ -53,6 +55,8 @@ enum class FitStatus {
     Failed,         // model or normal equations could not be evaluated
 };
 
+// One per iteration, from iteration 0 (the start); rejected trials keep the
+// previous p and SSE.
 struct IterationRecord {
     int iteration = 0;
     double sse = 0.0;
@@ -66,16 +70,16 @@ struct FitResult {
     std::string message;
     Method method = Method::Marquardt;
     int iterations = 0;
-    std::vector<double> initial;
+    std::vector<double> initial;  // the start as given, before clamping to the bounds
     std::vector<double> p;
     std::vector<double> sd;   // 0 for fixed parameters, NaN if not estimable
     std::vector<bool> fixed;
-    double sse = 0.0;         // residual sum of squares (weighted, with weights)
+    double sse = 0.0;         // residual sum of squares (weighted, with weights); +inf if not evaluable
     double stdDev = 0.0;      // sqrt(sse / dof); NaN when dof <= 0
     Matrix cov;               // of the parameters: 0 for fixed ones, NaN if not estimable
-    int n = 0;
-    int nFree = 0;
-    int dof = 0;
+    int n = 0;                // points
+    int nFree = 0;            // parameters fitted
+    int dof = 0;              // n - nFree
     std::vector<IterationRecord> history;
 
     bool usable() const { return status != FitStatus::Failed; }
@@ -83,6 +87,8 @@ struct FitResult {
 
 // Fits `model` to `data` starting from `start` (full parameter vector; fixed
 // entries are kept at their start value). Bounds come from `settings`.
+// Sizes are not checked: start and settings need one entry per parameter,
+// options.weights and options.z (when not empty) one per point.
 FitResult fit_nonlinear(ModelId model, const std::vector<Point>& data,
                         const std::vector<double>& start,
                         const std::vector<ParamSetting>& settings, const SolverOptions& options);

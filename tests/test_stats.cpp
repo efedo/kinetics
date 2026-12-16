@@ -517,3 +517,37 @@ TEST_CASE(stats_residual_tests_model_and_replicates, "stats: residual signs use 
     CHECK(!rt.runsTestable);
     CHECK_NEAR(rt.signP, 1.0, 1e-15);
 }
+
+// Beyond about 1030 residuals the binomial coefficients overflow as plain
+// doubles; the tests work in log space and stay exact in shape.
+TEST_CASE(stats_residual_tests_many, "stats: runs and sign tests with more than a thousand residuals") {
+    std::vector<double> r;
+    for (int i = 0; i < 1100; ++i) r.push_back(i < 1000 ? (i % 2 == 0 ? 1.0 : -1.0) : 1.0);  // 600 +, 500 -
+    const auto rt = residual_tests(r);
+    CHECK(rt.positives == 600 && rt.negatives == 500);
+    // P = 2 P(X >= 600), X ~ Binomial(1100, 1/2) = 2 I_0.5(600, 501).
+    CHECK_REL(rt.signP, 2.0 * incomplete_beta(600.0, 501.0, 0.5), 1e-9);
+    CHECK(rt.signP < 0.01 && !rt.signsRandom);
+    // Alternating signs: as many runs as can be, which is no evidence against randomness.
+    CHECK(std::isfinite(rt.runsP) && rt.runsP > 0.99 && rt.runsP <= 1.0 && rt.runsRandom);
+    // All one sign but one: a single run either side, far too few.
+    std::vector<double> clumped(1200, 1.0);
+    for (size_t i = 600; i < clumped.size(); ++i) clumped[i] = -1.0;
+    const auto rc = residual_tests(clumped);
+    CHECK(rc.runs == 2 && std::isfinite(rc.runsP) && rc.runsP < 1e-300 && !rc.runsRandom);
+}
+
+// Points on a line with non-integer values: the residual sum of squares is a
+// difference of two sums, a few ulps either side of zero. It must not go
+// negative (a NaN SD), and an SD of zero must not make a "significant" t of 0/0.
+TEST_CASE(stats_exact_line_sds, "stats: data exactly on a line give SDs of zero or more, never NaN") {
+    for (double slope : {0.3, 0.7, 1.1, 2.9}) {
+        std::vector<Point> pts;
+        for (int i = 1; i <= 9; ++i) pts.push_back({0.1 * i, slope * 0.1 * i + 0.7});
+        const auto lr = linear_regression(pts);
+        CHECK(lr.ok && lr.msError >= 0.0 && lr.sdSlope >= 0.0 && lr.sdIntercept >= 0.0);
+        CHECK(!std::isnan(lr.tSlopeVs0) && !std::isnan(lr.pSlopeVs0));
+        const auto through = regression_through_point(pts, 0.7);
+        CHECK(through.ok && through.msError >= 0.0 && through.sdSlope >= 0.0);
+    }
+}

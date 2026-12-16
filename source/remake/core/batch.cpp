@@ -5,6 +5,7 @@
 namespace kin {
 namespace {
 
+// One run fitted with the template's settings; its error kept if it can't be.
 BatchItem run_one(int number, std::vector<Point> pts, const AnalysisRequest& tmpl) {
     BatchItem item;
     item.runNumber = number;
@@ -40,6 +41,7 @@ std::vector<BatchItem> analyse_mpa_datasets(std::string_view text, int firstData
             out.push_back({k, std::nullopt, parsed.error});
             break;
         }
+        // Velocities beyond the X values given get a NaN X, which the fit leaves out.
         std::vector<Point> pts;
         for (size_t i = 0; i < parsed.y.size(); ++i)
             pts.push_back({i < x.size() ? x[i] : NAN, parsed.y[i]});

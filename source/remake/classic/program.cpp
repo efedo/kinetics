@@ -9,6 +9,7 @@
 namespace classic {
 namespace {
 
+// The Alt key that opens a menu.
 int convert_key(int MENU) {
     if (MENU == M_FILE) return altF;
     if (MENU == M_EDIT) return altE;
@@ -41,6 +42,9 @@ void close() {
     clrscr();
 }
 
+// Runs the command for Alt key `key` (a menu's key opens that menu) and
+// returns the menu to show next, or 0 to quit. A command that ended with
+// another Alt key (-1) leaves it in `key` and sets ALTKEY, so that key runs next.
 Task<int> evaluate_key(int oldMENU, int& ALTKEY, int& key) {
     int ans = 0;
 
@@ -118,6 +122,7 @@ Task<int> evaluate_key(int oldMENU, int& ALTKEY, int& key) {
     co_return ans;
 }
 
+// The main menu bar (row 1) and its loop, until Alt+Q.
 Task<void> process_commands() {
     int MENU = 1, oldMENU, ALTKEY = NO, key = 0;
     static const int pos[] = {0, 0, 0, 0, 0, 0};
@@ -153,6 +158,7 @@ Task<void> run_program() {
     close();
 }
 
+// The menu an Alt key belongs to, or NO (0) for any other key.
 int is_altkey(int key) {
     if (key == altF || key == altO || key == altP || key == altQ) return M_FILE;
     if (key == altE || key == altT || key == altD || key == altM) return M_EDIT;
@@ -163,6 +169,7 @@ int is_altkey(int key) {
     return NO;
 }
 
+// Row 2: the equation and its fixed/variable parameters.
 void update_header() {
     screen header_screen(1, 2, 80, 2, MAGENTA);
 
@@ -200,6 +207,7 @@ void update_header() {
     header_screen.print_screen();
 }
 
+// Row 25, cleared first.
 void print_message(const char* str) {
     screen message(1, 25, 80, 25, BLACK);
     message.put_str(1, 1, str, WHITE);
@@ -214,11 +222,12 @@ Task<void> print_error(const char* s) {
     scr.print_screen();
     beep();
     print_message("press any key to continue");
-    co_await getch();
+    co_await getch();  // as in DOS, a special key's second byte stays queued
     scr.restore_previous_screen();
 }
 
-// Sorting routine for xy data pairs (a Shell sort, as in v3.51).
+// Sorting routine for xy data pairs (a Shell sort, as in v3.51): by x, then
+// y, in val[1..2][1..num_vals]; then Y_min and Y_max.
 void sort() {
     if (num_vals < 1) return;
     int gap = num_vals / 2;

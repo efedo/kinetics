@@ -36,14 +36,19 @@ void copy_entry(char* dst, const std::string& s) {
     dst[n] = '\0';
 }
 
+// The folder as a path; the separator makes "C:" the root of C: (not its
+// current folder) and "" the POSIX root.
 fs::path dir_path(const std::string& dap) { return fsu::from_utf8(dap + kSep); }
 
-// The folder a browse starts in, in the browser's form.
+// The folder a browse starts in, in the browser's form. A bare drive ("C:")
+// is kept: made absolute it would become that drive's current folder.
 std::string start_dir(const std::string& dap) {
     if (dap.size() == 2 && std::isalpha(static_cast<unsigned char>(dap[0])) && dap[1] == ':') return dap;
     return fsu::dir_string(dap.empty() ? fs::path() : fsu::from_utf8(dap));
 }
 
+// Whether the name's last three characters are e (lower case; a '\0' in e
+// never matches).
 bool ends_with_ext(const std::string& name, const char e[3]) {
     if (name.size() < 3) return false;  // v3.51 read before the start of the name
     for (size_t i = 0; i < 3; i++)
@@ -61,9 +66,10 @@ bool wildcard_match(const char* pat, const char* s) {
     return wildcard_match(pat + 1, s + 1);
 }
 
-// The browser's area, put back when the list closes. The list pager saves
-// the screen on each call, so after the first key it would put back its own
-// earlier picture; the browser keeps what was there before it started.
+// What was under the list's entries when the browse began, put back when
+// the list closes. d_data puts back its whole window itself, but only for
+// ESC, RETURN and Alt keys; this also covers INSERT in create_a_file (and
+// leaves d_data's heading row and left column as they are).
 class saved_area {
     int l_, t_, r_, b_;
     std::vector<unsigned char> buf_;
@@ -78,12 +84,15 @@ public:
 
 }  // namespace
 
+// Entry i: `text` is shown, `name` is the file or folder it stands for ("" for
+// the other entries).
 void directory::set_entry(char fn[][80], int i, const std::string& text, const std::string& name) {
     copy_entry(fn[i], text);
     if (entry_name.size() <= static_cast<size_t>(i)) entry_name.resize(static_cast<size_t>(i) + 1);
     entry_name[static_cast<size_t>(i)] = name;
 }
 
+// Whether dap/fname.ext exists.
 int directory::find_single_file(const std::string& dap, const std::string& fname, const std::string& ext) {
     return fsu::exists(fsu::from_utf8(dap + kSep + fname + "." + ext)) ? 1 : 0;
 }
@@ -151,6 +160,8 @@ Task<int> directory::find_a_file(std::string& dap, const char* ext, std::string&
             set_entry(fn.get(), 2 + ndrives, kUploadEntry, "");
             colour[static_cast<size_t>(2 + ndrives)] = highlight_colour;
         }
+        // Entries: 1 is "..", then the drives, the upload entry (browser),
+        // the folders from first_dir, then the files; ne is the last.
         const int first_dir = 2 + ndrives + nup;
         const int ndirs = find_subdirectories(fn.get(), colour.data(), first_dir, kStop);
         const int nfiles = find_subfiles(fn.get(), first_dir + ndirs, kStop);
@@ -165,6 +176,7 @@ Task<int> directory::find_a_file(std::string& dap, const char* ext, std::string&
         if (restore) under.restore();
 
         if (ans == ESC) co_return 0;
+        // RETURN tagged the highlighted entry; a drive entry reads "{ C: }".
         int i;
         for (i = 1; i <= ne; i++)
             if (lista[static_cast<size_t>(i)]) break;
@@ -181,6 +193,8 @@ Task<int> directory::find_a_file(std::string& dap, const char* ext, std::string&
     }
 }
 
+// Returns 1 with dap and file_name set to the uploaded copy (under /uploads),
+// or 0 for ESC.
 Task<int> directory::upload_a_file(std::string& dap, std::string& file_name) {
     // The browser's own file dialog chooses the file; it gives no notice when
     // the user cancels it, so ESC stops waiting.
@@ -200,12 +214,15 @@ Task<int> directory::upload_a_file(std::string& dap, std::string& file_name) {
                 slw.restore_previous_screen();
                 co_return 0;
             }
-            if (k == SPECIAL) co_await getch();
+            if (k == SPECIAL) co_await getch();  // drop the scan code too
         }
         co_await next_frame();
     }
 }
 
+// Whether a drive letter exists (' ': that of drive_and_path), always so
+// outside Windows; 0 for a path without one. If drive_and_path's drive is
+// missing, says so and goes back to the working folder.
 Task<int> directory::test_drive_ready(char drive) {
     // look for the current directory of the drive in question
     char check = drive == ' ' ? (drive_and_path.empty() ? '\0' : drive_and_path[0])
@@ -223,6 +240,8 @@ Task<int> directory::test_drive_ready(char drive) {
     co_return present;
 }
 
+// Fills the heading (fn[0]), ".." (fn[1]) and the drives from fn[2];
+// returns the number of drives.
 int directory::list_drives(char fn[][80], int* colour) {
     int ndrives = 0;
     set_entry(fn, 0, "LIST OF FILES FROM: " + drive_and_path + kSep + "*." + extension, "");
@@ -247,7 +266,7 @@ int directory::find_subdirectories(char fn[][80], int* colour, int Start, int St
     int ndirs = 0;
     for (const auto& name : fsu::list_names(dir_path(drive_and_path), true)) {
         if (Start >= Stop) break;
-        if (name.empty() || name[0] == '.') continue;
+        if (name.empty() || name[0] == '.') continue;  // v3.51 (for "." and ".."): POSIX hidden folders too
         set_entry(fn, Start, "[" + name + "]", name);
         colour[Start] = highlight_colour;
         Start++;
@@ -276,13 +295,15 @@ int directory::find_subfiles(char fn[][80], int Start, int Stop) {
 
 void directory::go_back_one_directory() {
 #ifdef _WIN32
-    // v3.51: cut at the previous '\', but not into the drive ("C:").
+    // v3.51: cut at the previous '\', but not into the drive ("C:"): the
+    // search stops at index 3, so "C:\x" goes back to "C:".
     if (drive_and_path.size() < 3) return;
     size_t j;
     for (j = drive_and_path.size() - 2; j > 2; j--)
         if (drive_and_path[j] == '\\') break;
     drive_and_path.resize(j);
 #else
+    // "/a/b" goes back to "/a", and "/a" to "" (the root).
     if (drive_and_path.empty()) return;
     const size_t j = drive_and_path.rfind('/');
     drive_and_path.resize(j == std::string::npos ? 0 : j);
@@ -317,8 +338,9 @@ Task<int> directory::create_a_file(std::string& dap, const char* ext, std::strin
 
         print_message(25, "Press DIR'N keys, RETURN to accept, INSERT to enter new file name, ESC to QUIT");
         int top_item = 1, item = 1, ans;
-        // list files and directories found. v3.51: display_data() returned a
-        // plain char, so 'R' (0x52, INSERT's scan code) also asks for a name.
+        // list files and directories found. (In v3.51 'R', 0x52 like INSERT's
+        // scan code, also asked for a name; d_data returns ordinary keys
+        // other than ESC and RETURN as 0, so only INSERT does here.)
         do {
             ans = co_await dd.display_data(fn.get(), colour.data(), lista.data(), ne, top_item, item, SHOW_BAR, restore);
         } while (ans != ESC && ans != INSERT && ans != RETURN);
@@ -337,6 +359,8 @@ Task<int> directory::create_a_file(std::string& dap, const char* ext, std::strin
         else if (i >= 2 && i <= 1 + ndrives) drive_and_path = std::string(1, fn[i][2]) + ":";
         else if (i > 1 + ndrives && i <= 1 + ndrives + ndirs) change_to_subdirectory(i);
         else if (i > 1 + ndrives + ndirs && i <= ne) {
+            // An existing file: its name (less the extension) is offered for
+            // editing. dap is set even if that is then cancelled.
             dap = drive_and_path;
             file_name = entry_name[static_cast<size_t>(i)];
             co_return co_await get_file_name(file_name, 1);
@@ -344,6 +368,11 @@ Task<int> directory::create_a_file(std::string& dap, const char* ext, std::strin
     }
 }
 
+// The "File name:" box, for a name in drive_and_path: up to 8 characters,
+// then "." and the extension (with extension "*", 11 characters, extension
+// typed). flag: name holds an existing file's name to show. Returns 1 with
+// the name in `name`, or 0 for ESC (at the name, or at "Overwrite ?"; there
+// `name` already has the extension).
 Task<int> directory::get_file_name(std::string& name, int flag) {
     int length = 8, ext_flag = 0, ans, ch = 0;
     static const int pos[] = {0, 0, 0};
@@ -375,6 +404,8 @@ Task<int> directory::get_file_name(std::string& name, int flag) {
         // test for entered extension
         if (!ext_flag) name = name.substr(0, name.find('.')) + "." + extension;
 
+        // This rewrites extension[0] with the character after the first dot,
+        // the same one when the extension was just added.
         extract_file_name(name, fname, extension);
         if (find_single_file(drive_and_path, fname, extension)) {
             // v3.51: ESC here returns without taking this box off the screen.
@@ -388,6 +419,7 @@ Task<int> directory::get_file_name(std::string& name, int flag) {
     co_return 1;
 }
 
+// The number of files in dap matching ext, and the last of them by name.
 int directory::find_num_files(const std::string& dap, const char* ext, std::string& last_file_found) {
     int nfiles = 0;
     char e[3];
@@ -402,6 +434,7 @@ int directory::find_num_files(const std::string& dap, const char* ext, std::stri
     return nfiles;
 }
 
+// fname: ffname up to its first dot.
 void directory::extract_file_name(const std::string& ffname, std::string& fname, std::string& ext) {
     const size_t i = std::min(ffname.find('.'), ffname.size());
     fname = ffname.substr(0, i);
@@ -446,6 +479,7 @@ Task<int> directory::find_a_directory(std::string& dap, int left, int top, int r
         if (i == 1) go_back_one_directory();
         else if (i >= 2 && i <= 1 + ndrives) drive_and_path = std::string(1, fn[i][2]) + ":";
         else if (i > 1 + ndrives && i <= ne) {
+            // v3.51: dap follows only a folder entered, not ".." or a drive.
             change_to_subdirectory(i);
             dap = drive_and_path;
         }

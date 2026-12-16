@@ -37,6 +37,7 @@ namespace {
 int cp437_len(const std::string& utf8) { return static_cast<int>(cp437(utf8).size()); }
 }  // namespace
 
+// Code points with no code page 437 byte become '?'.
 std::string cp437(std::string_view s) {
     std::string out;
     out.reserve(s.size());
@@ -111,6 +112,7 @@ Task<int> keystroke::get_keystroke(int& special) {
     co_return k;
 }
 
+// A digit from low to high, or -1 for ESC, 10 for RETURN, 20 for TAB.
 Task<int> keystroke::get_number(int low, int high) {
     int i = -1;
     do {
@@ -126,6 +128,7 @@ Task<int> keystroke::get_number(int low, int high) {
     co_return i;
 }
 
+// A key from low to high, lower-cased, or ESC. A special key's scan code can pass as a letter, as in v3.51.
 Task<int> keystroke::get_letter(int low, int high) {
     int k;
     do {
@@ -179,6 +182,7 @@ int keystroke::ichar_to_int(int c) { return is_digit(c) ? c - '0' : 0; }
 
 // ---- colours ----------------------------------------------------------------------
 
+// REVERSE gives black on light grey, or light grey on black on a light grey background.
 int colours::set_colour(int bkg_col, int tx_col) {
     if (bkg_col < REVERSE || bkg_col > LIGHTGRAY || tx_col < REVERSE || tx_col > WHITE) {
         g_fatal_error = "...ERROR in colours.cpp... bkg_col or tx_col out of range";
@@ -198,6 +202,8 @@ int colours::set_colour(int bkg_col, int tx_col) {
 
 // ---- screen -------------------------------------------------------------------------
 
+// A bad size is reported and the window becomes the whole screen. Starts blank (with its border);
+// buf_o keeps what was underneath.
 screen::screen(int l, int t, int r, int b, int sc, int bt, int bc)
     : left(l), right(r), top(t), bottom(b), bkgd_col(sc), boarder_type(bt), boarder_colour(bc) {
     if (boarder_type < NONE || boarder_type > THICK) print_error("Bad boarder type in screen module");
@@ -233,6 +239,7 @@ void screen::draw_boarder() {
         const unsigned char c[8] = {0xDF, 0xDC, 0xDB, 0xDB, 0xDB, 0xDB, 0xDB, 0xDB};  // ▀ ▄ █ ...
         std::memcpy(ch, c, 8);
     }
+    // Top row, bottom row, left column, right column, then the corners (byte offsets in buf_n).
     for (int i = 2; i <= width - 4; i += 2) {
         buf_n[i] = ch[0];
         buf_n[i + 1] = col;
@@ -267,6 +274,7 @@ int screen::put_str(int x, int y, const char* str_utf8, int c) {
     if (!x) x = 1 + (right - left + 1 - len) / 2;
     if (!get_locations(x, y, place, last_loc)) return 0;
     std::string s = str;
+    // Cut at the row's last cell (last_loc - 1 is its character byte).
     if (place + 2 * (len - 1) > last_loc - 1) s = str.substr(0, static_cast<size_t>((last_loc - 1 - place + 2) / 2));
     if (blink) col += 0x80;
     for (char ch : s) {
@@ -298,6 +306,7 @@ int screen::put_float(int x, int y, const char* format, double f, int c) {
     return put_str(x, y, str, c);
 }
 
+// Recolours cells x_start..x_end of row y; nothing if either end is off the window.
 void screen::change_colour(int x_start, int x_end, int y, int bc, int fc) {
     int place, end, last_loc;
     int col = set_colour(bc, fc);
@@ -324,6 +333,7 @@ void screen::fill_symbol(int symbol, int c) {
     draw_boarder();
 }
 
+// Recolours the whole window and makes bkgd its background from now on.
 void screen::change_screen_colour(int foreground, int bkgd, int bc) {
     int col = set_colour(bkgd, foreground);
     bkgd_col = bkgd;
@@ -333,6 +343,7 @@ void screen::change_screen_colour(int foreground, int bkgd, int bc) {
     draw_boarder();
 }
 
+// block must hold the bytes from (startX, startY) to (stopX, stopY)'s attribute.
 void screen::get_subscreen(int startX, int startY, int stopX, int stopY, char* block) {
     int place, end, last_loc, i = 0;
     if (!get_locations(startX, startY, place, last_loc)) return;
@@ -383,6 +394,8 @@ Task<int> screen::get_double(int x, int y, const char* prompt, double& d, int si
     co_return co_await get_number(x, y, prompt, d, size, flag, prompt_c, int_c, 1);
 }
 
+// The number field behind get_int/get_float/get_double. flag2 allows '.' and 'e' (real numbers).
+// Typing replaces the value shown; v changes only if something was typed and ESC did not end the input.
 Task<int> screen::get_number(int x, int y, const char* prompt, double& v, int size, int& flag, int prompt_colour,
                              int number_colour, int flag2) {
     char number[] = "                                                       ";
@@ -391,10 +404,11 @@ Task<int> screen::get_number(int x, int y, const char* prompt, double& v, int si
     keystroke ks;
 
     if (prompt[0]) x1 = put_str(x, y, prompt, prompt_colour);
-    number[size - 1] = blank[size - 1] = '\0';  // v3.51: the field is size - 1 wide
+    number[size - 1] = blank[size - 1] = '\0';  // v3.51: the field is size - 1 wide, but takes size characters
     put_str(x1, y, blank, REVERSE);
     if (flag) put_float(x1, y, "%g", v, REVERSE);
     print_screen();
+    // c = characters typed. A special key or RETURN/TAB/ESC ends the input.
     for (;;) {
         if (!flag && c < size) {
             add_cursor(x1 + c, y, 0xB3, REVERSE);  // │
@@ -439,6 +453,7 @@ Task<int> screen::get_number(int x, int y, const char* prompt, double& v, int si
     }
 }
 
+// One letter or digit; other ordinary keys are ignored.
 Task<int> screen::get_char(int x, int y, const char* prompt, char& c, int& flag, int prompt_colour, int char_colour) {
     int x1 = x, special = 0;
     keystroke ks;
@@ -464,8 +479,8 @@ Task<int> screen::get_char(int x, int y, const char* prompt, char& c, int& flag,
 
 Task<int> screen::get_string(int x, int y, const char* prompt, char* s, int size, int& flag, int prompt_colour,
                              int string_colour) {
-    char blank[] = "                                                  ";
-    char temp[51];
+    char blank[] = "                                                  ";  // 50 spaces
+    char temp[51];  // what is typed; s is replaced only when the input ends with something typed
     int x1 = x, c = 0, special = 0, CursorON = NO;
     keystroke ks;
 
@@ -522,6 +537,8 @@ Task<int> screen::get_string(int x, int y, const char* prompt, char* s, int size
     }
 }
 
+// With a border, (1, 1) is the cell inside the top-left corner, and a row
+// ends before the right border.
 int screen::get_locations(int x, int y, int& place, int& last_loc) {
     if (boarder_type == NONE) {
         if (x < 1 || x > width / 2 || y < 1 || y > num_lines) return 0;
@@ -537,6 +554,7 @@ int screen::get_locations(int x, int y, int& place, int& last_loc) {
     return place > last_loc ? 0 : 1;
 }
 
+// The program carries on; the host shows the error once the program next waits.
 void screen::print_error(const char* s) { g_fatal_error = s; }
 
 int screen::add_cursor(int x, int y, int c, int co) {
@@ -555,6 +573,8 @@ void screen::set_blink(int how) { blink = how ? ON : OFF; }
 
 single_line_window::single_line_window(int l, int t, int r, int b, const char* s_utf8, int screen_colour,
                                        int str_colour, int boarder_type, int boarder_colour) {
+    // a1: extra columns, later extra rows, around the text (border and
+    // padding); a2, a3: offsets that centre the window; space: the text's indent.
     const std::string s = cp437(s_utf8);
     int a1, a2, a3, line_length, space, start;
     const int length = static_cast<int>(s.size());
@@ -601,6 +621,7 @@ void single_line_window::print_error(const char* str) { g_fatal_error = str; }
 
 no_response_window::no_response_window(int l, int t, int r, int b, const char* const s[], int num, int col,
                                        int str_colour, int boarder_type, int boarder_colour) {
+    // As single_line_window, for num lines.
     int a1, a2, a3, line_length, space, start, length = 0;
     for (int i = 0; i < num; i++) length = std::max(length, static_cast<int>(cp437(s[i]).size()));
     if (l && r) {
@@ -675,6 +696,9 @@ single_response_window::single_response_window(int l, int t, int r, int b, const
         option_length = std::max(option_length, k);
     }
 
+    // Lay out: the window's size and place (as the other windows), then the
+    // gap between options (space), the rows of prompts and of options, and
+    // each option's position. nom_ll: options at one column apart.
     nom_ll = option_length * options_per_line + options_per_line - 1;
     if (l && r) {
         a1 = boarder_type ? 2 : 0;
@@ -731,13 +755,14 @@ single_response_window::single_response_window(int l, int t, int r, int b, const
     if (!boarder_type) a1 = a2 = 0;
     else { a1 = 2; a2 = 1; }
     p_locx = (prompt_length + a1 == line_length) ? a2 + 1 : (line_length - prompt_length) / 2 + a2 + 1;
+    // Filled by get_single_response, not here: show_window draws without saving.
     buf_o.assign(static_cast<size_t>(2 * (right - left + 1) * (bottom - top + 1)), 0);
 }
 
 Task<int> single_response_window::get_single_response(int choice, int& key) {
     int special = 0, a1, a2;
     char str[80];
-    int let[30] = {};
+    int let[30] = {};  // USER_DEF: option i's hot letter, lower case
     const int fun_key[] = {'0', F1, F2, F3, F4, F5, F6, F7, F8, F9, F10};
     keystroke ks;
     screen scr(left, top, right, bottom, screen_colour, boarder_type, boarder_colour);
@@ -758,6 +783,7 @@ Task<int> single_response_window::get_single_response(int choice, int& key) {
         scr.put_str(opt_locx[i], opt_locy[i], str, option_colour);
     }
 
+    // Redraw the colours (plain, hot letters or F-key prefixes, then the bar on `choice`) and read a key.
     for (;;) {
         for (int i = start_options; i <= start_options + num_options_lines - 1; i++)
             scr.change_colour(1, line_length, i, screen_colour, option_colour);
@@ -816,6 +842,7 @@ Task<int> single_response_window::get_single_response(int choice, int& key) {
     }
 }
 
+// Draws the menu, with `choice` in reverse (0: none), without reading a key.
 void single_response_window::show_window(int choice, int bc) {
     char str[80];
     int a1, a2;

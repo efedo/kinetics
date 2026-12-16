@@ -456,3 +456,21 @@ TEST_CASE(models_arrhenius_inverse_above_limit, "models: Arrhenius inverse rejec
     CHECK(hot.has_value());
     if (hot) CHECK_NEAR(ev(ModelId::Arrhenius, *hot, p), 8.9, 1e-9);
 }
+
+// Tight binding's inverse, written as (1 - f)(E f + K) / f with f = v/v0, has
+// no cancellation for small v and is linear inhibition's at [E]t = 0.
+TEST_CASE(models_tight_binding_inverse, "models: tight-binding inverse, including [E]t = 0 and small rates") {
+    for (double e : {0.0, 0.5, 40.0}) {
+        const Vec p = {2.0, 10.0, e};
+        for (double x : {1e-3, 0.1, 1.0, 7.0, 300.0, 1e5}) {
+            const double y = evaluate(ModelId::TightBinding, x, p);
+            const auto back = inverse(ModelId::TightBinding, y, p);
+            CHECK(back.has_value() && std::fabs(*back - x) <= 1e-9 * std::max(1.0, x));
+        }
+    }
+    // [E]t = 0: v = v0 K / (K + [I]), so [I] = K (v0 - v) / v.
+    const auto lin = inverse(ModelId::TightBinding, 4.0, Vec{2.0, 10.0, 0.0});
+    CHECK(lin && std::fabs(*lin - 3.0) < 1e-12);
+    CHECK(!inverse(ModelId::TightBinding, 0.0, Vec{2.0, 10.0, 1.0}));   // never reached
+    CHECK(!inverse(ModelId::TightBinding, 11.0, Vec{2.0, 10.0, 1.0}));  // above v0
+}

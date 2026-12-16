@@ -742,3 +742,28 @@ TEST_CASE(analysis_perfect_fit_flags_nothing, "analysis: a perfect fit flags no 
         CHECK(!a.largeResidual[i]);  // was flagged because 0 >= 2 * 0 (fixed)
     }
 }
+
+// std::clamp with its bounds the wrong way round is undefined: analyse()
+// refuses them instead, naming the parameter.
+TEST_CASE(analysis_reversed_bounds, "analysis: a lower bound above its upper bound is an error") {
+    auto req = test::request(ModelId::MichaelisMenten, kMmExample);
+    req.params[0].min = 5.0;
+    req.params[0].max = 1.0;
+    const auto out = analyse(req);
+    CHECK(!out.analysis && out.error == "The lower bound of Km is above its upper bound.");
+    req.params[0].max = kNaN;
+    CHECK(!analyse(req).analysis);
+}
+
+// With the intercept fixed, R squared is taken about it (as R and Excel do),
+// so that it equals the squared correlation the report gives, and is never
+// negative as it would be about the mean.
+TEST_CASE(analysis_r2_fixed_intercept, "analysis: R squared through a fixed intercept equals r squared") {
+    auto req = test::request(ModelId::Linear, {{1, 130}, {2, 131}, {3, 132}, {4, 133}, {5, 134}, {6, 135}});
+    req.params[0].fixed = true;
+    req.params[0].value = 0.0;
+    const auto a = test::must_analyse(req);
+    CHECK(a.linear && a.linear->interceptFixed);
+    CHECK(a.r2 >= 0.0);
+    CHECK_NEAR(a.r2, a.linear->r * a.linear->r, 1e-12);
+}

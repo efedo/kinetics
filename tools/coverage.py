@@ -48,6 +48,7 @@ def find_llvm_cov(explicit):
     sys.exit("llvm-cov not found: set EMSDK or pass --llvm-cov")
 
 
+# Old counters would add to the new ones, so they go first.
 def run_tests(build):
     for f in build.rglob("*.gcda"):
         f.unlink()
@@ -56,7 +57,11 @@ def run_tests(build):
         sys.exit("the tests failed; coverage not reported")
 
 
+# A source line of a .gcov file: its count ("-" for no code, "#####" or "====="
+# for never run, "*" after a count when some of its blocks never ran), its
+# number, its text. Line 0 carries "Source:" and other headers.
 LINE_RE = re.compile(r"^\s*([0-9]+\*?|-|#####|=====):\s*(\d+):(.*)$")
+# A branch of the line above it (-b), with its count (-c).
 BRANCH_RE = re.compile(r"^branch\s+(\d+)\s+(taken (\d+)|never executed)")
 
 
@@ -72,6 +77,8 @@ def collect(build, llvm_cov):
     branches = defaultdict(dict)   # source -> {(line, index): taken}
     text = defaultdict(dict)       # source -> {line: source text}
     with tempfile.TemporaryDirectory() as tmp:
+        # -l prefixes a header's .gcov with the source that included it, so that
+        # its counts from different objects land in different files, summed below.
         subprocess.run([llvm_cov, "gcov", "-b", "-c", "-l", *gcda], cwd=tmp,
                        stdout=subprocess.DEVNULL, check=True)
         for gcov in Path(tmp).glob("*.gcov"):
@@ -91,13 +98,15 @@ def collect(build, llvm_cov):
                             source = path if path.is_relative_to(CORE) else None
                         continue
                     if source is None:
-                        break
+                        break  # not a core source: skip the file
                     current = number
                     text[source][number] = code
                     if count != "-":
                         n = 0 if count in ("#####", "=====") else int(count.rstrip("*"))
                         lines[source][number] = lines[source].get(number, 0) + n
                     continue
+                # Branches are keyed by line and their order on it, which assumes
+                # every object compiled the line into the same branches.
                 b = BRANCH_RE.match(raw)
                 if b and source is not None and current is not None:
                     index = seen[current]
@@ -108,6 +117,7 @@ def collect(build, llvm_cov):
     return lines, branches, text
 
 
+# The lines excluded by the GCOV_EXCL markers: (whole lines, branches only).
 def excluded_lines(code_by_line):
     out, br_only, inside = set(), set(), False
     for number in sorted(code_by_line):
@@ -154,8 +164,13 @@ def main():
         if missed_lines or missed_br:
             details.append((source, missed_lines, missed_br))
 
+    # A file with nothing to cover counts as 100%; a run that found no core
+    # sources at all is an error, not a pass.
     def pct(a, b):
         return 100.0 * a / b if b else 100.0
+
+    if not rows:
+        sys.exit("no core sources were found in the coverage data")
 
     width = max(len(r[0]) for r in rows) if rows else 10
     print(f"{'file':<{width}}  {'lines':>15}  {'branches':>15}")

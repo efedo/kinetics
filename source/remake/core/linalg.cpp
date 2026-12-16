@@ -6,7 +6,10 @@
 namespace kin {
 namespace {
 
-// In-place LU decomposition (Doolittle, scaled partial pivoting).
+// In-place LU decomposition (Doolittle, scaled partial pivoting): U on and
+// above the diagonal, L's multipliers below it (its unit diagonal implied).
+// perm[k] is the original row now at row k. Pivots are chosen relative to
+// each row's largest original entry.
 bool lu_decompose(Matrix& a, std::vector<int>& perm) {
     const int n = a.rows();
     perm.resize(static_cast<size_t>(n));
@@ -48,6 +51,7 @@ bool lu_decompose(Matrix& a, std::vector<int>& perm) {
     return minPivot > maxPivot * 1e-15;
 }
 
+// Forward substitution with L on the permuted b, then back substitution with U.
 void lu_solve(const Matrix& lu, const std::vector<int>& perm, std::vector<double>& b) {
     const int n = lu.rows();
     std::vector<double> x(static_cast<size_t>(n));
@@ -80,6 +84,7 @@ bool invert(const Matrix& a, Matrix& out) {
     Matrix lu = a;
     std::vector<int> perm;
     if (!lu_decompose(lu, perm)) return false;
+    // Column j of the inverse solves A x = e_j.
     out = Matrix(n, n);
     for (int j = 0; j < n; ++j) {
         std::vector<double> col(static_cast<size_t>(n), 0.0);

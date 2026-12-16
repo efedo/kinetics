@@ -17,6 +17,8 @@ namespace classic::fsu {
 namespace fs = std::filesystem;
 namespace {
 
+// The byte structure only: overlong forms and surrogates pass, and their
+// conversion may then fail (from_utf8 catches that).
 bool valid_utf8(const std::string& s) {
     for (size_t i = 0; i < s.size();) {
         const auto b = static_cast<unsigned char>(s[i]);
@@ -34,6 +36,7 @@ bool valid_utf8(const std::string& s) {
     return true;
 }
 
+// Byte by byte, folding ASCII letters only.
 bool less_no_case(const std::string& a, const std::string& b) {
     return std::lexicographical_compare(a.begin(), a.end(), b.begin(), b.end(), [](char x, char y) {
         return std::tolower(static_cast<unsigned char>(x)) < std::tolower(static_cast<unsigned char>(y));
@@ -42,6 +45,7 @@ bool less_no_case(const std::string& a, const std::string& b) {
 
 }  // namespace
 
+// "?" if the name can't be converted (a lone UTF-16 surrogate on Windows).
 std::string to_utf8(const fs::path& p) {
     try {
         const std::u8string u = p.u8string();
@@ -51,6 +55,7 @@ std::string to_utf8(const fs::path& p) {
     }
 }
 
+// An empty path if the conversion fails, which then fails to open.
 fs::path from_utf8(const std::string& s) {
     try {
         if (valid_utf8(s)) return fs::path(std::u8string(s.begin(), s.end()));
@@ -60,6 +65,7 @@ fs::path from_utf8(const std::string& s) {
     }
 }
 
+// An empty p is the working folder.
 std::string dir_string(const fs::path& p) {
     std::error_code ec;
     fs::path a = p.empty() ? fs::current_path(ec) : fs::absolute(p, ec);
@@ -115,6 +121,7 @@ bool is_directory(const fs::path& p) {
     return !p.empty() && fs::is_directory(p, ec);
 }
 
+// False when the size can't be read (a folder, for example).
 bool is_empty_or_missing(const fs::path& p) {
     std::error_code ec;
     if (!fs::exists(p, ec)) return true;

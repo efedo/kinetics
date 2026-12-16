@@ -9,6 +9,7 @@
 namespace kin {
 namespace {
 
+// snprintf into a string, for the short numeric phrases of the interpretation.
 std::string format(const char* fmt, double a) {
     char buf[256];
     std::snprintf(buf, sizeof buf, fmt, a);
@@ -48,7 +49,8 @@ ParamRow make_row(std::string name, double value, double sd, bool fixed, bool de
     return r;
 }
 
-// The 95% confidence interval from the SD.
+// The 95% confidence interval, value +/- t(0.975, dof) SD; none for a fixed
+// row, a non-finite SD or dof <= 0.
 void set_interval(ParamRow& r, int dof) {
     const double t = t_critical(0.95, dof);
     if (r.fixed || !std::isfinite(r.sd) || !std::isfinite(t)) return;
@@ -144,8 +146,16 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
     a.request = request;
     const ModelId model = request.model;
     const auto& def = model_def(model);
+    // Settings of the wrong length (say, another equation's) give way to the defaults.
     if (a.request.params.size() != def.params.size()) a.request.params = default_param_settings(model);
+    // Edited below (v0 and [E]t), so that a.request records the values used.
     auto& params = a.request.params;
+    // Bounds the wrong way round (or not numbers) would make std::clamp undefined.
+    for (size_t j = 0; j < params.size(); ++j)
+        if (!(params[j].min <= params[j].max)) {
+            out.error = "The lower bound of " + std::string(def.params[j].name) + " is above its upper bound.";
+            return out;
+        }
 
     const bool levels = uses_level(model);
     if (levels) {
@@ -238,6 +248,8 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         if (a.weights.empty()) return out;
     }
 
+    // Linear regression is solved directly (stats.cpp); its result is copied
+    // into a FitResult so that what follows serves both kinds.
     if (def.family == Family::Linear) {
         const bool fixedIntercept = params[0].fixed;
         auto lr = fixedIntercept ? regression_through_point(a.data, params[0].value) : linear_regression(a.data);
@@ -273,6 +285,7 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         if (automatic) {
             start = automatic_guess(model, a.data, a.z, params);
         } else {
+            // Manual estimates, moved into the bounds (std::clamp needs min <= max).
             for (const auto& s : params) start.push_back(std::clamp(s.value, s.min, s.max));
         }
         for (size_t j = 0; j < params.size(); ++j)
@@ -283,14 +296,16 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         so.weights = a.weights;
         so.z = a.z;
         a.fit = fit_nonlinear(model, a.data, start, params, so);
-        // Version 4's equations, from automatic estimates, are fitted from
-        // several starts around them as well (each free constant a quarter,
-        // once or four times its estimate; a pKa one unit either way), so
-        // that a poor estimate or a local minimum does not decide the result.
+        // Version 4's equations from m on (not substrate inhibition), from
+        // automatic estimates, are fitted from several starts around them as
+        // well (each free constant a quarter, once or four times its
+        // estimate; a pKa one unit either way), so that a poor estimate or a
+        // local minimum does not decide the result.
         if (automatic && static_cast<int>(model) > static_cast<int>(ModelId::SubstrateInhibition)) {
             std::vector<size_t> free;
             for (size_t j = 0; j < params.size(); ++j)
                 if (!params[j].fixed) free.push_back(j);
+            // 3^free starts, read as base-3 digits; code 0 is `start`, fitted above.
             int combos = 1;
             for (size_t k = 0; k < free.size(); ++k) combos *= 3;
             for (int c = 1; c < combos; ++c) {
@@ -303,6 +318,7 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
                     else s[j] *= std::pow(4.0, step);
                 }
                 auto f = fit_nonlinear(model, a.data, s, params, so);
+                // Only a clearly lower sum of squares replaces the fit, so ties keep the earlier one.
                 const bool better = f.status != FitStatus::Failed &&
                                     (a.fit.status == FitStatus::Failed || f.sse < a.fit.sse * (1.0 - 1e-9));
                 if (better) a.fit = std::move(f);
@@ -327,7 +343,9 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         a.largeResidual[i] = std::isfinite(a.fit.stdDev) && a.fit.stdDev > 0.0 &&
                              std::sqrt(w) * std::fabs(a.resid[i]) >= 2.0 * a.fit.stdDev;
     }
-    // R squared and AICc, weighted alike.
+    // R squared about the weighted mean (about the fixed intercept for a line
+    // through it, as R and Excel do, so that R squared = r squared), and the
+    // least-squares AICc, n ln(SSE/n) + 2k + 2k(k + 1)/(n - k - 1), weighted alike.
     {
         double sw = 0.0, swy = 0.0;
         for (size_t i = 0; i < a.data.size(); ++i) {
@@ -335,10 +353,11 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
             sw += w;
             swy += w * a.data[i].y;
         }
+        const double centre = a.linear && a.linear->interceptFixed ? a.linear->intercept : swy / sw;
         double total = 0.0;
         for (size_t i = 0; i < a.data.size(); ++i) {
             const double w = a.weights.empty() ? 1.0 : a.weights[i];
-            total += w * (a.data[i].y - swy / sw) * (a.data[i].y - swy / sw);
+            total += w * (a.data[i].y - centre) * (a.data[i].y - centre);
         }
         if (total > 0.0) a.r2 = 1.0 - a.fit.sse / total;
         const int k = a.fit.nFree + 1;  // the parameters fitted, and the variance
@@ -358,6 +377,7 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         }
         a.residualTests = residual_tests(r);
     } else {
+        // One sign per distinct x, replicates averaged.
         a.residualTests = residual_tests(model, a.data, a.fit.p);
     }
     a.description = model_description(model, params);
@@ -398,7 +418,10 @@ std::vector<ParamRow> Analysis::derived_quantities() const {
     std::vector<ParamRow> rows;
     const ModelId m = model();
     const auto& p = fit.p;
+    // Covariance of parameters j and k (0 for fixed ones; NaN if not
+    // estimable); 0 without a matrix, as after linear regression.
     auto variance = [&](int j, int k) { return fit.cov.rows() > std::max(j, k) ? fit.cov(j, k) : 0.0; };
+    // Appends a derived row with SD sqrt(var) (NaN for a negative or NaN var) and its interval.
     auto add = [&](std::string name, double value, double var, std::string unit, std::string about) {
         auto r = make_row(std::move(name), value, var >= 0.0 ? std::sqrt(var) : NAN, false, true);
         r.unit = std::move(unit);
@@ -422,19 +445,22 @@ std::vector<ParamRow> Analysis::derived_quantities() const {
         const double q10 = std::exp(ea * c);
         add("Q10", q10, q10 * q10 * c * c * varEa, "", "The rate's ratio from 25 to 35 \u00B0C");
         if (e > 0.0) {
-            // ln of A as a rate constant per second.
+            // ln of A as a rate constant per second (A / [E]t, per time unit, to per second).
             const double lnA = kLn10 * p[0] - std::log(e * seconds_per(request.rateTime));
+            // dS = R (ln A - ln(kB T / h) - 1), J/(mol K): it depends on log10(A) alone.
             const double ds = kGasConstantJ * (lnA - std::log(kBoltzmannOverPlanck * t) - 1.0);
             const double varLogA = variance(0, 0), covEaLogA = variance(0, 1) * kKjPerKcal;
             add("\u0394S\u2021", ds, kGasConstantJ * kGasConstantJ * kLn10 * kLn10 * varLogA, "J/(mol K)",
                 "From log10(A) and [E]t" + per);
-            const double g = t * kGasConstantJ * kLn10 / 1000.0;  // d dG / d log10(A), kJ/mol
+            // dG = Ea - RT - T dS: d/dEa = 1 and d/dlog10(A) = -g, hence the covariance term.
+            const double g = t * kGasConstantJ * kLn10 / 1000.0;  // -d dG / d log10(A), kJ/mol
             add("\u0394G\u2021", ea - rt - t * ds / 1000.0, varEa + g * g * varLogA - 2.0 * g * covEaLogA, "kJ/mol",
                 "dH - T dS at 25 \u00B0C");
         }
         return rows;
     }
-    // A ratio a/b of two constants, with its SD.
+    // A ratio a/b of two constants (times scale), with its SD by the delta
+    // method: relative variance var(a)/a^2 + var(b)/b^2 - 2 cov(a, b)/(ab).
     auto ratio_row = [&](const std::string& name, int i, int j, double scale, const std::string& unit,
                          const std::string& about) {
         const double a = p[static_cast<size_t>(i)], b = p[static_cast<size_t>(j)], value = a / b * scale;
@@ -455,7 +481,7 @@ std::vector<ParamRow> Analysis::derived_quantities() const {
     }
     switch (m) {
     case ModelId::TightBinding:
-        // Half the rate is left at [I] = Ki,app + [E]t/2.
+        // Half the rate is left at [I] = Ki,app + [E]t/2 (cov term: 2 * 1 * 0.5).
         add("IC50", p[0] + 0.5 * p[2], variance(0, 0) + 0.25 * variance(2, 2) + variance(0, 2), "{x}",
             "Ki,app + [E]t/2: the [I] that halves the rate");
         break;
@@ -467,7 +493,8 @@ std::vector<ParamRow> Analysis::derived_quantities() const {
         ratio_row("kinact/KI", 0, 1, 1.0, "", "The second-order rate constant of inactivation");
         break;
     case ModelId::ProgressCurve: {
-        // The initial rate of each curve: Vmax [S]0 / (Km + [S]0).
+        // The initial rate of each curve: Vmax [S]0 / (Km + [S]0), with
+        // gradient (gk, gv) in (Km, Vmax).
         std::vector<double> starts(z);
         std::sort(starts.begin(), starts.end());
         starts.erase(std::unique(starts.begin(), starts.end()), starts.end());
@@ -485,10 +512,12 @@ std::vector<ParamRow> Analysis::derived_quantities() const {
 
     const auto iV = param_index(m, Role::Vmax);
     if (!(e > 0.0) || !iV) return rows;
+    // kcat = Vmax / [E]t, converted to per second.
     const int v = *iV;
     const double vmax = p[static_cast<size_t>(v)];
     add("kcat", vmax / e * perSecond, variance(v, v) * std::pow(perSecond / e, 2), "1/s", "Vmax / [E]t" + per);
-    // kcat over each Km: the specificity constants.
+    // kcat over each Km: the specificity constants. Not for equations whose
+    // half-saturation constant is no Km (Hill's K0.5, an activator's Ka).
     const auto& def = model_def(m);
     const bool hasKm = m == ModelId::MichaelisMenten || m == ModelId::SubstrateInhibition ||
                        def.family == Family::InhibitionMechanism || def.family == Family::TwoSubstrates ||
@@ -499,7 +528,10 @@ std::vector<ParamRow> Analysis::derived_quantities() const {
         if (r != Role::HalfSat && r != Role::SecondHalfSat) continue;
         const std::string km(def.params[k].name);
         ratio_row("kcat/" + km, v, static_cast<int>(k), perSecond / e,
-                  r == Role::HalfSat ? "1/s per {x}" : "1/s per unit of " + std::string(def.zName),
+                  // (A progress curve's Km is a concentration of P, not of its X, time.)
+                  m == ModelId::ProgressCurve ? "1/s per unit of " + std::string(def.yName)
+                  : r == Role::HalfSat        ? "1/s per {x}"
+                                              : "1/s per unit of " + std::string(def.zName),
                   "Vmax / (" + km + " [E]t)" + per);
     }
     return rows;
@@ -523,6 +555,7 @@ const std::vector<std::vector<ModelId>>& rival_groups() {
 // Special cases of more general equations, for the F test: (special,
 // general, on the edge of the general one's range, and if so the general
 // one's constant that is at the edge, and whether at its upper end).
+// `param` indexes the general equation's parameters (models.cpp order).
 struct Nesting {
     ModelId special, general;
     bool edge;
@@ -556,6 +589,7 @@ std::vector<ModelId> rival_equations(ModelId model) {
 
 EquationComparison compare_equations(const AnalysisRequest& request) {
     EquationComparison out;
+    // Same data, z and weighting for every rival, so their SSEs and AICcs are comparable.
     for (ModelId m : rival_equations(request.model)) {
         EquationComparison::Row row;
         row.model = m;
@@ -570,6 +604,9 @@ EquationComparison compare_equations(const AnalysisRequest& request) {
         row.error = std::move(outcome.error);
         out.rows.push_back(std::move(row));
     }
+    // Extra sum of squares F test of each special case against each general
+    // equation that was fitted. dfn is the difference in free constants, so a
+    // constant fixed in the general equation can leave nothing (dfn <= 0) to test.
     for (auto& row : out.rows) {
         if (!row.analysis) continue;
         for (const auto& n : kNestings) {
@@ -580,6 +617,7 @@ EquationComparison compare_equations(const AnalysisRequest& request) {
                 const auto& g = other.analysis->fit;
                 EquationComparison::FTest t{n.general, 0.0, 1.0, s.dof - g.dof, g.dof, n.edge};
                 if (t.dfn <= 0 || t.dfd <= 0 || !(g.sse > 0.0)) continue;
+                // 0 (P = 1) when the general fit ends worse, at a local minimum or a bound.
                 t.f = std::max(0.0, (s.sse - g.sse) / t.dfn) / (g.sse / t.dfd);
                 t.p = f_upper_p(t.f, t.dfn, t.dfd);
                 row.tests.push_back(t);
@@ -593,6 +631,7 @@ EquationComparison compare_equations(const AnalysisRequest& request) {
         if (na != nb) return nb;
         return !na && aicc(a) < aicc(b);
     });
+    // Akaike weights: exp(-dAICc/2), normalised over the rows that have an AICc.
     double sum = 0.0;
     const double best = out.rows.empty() ? NAN : aicc(out.rows.front());
     for (auto& row : out.rows) {
@@ -657,6 +696,8 @@ std::vector<std::string> Analysis::interpretation() const {
     const bool inhibition = def.family == Family::Inhibition;
     const std::string xName(def.xName);
 
+    // v3.51's range lines: the data's span relative to the half-saturation
+    // constant and to Vmax (to v0 for inhibition, from the highest v down).
     if (iK) {
         const double K = p[static_cast<size_t>(*iK)];
         out.push_back(xName + " varies from " + format("%.2f", xMin / K) + " to " + format("%.2f", xMax / K) +
@@ -678,6 +719,7 @@ std::vector<std::string> Analysis::interpretation() const {
         if (fit.fixed[j]) {
             out.push_back("The Hill coefficient was fixed, so it was not tested against 1.");
         } else if (std::isfinite(fit.sd[j]) && fit.sd[j] > 0.0 && fit.dof > 0) {
+            // Two-tailed t test of h against 1 with the fit's residual dof.
             const double t = std::fabs(p[j] - 1.0) / fit.sd[j];
             out.push_back(significance("Hill coeff.", "1", t, fit.dof, t_two_tailed_p(t, fit.dof)));
         }

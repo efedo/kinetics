@@ -11,7 +11,10 @@ constexpr std::string_view kSubstrate = "Substrate saturation", kActivators = "A
                            kTime = "Time courses", kLines = "Straight lines", kSecond = "Fits that need a second look",
                            kFiles = "File formats";
 
-// The groups follow the Equation list's, then what is not an equation.
+// The groups follow the Equation list's, then what is not an equation. A
+// field left out keeps its default in examples.hpp (one run in two columns,
+// Michaelis-Menten, no units, no [E]t). The tests (test_examples.cpp) check
+// that every file in examples/ is listed here once.
 const std::vector<Example>& table() {
     static const std::vector<Example> all = {
         // ---- substrate saturation --------------------------------------------

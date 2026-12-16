@@ -7,14 +7,16 @@
 #include <cstring>
 #include <string>
 
+#include "classic/file/fs_util.hpp"
 #include "classic/kinetics.hpp"
 #include "core/models.hpp"
 
 namespace classic {
 namespace {
 
-Session* g_session = nullptr;
+Session* g_session = nullptr;  // set by Host::start; never cleared
 
+// NaN or infinite values (an SD that is not estimable) show as 0.
 float finite_or_zero(double v) { return std::isfinite(v) ? static_cast<float>(v) : 0.0f; }
 
 // The globals hold floats, as v3.51 did. Going back to the session, use the
@@ -34,6 +36,8 @@ void copy_string(char* dest, size_t size, const std::string& s) { std::snprintf(
 Session& session() { return *g_session; }
 void set_session(Session* s) { g_session = s; }
 
+// eqn_type a..k (MM = 1 .. LINEAR = 11) are ModelId's first eleven values.
+// The app enters the classic interface only with one of them (App::prepare_for_classic).
 kin::ModelId model_of(int eqnType) { return static_cast<kin::ModelId>(eqnType); }
 int eqn_type_of(kin::ModelId id) { return static_cast<int>(id); }
 
@@ -137,7 +141,7 @@ void load_from_session() {
     GUESS_TYPE = s.guess() == kin::GuessMode::Manual ? MANUAL : AUTOMATIC;
     MINIMIZATION_TYPE = s.method() == kin::Method::GaussNewton ? GAUSS_N : MARQUARDT;
 
-    // Data.
+    // Data. Points past MAX_VALUES are not loaded.
     const auto pts = s.table();
     num_vals = 0;
     for (const auto& pt : pts) {
@@ -163,7 +167,7 @@ void load_from_session() {
             p[j + 1] = static_cast<float>(a->fit.p[j]);
             sd[j + 1] = finite_or_zero(a->fit.sd[j]);
         }
-        if (eqn_type == ARR) {
+        if (eqn_type == ARR) {  // Ea in kJ/mol from kcal/mol
             p[3] = p[2] * 4.184f;
             sd[3] = sd[2] * 4.184f;
         }
@@ -176,10 +180,13 @@ void load_from_session() {
     // Imported file.
     const auto& im = s.import_state();
     import.type = im.type == app::ImportType::Spreadsheet ? DBASE : (im.type == app::ImportType::Mpa ? MPA : NONE);
-    copy_string(import.path, sizeof import.path, im.path.parent_path().string());
-    copy_string(import.name, sizeof import.name, im.path.filename().string());
+    // UTF-8 (fsu::to_utf8): path::string() throws on Windows for characters outside the
+    // code page, and an exception in the program's coroutine ends the app.
+    copy_string(import.path, sizeof import.path, fsu::to_utf8(im.path.parent_path()));
+    copy_string(import.name, sizeof import.name, fsu::to_utf8(im.path.filename()));
 
-    // Output (report) options.
+    // Output (report) options. output.location is the classic interface's
+    // own (the session has no printer) and keeps its value between runs.
     const auto& rs = s.report_state();
     output.format = static_cast<int>(rs.options.format);
     copy_string(output.header, sizeof output.header, rs.options.header);
@@ -188,16 +195,23 @@ void load_from_session() {
     output.newfile = rs.newFile ? YES : NO;
     if (!rs.file.empty()) {
         if (output.location == NONE) output.location = TO_FILE;
-        copy_string(output.path, sizeof output.path, rs.file.parent_path().string());
-        copy_string(output.name, sizeof output.name, rs.file.filename().string());
+        copy_string(output.path, sizeof output.path, fsu::to_utf8(rs.file.parent_path()));
+        copy_string(output.name, sizeof output.name, fsu::to_utf8(rs.file.filename()));
     }
-    FILENUM = rs.nextNumber;
+    // The imported run or dataset shown (the report's sequence has its own counter).
+    FILENUM = im.selectedRun;
 }
 
+// Only the parameters v3.51 could fix (Vmax, v0, vmin, intercept) take their
+// fixed flag and value from the globals; the others keep the session's settings
+// (the defaults, after a change of equation).
 void store_equation() {
     auto& s = session();
     const auto m = model_of(eqn_type);
-    if (s.model() != m) s.set_model(m);
+    // p[] still holds the previous equation's values (in its order) until
+    // Calculate asks for the fixed ones, so a new equation keeps its defaults.
+    const bool newEquation = s.model() != m;
+    if (newEquation) s.set_model(m);
     auto& ps = s.params();
     const auto& def = kin::model_def(m);
     for (size_t j = 0; j < def.params.size() && j < ps.size(); ++j) {
@@ -211,7 +225,7 @@ void store_equation() {
         }
         if (flag < 0) continue;
         ps[j].fixed = flag == FIXED;
-        if (ps[j].fixed) ps[j].value = float_to_decimal(p[j + 1]);
+        if (ps[j].fixed && !newEquation) ps[j].value = float_to_decimal(p[j + 1]);
     }
     s.changed();
 }
@@ -249,11 +263,22 @@ void store_guess_and_minimization() {
     s.changed();
 }
 
+// SHORT/MEDIUM/LONG and SEQUENTIAL/USE_FILE have kin::ReportFormat's and
+// kin::Numbering's values. The file, newFile and counters are stored by kin_file.cpp.
 void store_output_options() {
     auto& rs = session().report_state();
     rs.options.format = static_cast<kin::ReportFormat>(output.format);
-    rs.options.header = output.header;
-    rs.options.experimentDate = output.expt_date;
+    // The fields hold 49 bytes: a longer header or date, unchanged here, keeps
+    // its full text rather than the cut copy.
+    auto store = [](std::string& full, const char* field, size_t size) {
+        std::string cut;
+        cut.resize(size);
+        std::snprintf(cut.data(), size, "%s", full.c_str());
+        cut.resize(std::strlen(cut.c_str()));
+        if (cut != field) full = field;
+    };
+    store(rs.options.header, output.header, sizeof output.header);
+    store(rs.options.experimentDate, output.expt_date, sizeof output.expt_date);
     rs.options.numbering = static_cast<kin::Numbering>(output.numbering);
     // v3.51 wrote comma-separated SHORT/MEDIUM reports to files and text
     // columns to the printer.

@@ -327,3 +327,28 @@ TEST_CASE(guess_empty_within_bounds, "guess: empty data still gives estimates wi
             ::test::check(g[j] >= s[j].min && g[j] <= s[j].max, "within bounds", __FILE__, __LINE__, buf);
         }
 }
+
+// With no data there is nothing to estimate from, but a fixed parameter still
+// keeps its setting's value (tight binding's [E]t, say).
+TEST_CASE(guess_empty_keeps_fixed, "guess: with no data, fixed parameters keep their values") {
+    auto s = default_param_settings(ModelId::TightBinding);
+    s[2].fixed = true;
+    s[2].value = 40.0;
+    const auto g = automatic_guess(ModelId::TightBinding, std::vector<Point>{}, std::vector<double>{}, s);
+    CHECK(g.size() == 3 && g[2] == 40.0);
+}
+
+// When the linear fit behind the estimates has too few points, the typical
+// values it falls back on are on the data's scale (Vmax from the highest
+// rate), not 1, which the multi-start around the estimates could not reach.
+TEST_CASE(guess_v4_fallback_scale, "guess: two-substrate and inhibition fallbacks are on the data's scale") {
+    const std::vector<Point> d = {{1.0, 100.0}, {2.0, 150.0}};
+    const std::vector<double> z = {2.0, 4.0};  // medians: x 2, z 4; highest y 150
+    const auto seq = automatic_guess(ModelId::Sequential, d, z, default_param_settings(ModelId::Sequential));
+    CHECK(seq == std::vector<double>({2.0, 2.0, 4.0, 300.0}));  // KiA, KmA, KmB, Vmax = 2 yMax
+    const auto pp = automatic_guess(ModelId::PingPong, d, z, default_param_settings(ModelId::PingPong));
+    CHECK(pp == std::vector<double>({2.0, 4.0, 300.0}));  // KmA, KmB, Vmax
+    const auto mixed =
+        automatic_guess(ModelId::MixedInhibition, d, z, default_param_settings(ModelId::MixedInhibition));
+    CHECK(mixed == std::vector<double>({2.0, 4.0, 4.0, 225.0}));  // Km, Kic, Kiu, Vmax = 1.5 yMax
+}

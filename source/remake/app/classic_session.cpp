@@ -22,6 +22,7 @@ public:
     kin::GuessMode& guess() override { return a_.guess_; }
     void changed() override { a_.mark_stale(); }
 
+    // The table's complete rows, in the table's order (unlike kin::clean_data, unsorted).
     std::vector<kin::Point> table() const override {
         std::vector<kin::Point> out;
         for (const auto& p : a_.table_points())
@@ -29,6 +30,8 @@ public:
         return out;
     }
 
+    // App::set_table keeps the results when the points are unchanged; the
+    // source and run are taken either way.
     void set_table(const std::vector<kin::Point>& pts, const std::string& source, std::optional<int> run) override {
         a_.set_table(pts);
         a_.dataSource_ = source;
@@ -41,6 +44,8 @@ public:
 
     kin::AnalysisRequest request(std::vector<kin::Point> data) const override { return a_.make_request(std::move(data)); }
 
+    // A fit made by the classic interface becomes the run shown's results
+    // (apply_analysis also sets analysisRun_), stored with the run.
     void set_result(kin::Analysis analysis, std::optional<int> run) override {
         kin::AnalysisOutcome outcome;
         outcome.analysis = std::move(analysis);
@@ -85,14 +90,18 @@ public:
         show_open_dialog(FilePurpose::ImportSpreadsheet, a_.default_dir());
     }
 
+    // Browser only, polled while the classic file browser waits. It takes every
+    // pending dialog result, whatever its purpose; the last file chosen wins.
     std::optional<std::filesystem::path> take_uploaded_file() override {
-        for (const auto& r : take_file_dialog_results())
-            if (!r.path.empty()) uploaded_ = path_from_utf8_string(r.path);
+        // Only the classic interface's own request: a modern dialog's answer
+        // still queued stays for the modern interface.
+        if (auto r = take_file_dialog_result(FilePurpose::ImportSpreadsheet); r && !r->path.empty())
+            uploaded_ = path_from_utf8_string(r->path);
         return std::exchange(uploaded_, std::nullopt);
     }
 
 private:
-    // App reports errors in its message bar; the classic interface shows its
+    // App reports errors in its status bar; the classic interface shows its
     // own, so take the message before the modern interface shows it.
     std::optional<std::string> take_error() {
         if (!a_.notice_ || !a_.notice_->isError) return std::nullopt;

@@ -12,6 +12,8 @@ on:
     branches: [main]
   workflow_dispatch:
 
+# pages and id-token are what the deploy job needs; set here, the build job
+# gets them too.
 permissions:
   contents: read
   pages: write
@@ -34,9 +36,10 @@ jobs:
       - name: Install Ninja
         run: sudo apt-get update && sudo apt-get install -y ninja-build
 
+      # emsdk at the tag of the SDK it installs, so that the installer is pinned too.
       - name: Install the Emscripten SDK
         run: |
-          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          git clone --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
           "$HOME/emsdk/emsdk" install "$EMSDK_VERSION"
           "$HOME/emsdk/emsdk" activate "$EMSDK_VERSION"
 
@@ -55,6 +58,8 @@ jobs:
           mkdir _site
           cp out/build/wasm-release/index.html out/build/wasm-release/index.js out/build/wasm-release/index.wasm _site/
           build="${GITHUB_SHA::12}"
+          # The token in shell.html's script, and the first src=index.js on each
+          # line; the greps fail the job if either was not found.
           sed -i -E "s/@BUILD_ID@/${build}/g; s/src=(\"?)index\.js/src=\1index.js?v=${build}/" _site/index.html
           grep -q "index.js?v=${build}" _site/index.html
           grep -q "'${build}'\|\"${build}\"" _site/index.html

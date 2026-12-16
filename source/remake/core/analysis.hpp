@@ -15,6 +15,7 @@
 
 namespace kin {
 
+// Initial estimates: from the data (guess.hpp), or the settings' values.
 enum class GuessMode { Automatic = 1, Manual = 2 };
 
 // The time unit of the rates, for turnover numbers and activation
@@ -27,9 +28,11 @@ const char* time_unit_name(TimeUnit u);  // "second"
 // degrees Celsius (Q10 from it to 10 degrees above).
 inline constexpr double kActivationAtC = 25.0;
 
+// What to analyse and how: the input to analyse().
 struct AnalysisRequest {
     ModelId model = ModelId::MichaelisMenten;
-    std::vector<Point> data;  // any order; rows with a NaN coordinate are ignored
+    std::vector<Point> data;  // any order; rows with a non-finite coordinate are ignored
+    // One per parameter of `model`; a list of another length is replaced by the defaults.
     std::vector<ParamSetting> params;
     Method method = Method::Marquardt;
     GuessMode guess = GuessMode::Automatic;
@@ -49,6 +52,7 @@ struct AnalysisRequest {
     std::vector<double> z;
 };
 
+// A row of the parameter table: a fitted constant, or a quantity derived from them.
 struct ParamRow {
     std::string name;
     double value = 0.0;
@@ -75,21 +79,24 @@ struct BoundHit {
     double bound = 0.0;
 };
 
+// The result of analyse(): the data as used, the fit, and its statistics.
+// yhat, resid, largeResidual and weights are parallel to data.
 struct Analysis {
     AnalysisRequest request;      // parameters as actually used
     std::vector<Point> data;      // valid points sorted by x, then y (by z, then x, with z)
     std::vector<double> z;        // each point's second variable, with an equation that has one
     double xMin = 0, xMax = 0, yMin = 0, yMax = 0;
-    FitResult fit;                // for linear regression: filled from `linear`
+    FitResult fit;                // for linear regression: filled from `linear`, without cov
     std::optional<LinearRegression> linear;
     std::vector<double> yhat;
     std::vector<double> resid;
-    std::vector<bool> largeResidual;  // |resid| >= 2 standard deviations
+    std::vector<bool> largeResidual;  // sqrt(weight) |resid| >= 2 residual SDs (never when the SD is 0)
     ResidualTests residualTests;
     std::vector<std::string> notes;
     std::string description;      // e.g. "Michaelis-Menten/VARIABLE Vmax"
-    std::vector<double> weights;  // one per point, when weighted
-    // Goodness of fit (weighted, with weights): R squared, and AICc for
+    std::vector<double> weights;  // one per point, scaled to average 1, when weighted
+    // Goodness of fit (weighted, with weights): R squared about the mean
+    // (with a fixed intercept too), and AICc (k = free parameters + 1) for
     // comparing equations fitted to the same data. NaN when not defined.
     double r2 = std::numeric_limits<double>::quiet_NaN();
     double aicc = std::numeric_limits<double>::quiet_NaN();
@@ -99,10 +106,12 @@ struct Analysis {
     // their 95% confidence intervals.
     std::vector<ParamRow> parameter_rows() const;
     // Version 4's quantities derived from the fit, with SDs from the
-    // parameters' covariance: kcat (and kcat/Km) once the enzyme's
-    // concentration is given; for the Arrhenius equation, the activation
-    // enthalpy and Q10, and with the enzyme's concentration the activation
-    // entropy and free energy.
+    // parameters' covariance (delta method): kcat (and kcat/Km) once the
+    // enzyme's concentration is given; Ki from an I50 (Cheng-Prusoff) given
+    // the assays' [S] and Km; tight binding's IC50, the pH optimum, kinact/KI
+    // and each progress curve's initial rate; for the Arrhenius equation, the
+    // activation enthalpy and Q10, and with the enzyme's concentration the
+    // activation entropy and free energy.
     std::vector<ParamRow> derived_quantities() const;
     // Title of the result block, e.g. "MARQUARDT-LEVENBERG minimization".
     std::string method_title() const;
@@ -117,11 +126,14 @@ struct Analysis {
     std::vector<BoundHit> parameters_at_bounds() const;
 };
 
+// Either an analysis, or the reason there is none.
 struct AnalysisOutcome {
     std::optional<Analysis> analysis;
     std::string error;
 };
 
+// Validates the data and settings, fits (from several starts for version 4's
+// equations from m on), and fills in every statistic.
 AnalysisOutcome analyse(const AnalysisRequest& request);
 
 // Rival equations fitted to the same data, with the same weights: how well
@@ -131,6 +143,8 @@ AnalysisOutcome analyse(const AnalysisRequest& request);
 struct EquationComparison {
     struct FTest {
         ModelId against;
+        // F = ((SSspecial - SSgeneral) / dfn) / (SSgeneral / dfd): dfn is the
+        // general equation's extra free constants, dfd its residual dof.
         double f = 0.0, p = 1.0;
         int dfn = 0, dfd = 0;
         // The special case is on the edge of the general equation's range
@@ -141,9 +155,11 @@ struct EquationComparison {
         ModelId model;
         std::optional<Analysis> analysis;  // none if the fit failed
         std::string error;
+        // AICc less the best's, and exp(-delta/2) normalised over the rows
+        // that have an AICc; NaN for the others.
         double deltaAicc = std::numeric_limits<double>::quiet_NaN();
         double akaikeWeight = std::numeric_limits<double>::quiet_NaN();
-        std::vector<FTest> tests;
+        std::vector<FTest> tests;  // against each more general rival that was fitted
     };
     std::vector<Row> rows;  // best (lowest AICc) first; failed fits last
 };
@@ -161,11 +177,15 @@ std::optional<ModelId> special_case_at_bound(ModelId model, int param, bool uppe
 // Valid points sorted by x then y.
 std::vector<Point> clean_data(const std::vector<Point>& data);
 
+// Parameters not fixed; settings missing from `params` count as free.
 int free_param_count(ModelId model, const std::vector<ParamSetting>& params);
 
 // v3.51 warned when #points <= #free parameters + 1.
 bool too_few_points(ModelId model, const std::vector<ParamSetting>& params, size_t points);
 
+// The report's equation line in v3.51's wording: the equation's short name
+// with its Vmax/vmin/v0 status, then the half-saturation constant, Ksi or h
+// when fixed. Other version 4 constants are not listed.
 std::string model_description(ModelId model, const std::vector<ParamSetting>& params);
 
 // "%g"-style number formatting used throughout the reports.

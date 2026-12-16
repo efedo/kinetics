@@ -22,9 +22,12 @@ SIZE = 512                      # the design's coordinate space
 TOP, BOTTOM = "#3b82f6", "#0d9488"  # gradient, top left to bottom right
 X0, X1, Y0, VMAX_Y = 136, 404, 392, 156  # axes: origin (X0, Y0), plateau line
 
+# The curve's height at s (0 to 10): Michaelis-Menten with Km 1.4, scaled so
+# that it would reach the plateau line at infinite s.
 def curve_y(s):
     return Y0 - 236.0 * s / (1.4 + s)
 
+# n segments of the curve from s = 0 to 10, in design coordinates.
 def curve_points(n=48):
     pts = []
     for i in range(n + 1):
@@ -69,6 +72,8 @@ def raster(px):
     k = 4 * px / SIZE
     big = 4 * px
     a, b = hex_rgb(TOP), hex_rgb(BOTTOM)
+    # The gradient runs corner to corner of the whole image, not of the tile
+    # (24 to 488) as in the SVG: close enough at these sizes.
     grad = Image.new("RGB", (big, big))
     gp = grad.load()
     for y in range(big):
@@ -88,6 +93,7 @@ def raster(px):
     for x, y in (axis[0], axis[-1]):
         r = AXIS_W * k / 2
         d.ellipse([x - r, y - r, x + r, y + r], fill=faint)
+    # Dashes of 22 and gaps of 18, as the SVG's stroke-dasharray.
     x = X0
     while x < X1:
         d.line([(x * k, VMAX_Y * k), (min(x + 22, X1) * k, VMAX_Y * k)], fill=(255, 255, 255, 128),
@@ -104,7 +110,7 @@ def raster(px):
     # Small sizes keep only the curve: the dots would blur into it.
     if px >= 32:
         for x, y in dot_centres():
-            t = (x + y - 48) / (2.0 * 464)  # the tile's colour here
+            t = (x + y - 48) / (2.0 * 464)  # the tile's colour here, by the SVG's gradient
             ring = tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
             rr = (DOT_R + HALO) * k
             d.ellipse([x * k - rr, y * k - rr, x * k + rr, y * k + rr], fill=ring)
@@ -151,7 +157,9 @@ def main():
     args = ap.parse_args()
     root = pathlib.Path(__file__).resolve().parent.parent
     (root / "web" / "icon.svg").write_text(svg(), encoding="utf-8", newline="\n")
-    # The favicon, inlined in the page so that it needs no file of its own.
+    # The favicon, inlined in the page so that it needs no file of its own. The
+    # old <link rel="icon"> line is replaced, after the <title> line; both must
+    # start their lines. Quotes become ' and #, <, > are percent-encoded.
     shell = root / "web" / "shell.html"
     uri = svg().strip().replace('"', "'").replace("#", "%23").replace("<", "%3C").replace(">", "%3E")
     link = f'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,{uri}">'

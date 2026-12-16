@@ -29,6 +29,7 @@ constexpr int kBlinkMs = 267;  // VGA: 16 frames on, 16 off at 60 Hz
 const std::string kBarLeft = " Kinetics 3.51 (classic interface)";
 const std::string kBarButton = std::string(" Modern interface (") + kSwitchKeyName + ") ";
 
+// One 9x16 character cell into ARGB pixels; pitch is in pixels. Glyph bit 8 is the left column.
 void draw_cell(uint32_t* px, int pitch, int col, int row, uint8_t ch, uint32_t fg, uint32_t bg) {
     const uint16_t* g = vga_glyph(ch);
     for (int y = 0; y < kCellH; ++y) {
@@ -53,6 +54,7 @@ uint8_t scan_code(SDL_Keycode k, SDL_Keymod mod) {
         case SDLK_DELETE: return key::DEL;
         default: break;
     }
+    // F1..F10: 0x3B.., Shift 0x54.., Ctrl 0x5E.., Alt 0x68.. (F11 and F12 are not passed on).
     if (k >= SDLK_F1 && k <= SDLK_F10) {
         const int i = static_cast<int>(k - SDLK_F1);
         if (mod & SDL_KMOD_ALT) return static_cast<uint8_t>(0x68 + i);
@@ -96,8 +98,11 @@ void Host::start(Session& session, SDL_Window* window) {
 }
 
 void Host::stop() {
+    // Text input was started for the program; the modern interface's fields start their own.
+    if (running_ && window_) SDL_StopTextInput(window_);
+    if (running_) flush_report_download();  // browser: reports an automatic analysis held back
     program_.reset();  // destroys the suspended program and its windows
-    running_ = false;
+    running_ = false;  // machine()'s waiter handles now dangle; pump() won't touch them until start() resets
 }
 
 void Host::inject_keys(std::string_view spec) {
@@ -145,8 +150,11 @@ void Host::inject_keys(std::string_view spec) {
 bool Host::take_switch_request() { return std::exchange(switchRequested_, false); }
 bool Host::take_quit_request() { return std::exchange(quitRequested_, false); }
 
-bool Host::wants_frames() const { return running_; }
+// While the program waits for a frame (a fit's progress, delay()), not merely for a key.
+bool Host::wants_frames() const { return running_ && static_cast<bool>(machine().frameWaiter); }
 
+// Runs the program as far as the queued input takes it, then shows an error
+// it raised, or handles its end. Never called from inside the program.
 void Host::pump() {
     if (!running_) return;
     auto& m = machine();
@@ -161,7 +169,8 @@ void Host::pump() {
 }
 
 void Host::show_fatal_error() {
-    // The original printed these errors and exited to DOS.
+    // The original printed these errors and exited to DOS. The program stays
+    // suspended (pump() no longer resumes it) until a key restarts it.
     fatal_ = true;
     textattr(0x07);
     window(1, 1, 80, 25);
@@ -187,7 +196,15 @@ void Host::handle_event(const SDL_Event& event) {
                 start(*session_, window_);
                 return;
             }
-            if ((mod & SDL_KMOD_ALT) && k >= SDLK_A && k <= SDLK_Z) {
+            // Keys that have codes of their own; printable text comes as
+            // SDL_EVENT_TEXT_INPUT. SDL keycodes for letters are lower case
+            // and unaffected by modifiers. Either Alt key counts as Alt, but
+            // not AltGr (Right Alt with Ctrl on Windows, Mode elsewhere),
+            // which types characters such as @ on German keyboards: AltGr+Q
+            // must not be Alt+Q, which quits.
+            const bool altGr = ((mod & SDL_KMOD_RALT) && (mod & SDL_KMOD_CTRL)) || (mod & SDL_KMOD_MODE);
+            const bool letter = k >= SDLK_A && k <= SDLK_Z;
+            if (!altGr && (mod & SDL_KMOD_ALT) && letter) {
                 m.push_special(key::kAlt[k - SDLK_A]);
             } else if (const uint8_t sc = scan_code(k, mod)) {
                 m.push_special(sc);
@@ -199,7 +216,7 @@ void Host::handle_event(const SDL_Event& event) {
                 m.push_key(key::BKSPACE);
             } else if (k == SDLK_TAB) {
                 m.push_key(key::TAB);
-            } else if ((mod & SDL_KMOD_CTRL) && k >= SDLK_A && k <= SDLK_Z) {
+            } else if (!altGr && (mod & SDL_KMOD_CTRL) && letter) {
                 m.push_key(static_cast<uint8_t>(k - SDLK_A + 1));
             }
             break;
@@ -207,11 +224,13 @@ void Host::handle_event(const SDL_Event& event) {
         case SDL_EVENT_TEXT_INPUT: {
             if (fatal_) return;
             const SDL_Keymod mod = SDL_GetModState();
-            if (mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL)) return;  // handled as key presses
+            const bool altGr = ((mod & SDL_KMOD_RALT) && (mod & SDL_KMOD_CTRL)) || (mod & SDL_KMOD_MODE);
+            if ((mod & (SDL_KMOD_ALT | SDL_KMOD_CTRL)) && !altGr) return;  // handled as key presses
             for (char c : cp437(event.text.text)) m.push_key(static_cast<uint8_t>(c));
             break;
         }
         case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+            // The bar's button, in the render coordinates draw() last used.
             if (!renderer_) return;
             SDL_Event e = event;
             SDL_ConvertEventToRenderCoordinates(renderer_, &e);
@@ -232,6 +251,7 @@ void Host::frame(SDL_Renderer* r) {
     draw(r);
 }
 
+// Creates the textures on first use (release() frees them) and draws the fixed bar.
 void Host::ensure_textures(SDL_Renderer* r) {
     if (textTex_) return;
     textTex_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, kTextW, kTextH);
@@ -283,11 +303,13 @@ void Host::draw(SDL_Renderer* r) {
                 for (int col = 0; col < kCols; ++col) {
                     const uint8_t ch = m.vram[(row * kCols + col) * 2];
                     const uint8_t at = m.vram[(row * kCols + col) * 2 + 1];
+                    // Attribute bit 7 blinks (VGA's default), so only 8 background colours.
                     const uint32_t bg = kPalette[(at >> 4) & 0x07];
                     const uint32_t fg = ((at & 0x80) && !blink) ? bg : kPalette[at & 0x0F];
                     draw_cell(px, pitch, col, row, ch, fg, bg);
                 }
-            // Hardware cursor (the program mostly hides it and draws its own).
+            // Hardware cursor (the program mostly hides it and draws its own):
+            // two scan lines near the cell's bottom, or the whole cell, in its colour.
             if (m.cursorType != _NOCURSOR && blink) {
                 const int col = m.winLeft + m.curX - 2, row = m.winTop + m.curY - 2;
                 if (col >= 0 && col < kCols && row >= 0 && row < kRows) {
@@ -318,6 +340,7 @@ void Host::draw(SDL_Renderer* r) {
     SDL_RenderTexture(r, m.graphics ? gfxTex_ : textTex_, nullptr, &screenRect);
     const SDL_FRect barRect{x0, y0 + H, W, B};
     SDL_RenderTexture(r, barTex_, nullptr, &barRect);
+    // Where the button is, for clicks (it ends one column short of the right edge).
     barTop_ = barRect.y;
     barBottom_ = barRect.y + barRect.h;
     const float cell = W / kCols;
@@ -326,6 +349,7 @@ void Host::draw(SDL_Renderer* r) {
     buttonRight_ = x0 + cell * static_cast<float>(kCols - 1);
 }
 
+// Beeps since the last frame make one beep. Audio is opened on the first beep, and only tried once.
 void Host::play_beeps() {
     auto& m = machine();
     if (m.pendingBeeps <= 0) return;
