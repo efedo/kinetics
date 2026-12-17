@@ -144,7 +144,7 @@ void App::draw_plot_controls() {
 
     // Display options, showing only those that apply to this plot. In a
     // narrow panel the buttons go onto the next line.
-    const float helpW = ImGui::CalcTextSize("(?)").x + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+    const float helpW = help_icon_size() + ImGui::GetStyle().ItemSpacing.x * 2.0f;
     const float displayW = ImGui::CalcTextSize("Display").x + ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.x * 2.0f;
     same_line_if_fits(displayW + helpW);
     bool changed = false;

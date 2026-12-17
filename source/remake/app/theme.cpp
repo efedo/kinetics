@@ -3,7 +3,10 @@
 #include "app/platform.hpp"
 
 #include <SDL3/SDL_video.h>
+#include <imgui_internal.h>  // the windows, for the overlays' shadows
 #include <implot.h>
+
+#include <cmath>
 
 namespace app {
 namespace {
@@ -15,6 +18,11 @@ constexpr ImVec4 rgb(unsigned v, float a = 1.0f) {
 }
 
 constexpr ImVec4 with_alpha(ImVec4 c, float a) { return ImVec4(c.x, c.y, c.z, a); }
+
+// a, moved a fraction t of the way to b (opaque).
+constexpr ImVec4 mix(ImVec4 a, ImVec4 b, float t) {
+    return ImVec4(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t, 1.0f);
+}
 
 // One colour scheme. The constants below are aggregate-initialised in this
 // member order.
@@ -215,6 +223,21 @@ const Scheme& resolve(ThemeChoice choice) {
     return SDL_GetSystemTheme() == SDL_SYSTEM_THEME_LIGHT ? *p.light : *p.dark;
 }
 
+// Overlays (menus, lists, tooltips, dialogs) are raised above the panels:
+// on a dark theme a lighter surface than the cards, as light is what raises a
+// surface in the dark; on a light theme white, set off by its shadow and border.
+ImVec4 overlay_surface(const Scheme& s) {
+    const bool cards = preset(g_style).m.cards;
+    const ImVec4 under = cards ? s.card : s.windowBg;
+    return s.dark ? mix(under, kWhite, 0.075f) : kWhite;
+}
+
+// Their outline: a mix of the text colour into the surface. On a dark theme it
+// has 3:1 contrast with the cards under it (WCAG's figure for a component's
+// edge); on a light one a firmer line than before, with the shadow doing most
+// of the work, as a 3:1 grey line would look heavy.
+ImVec4 overlay_border(const Scheme& s) { return mix(overlay_surface(s), s.p.text, 0.32f); }
+
 void set_imgui_colours(const Scheme& s) {
     ImVec4* c = ImGui::GetStyle().Colors;
     const ImVec4 none(0.0f, 0.0f, 0.0f, 0.0f);
@@ -225,7 +248,8 @@ void set_imgui_colours(const Scheme& s) {
     c[ImGuiCol_TextDisabled] = p.textDim;
     c[ImGuiCol_WindowBg] = s.windowBg;
     c[ImGuiCol_ChildBg] = none;
-    c[ImGuiCol_PopupBg] = s.popupBg;
+    // Menus, lists, tooltips and dialogs sit above the panels (overlay_surface).
+    c[ImGuiCol_PopupBg] = overlay_surface(s);
     c[ImGuiCol_Border] = cards ? s.frameBorder : s.border;
     c[ImGuiCol_BorderShadow] = none;
 
@@ -245,9 +269,11 @@ void set_imgui_colours(const Scheme& s) {
     c[ImGuiCol_InputTextCursor] = p.text;
     c[ImGuiCol_TextSelectedBg] = with_alpha(p.accent, s.dark ? 0.35f : 0.25f);
 
-    c[ImGuiCol_TitleBg] = s.menuBg;
-    c[ImGuiCol_TitleBgActive] = s.titleBgActive;
-    c[ImGuiCol_TitleBgCollapsed] = s.menuBg;
+    // Title bars (dialogs, the help window) are part of the overlay's surface,
+    // the title a heading on it rather than a bar of another colour.
+    c[ImGuiCol_TitleBg] = overlay_surface(s);
+    c[ImGuiCol_TitleBgActive] = overlay_surface(s);
+    c[ImGuiCol_TitleBgCollapsed] = overlay_surface(s);
     c[ImGuiCol_MenuBarBg] = s.menuBg;
 
     // The scroll bar: a slider of the dim text colour, which stands out from
@@ -262,8 +288,10 @@ void set_imgui_colours(const Scheme& s) {
     c[ImGuiCol_ButtonHovered] = s.controlHover;
     c[ImGuiCol_ButtonActive] = s.controlActive;
     c[ImGuiCol_Header] = s.control;
-    c[ImGuiCol_HeaderHovered] = s.controlHover;
-    c[ImGuiCol_HeaderActive] = s.controlActive;
+    // A menu item or list row under the mouse: a tint of the accent, which
+    // shows on the panels and on the lighter overlays alike.
+    c[ImGuiCol_HeaderHovered] = with_alpha(p.accent, s.dark ? 0.26f : 0.13f);
+    c[ImGuiCol_HeaderActive] = with_alpha(p.accent, s.dark ? 0.36f : 0.2f);
 
     c[ImGuiCol_Separator] = s.border;
     c[ImGuiCol_SeparatorHovered] = with_alpha(p.accent, 0.6f);
@@ -393,6 +421,37 @@ void apply_metrics() {
 
 }  // namespace
 
+void draw_overlay_shadows() {
+    // Each overlay's draw list takes rings around it, from its edge outwards,
+    // fading as they go: a soft shadow, a little deeper below than above. They
+    // lie outside the window, so drawing them after its contents covers none.
+    // Then its outline, over ImGui's own (which has the frames' colour).
+    const Scheme& s = *g_scheme;
+    const ImU32 outline = ImGui::GetColorU32(overlay_border(s));
+    const float base = s.dark ? 0.5f : 0.18f;  // the shadow's opacity at the edge
+    const int rings = static_cast<int>(std::lround(12.0f * g_scale));
+    ImGuiContext& g = *GImGui;
+    for (ImGuiWindow* w : g.Windows) {
+        if (!w->Active || w->Hidden || w->IsFallbackWindow) continue;
+        const bool overlay = (w->Flags & (ImGuiWindowFlags_Popup | ImGuiWindowFlags_Tooltip)) != 0 ||
+                             (!(w->Flags & ImGuiWindowFlags_ChildWindow) && !(w->Flags & ImGuiWindowFlags_NoTitleBar));
+        if (!overlay) continue;
+        ImDrawList* dl = w->DrawList;
+        const ImVec2 a = w->Pos, b = ImVec2(w->Pos.x + w->Size.x, w->Pos.y + w->Size.y);
+        const float r = w->WindowRounding;
+        dl->PushClipRectFullScreen();
+        for (int i = 1; i <= rings; ++i) {
+            const float t = static_cast<float>(i) / static_cast<float>(rings + 1);
+            const float alpha = base * (1.0f - t) * (1.0f - t);
+            const float d = static_cast<float>(i);
+            dl->AddRect(ImVec2(a.x - d, a.y - d * 0.5f), ImVec2(b.x + d, b.y + d * 1.5f),
+                        ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, alpha)), r + d, 0, 1.0f);
+        }
+        dl->AddRect(a, b, outline, r, 0, 1.0f);
+        dl->PopClipRect();
+    }
+}
+
 void init_style(float scale) {
     g_scale = scale;
     apply_metrics();
@@ -464,6 +523,19 @@ bool primary_button(const char* label, const ImVec2& size) {
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, s.accentFillActive);
     ImGui::PushStyleColor(ImGuiCol_Text, s.accentText);
     ImGui::PushStyleColor(ImGuiCol_Border, s.accentFill);
+    const bool pressed = ImGui::Button(label, size);
+    ImGui::PopStyleColor(5);
+    return pressed;
+}
+
+bool danger_button(const char* label, const ImVec2& size) {
+    const Scheme& s = *g_scheme;
+    const ImVec4 fill = s.dark ? mix(s.p.bad, kBlack, 0.25f) : s.p.bad;
+    ImGui::PushStyleColor(ImGuiCol_Button, fill);
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, mix(fill, kWhite, 0.12f));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, mix(fill, kBlack, 0.12f));
+    ImGui::PushStyleColor(ImGuiCol_Text, kWhite);
+    ImGui::PushStyleColor(ImGuiCol_Border, fill);
     const bool pressed = ImGui::Button(label, size);
     ImGui::PopStyleColor(5);
     return pressed;

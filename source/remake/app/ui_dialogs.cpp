@@ -34,6 +34,21 @@ bool close_button(const char* label = "OK") {
     return pressed;
 }
 
+// Dialog buttons share one width, enough for the longest label.
+float dialog_button_width(std::initializer_list<const char*> labels) {
+    float w = ImGui::GetFontSize() * 6.0f;
+    for (const char* l : labels) w = std::max(w, button_width(l));
+    return w;
+}
+
+// A dialog's row of n buttons of width w, at its right edge as desktop
+// dialogs place them, a little apart from the text above.
+void dialog_footer(int n, float w) {
+    ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.5f));
+    const float row = w * static_cast<float>(n) + ImGui::GetStyle().ItemSpacing.x * static_cast<float>(n - 1);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, ImGui::GetContentRegionAvail().x - row));
+}
+
 }  // namespace
 
 // The flags let code anywhere ask for a dialog; it is opened here, at the
@@ -63,11 +78,12 @@ void App::draw_dialogs() {
                            "fewer, the data cannot pin the curve down, so the fitted values mean little.",
                            k + 2);
         ImGui::PopTextWrapPos();
-        ImGui::Spacing();
-        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        const float w = dialog_button_width({"Cancel", "Fit anyway"});
+        dialog_footer(2, w);
+        if (ImGui::Button("Cancel", ImVec2(w, 0.0f))) ImGui::CloseCurrentPopup();
         ImGui::SetItemDefaultFocus();
         ImGui::SameLine();
-        if (ImGui::Button("Fit anyway")) {
+        if (primary_button("Fit anyway", ImVec2(w, 0.0f))) {
             ImGui::CloseCurrentPopup();
             // As many points as parameters still fit (with no SDs); fewer cannot.
             if (n >= static_cast<size_t>(k)) fit_now();
@@ -101,18 +117,20 @@ void App::draw_replace_dialog() {
                        n == 1 ? "its" : "their");
     ImGui::TextDisabled("To keep them, cancel and save the analysis first (File > Save analysis).");
     ImGui::PopTextWrapPos();
-    ImGui::Spacing();
-    if (ImGui::Button("Replace")) {
+    // Cancel first, and the default: replacing cannot be undone.
+    const float w = dialog_button_width({"Cancel", "Replace"});
+    dialog_footer(2, w);
+    if (close_button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+        pendingReplace_ = nullptr;
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::SameLine();
+    if (danger_button("Replace", ImVec2(w, 0.0f))) {
         // Moved out and cleared before it runs, so a replace it asks for in turn is kept.
         auto action = std::move(pendingReplace_);
         pendingReplace_ = nullptr;
         ImGui::CloseCurrentPopup();
         if (action) action();
-    }
-    ImGui::SameLine();
-    if (close_button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-        pendingReplace_ = nullptr;
-        ImGui::CloseCurrentPopup();
     }
     ImGui::EndPopup();
 }
@@ -121,7 +139,7 @@ void App::draw_report_options_dialog() {
     center_next_window();
     if (!ImGui::BeginPopupModal("Report options##modal", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
     draw_report_options_form();
-    ImGui::Separator();
+    dialog_footer(1, ImGui::GetFontSize() * 6.0f);
     if (close_button("Done") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         save_settings();
         ImGui::CloseCurrentPopup();
@@ -251,7 +269,7 @@ void App::draw_about_dialog() {
                         SDL_MINOR_VERSION, SDL_MICRO_VERSION, IMGUI_VERSION, IMPLOT_VERSION);
     if (kIsWeb) ImGui::TextDisabled("WebAssembly build. Preferences are kept in this browser's local storage.");
     else ImGui::TextDisabled("Preferences: %s", path_to_utf8(prefDir_ / "kinetics.ini").c_str());
-    ImGui::Spacing();
+    dialog_footer(1, ImGui::GetFontSize() * 6.0f);
     if (close_button() || ImGui::IsKeyPressed(ImGuiKey_Escape)) ImGui::CloseCurrentPopup();
     ImGui::EndPopup();
 }
@@ -317,7 +335,11 @@ void App::draw_help_window() {
     listW += ImGui::GetStyle().WindowPadding.x * 2.0f + ImGui::GetStyle().ScrollbarSize;
     ImGui::SetNextWindowSize(ImVec2(listW + fs * 40.0f, fs * 36.0f), ImGuiCond_FirstUseEver);
     center_next_window();
-    if (ImGui::Begin("Help", &showHelp_)) {
+    // On the overlays' surface, as its title bar is, rather than the canvas.
+    ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
+    const bool helpOpen = ImGui::Begin("Help", &showHelp_);
+    ImGui::PopStyleColor();
+    if (helpOpen) {
         if (ImGui::BeginChild("##topics", ImVec2(listW, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
             // In groups, as in the Help menu: a group's topics are indented
             // under its heading.

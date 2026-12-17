@@ -38,6 +38,10 @@ struct Palette {
 // ImPlot::CreateContext and before set_style and set_theme.
 void init_style(float scale);
 
+// Shadows and outlines for the overlays (menus, lists, tooltips, dialogs):
+// call after the frame's windows, before ImGui::Render().
+void draw_overlay_shadows();
+
 // Sets the colours. System, the default, follows the operating system's (or
 // browser's) light or dark setting.
 void set_theme(ThemeChoice choice);
@@ -69,6 +73,8 @@ std::optional<ThemeChoice> theme_from_name(std::string_view name);
 
 // A button filled with the accent colour, for the main action on a panel.
 bool primary_button(const char* label, const ImVec2& size = ImVec2(0.0f, 0.0f));
+// A button for an action that cannot be undone: filled in the error colour.
+bool danger_button(const char* label, const ImVec2& size = ImVec2(0.0f, 0.0f));
 
 // The fonts loaded at start-up (main.cpp). Any may be null; the default
 // font is then used.

@@ -8,6 +8,7 @@
 // in the same table; the top of the Data section says which run it is.
 
 #include <imgui.h>
+#include <imgui_internal.h>  // BeginMenuEx, for the dot beside the current equation's group
 #include <imgui_stdlib.h>
 
 #include <algorithm>
@@ -249,10 +250,16 @@ void App::section_fold_heading(Section s, const char* title, bool& open, bool fi
 }
 
 void App::draw_equation_menu() {
-    // The groups of the Equation section's list, each under its heading, with
-    // v3.51's menu letters (and version 4's after them) as the shortcuts.
+    // A submenu for each group of the Equation section's list (all 32 lines
+    // at once ran past the bottom of the window), named by the group's title
+    // up to any ':', with v3.51's menu letters (and version 4's after them)
+    // as the shortcuts. The current equation's group is marked with a dot.
+    const auto& current = kin::model_def(model_);
     for (const auto& g : kGroups) {
-        ImGui::SeparatorText(g.title);
+        std::string title = g.title;
+        if (const auto colon = title.find(':'); colon != std::string::npos) title.resize(colon);
+        const bool here = current.family == g.a || current.family == g.b;
+        if (!ImGui::BeginMenuEx(title.c_str(), here ? "\xE2\x80\xA2" : nullptr)) continue;
         for (const auto& info : kEquations) {
             const auto& m = kin::model_def(info.id);
             if (m.family != g.a && m.family != g.b) continue;
@@ -260,6 +267,7 @@ void App::draw_equation_menu() {
             if (ImGui::MenuItem(info.name, shortcut, m.id == model_) && m.id != model_) set_model(m.id);
             item_tooltip(info.useWhen);
         }
+        ImGui::EndMenu();
     }
 }
 

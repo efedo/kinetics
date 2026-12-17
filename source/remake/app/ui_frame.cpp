@@ -383,10 +383,29 @@ void App::draw_status_bar(float height) {
 }
 
 void App::help_link(HelpId id) {
-    const char* label = "(?)";
-    same_line_right(ImGui::CalcTextSize(label).x);
+    // A small circled "?" at the right of the line: quiet until the mouse is
+    // over it, then the accent, as a link is.
+    // Centred on the item it follows (a heading, a text line, a row of
+    // frames), and no taller, so the line keeps its height.
+    const float d = help_icon_size();
+    const float top = ImGui::GetItemRectMin().y;
+    const float h = std::max(ImGui::GetItemRectSize().y, ImGui::GetFontSize());
+    same_line_right(d);
     ImGui::PushID(static_cast<int>(id));
-    if (text_link(label)) open_help(id);
+    ImGui::SetCursorScreenPos(ImVec2(ImGui::GetCursorScreenPos().x, top));
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const bool clicked = ImGui::InvisibleButton("##help", ImVec2(d, h));
+    const bool hovered = ImGui::IsItemHovered();
+    if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const ImVec4 dim = palette().textDim;
+    const ImU32 ink = ImGui::GetColorU32(hovered ? palette().accent : ImVec4(dim.x, dim.y, dim.z, 0.9f));
+    const ImVec2 c(std::round(p.x + d * 0.5f), std::round(p.y + h * 0.5f));
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddCircle(c, d * 0.5f - 1.0f, ink, 0, std::max(1.0f, std::round(d * 0.08f)));
+    const float fsz = ImGui::GetFontSize() * 0.78f;
+    const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fsz, FLT_MAX, 0.0f, "?");
+    dl->AddText(ImGui::GetFont(), fsz, ImVec2(std::round(c.x - ts.x * 0.5f), std::round(c.y - ts.y * 0.5f)), ink, "?");
+    if (clicked) open_help(id);
     item_tooltip(std::string("Help: ") + help_topics()[static_cast<size_t>(id)].title);
     ImGui::PopID();
 }
@@ -454,11 +473,12 @@ void App::draw_menu_bar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Edit")) {
+        // (Alt+T goes to the Equation section's list; a tooltip here would
+        // sit over the items below.)
         if (ImGui::BeginMenu("Equation", true)) {
             draw_equation_menu();
             ImGui::EndMenu();
         }
-        ImGui::SetItemTooltip("Alt+T");
         if (ImGui::MenuItem("Enter/edit data", "Alt+D")) focusTable_ = true;
         if (ImGui::MenuItem("Add a run")) add_run();
         ImGui::Separator();
@@ -567,10 +587,7 @@ void App::draw_menu_bar() {
         // The topics in groups, as in the help window's list.
         const auto topics = help_topics();
         for (const auto& entry : help_contents()) {
-            if (entry.group) {
-                if (*entry.group) ImGui::SeparatorText(entry.group);
-                else ImGui::Separator();
-            }
+            if (entry.group) menu_section(entry.group);
             const auto i = static_cast<size_t>(entry.id);
             if (ImGui::MenuItem(topics[i].title, entry.id == HelpId::GettingStarted ? "Alt+H / F1" : nullptr))
                 open_help(entry.id);

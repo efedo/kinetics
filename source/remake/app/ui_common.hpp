@@ -161,10 +161,13 @@ inline bool foldable_heading(const char* title, bool& open, bool first = false) 
     if (hovered)
         dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), ImGui::GetColorU32(ImGuiCol_ButtonHovered),
                           st.FrameRounding);
-    // The underline, across the panel just below the heading's line.
-    const ImVec4 a = palette().accent;
+    // The underline, across the panel just below the heading's line: a
+    // neutral rule, the accent only under the mouse (the accent is kept for
+    // what can be acted on: Fit, the selected tab, links).
+    const ImVec4 a = palette().accent, d = palette().textDim;
     const float lineY = std::round(p.y + h + st.ItemSpacing.y * 0.5f);
-    dl->AddLine(ImVec2(p.x, lineY), ImVec2(right, lineY), ImGui::GetColorU32(ImVec4(a.x, a.y, a.z, 0.6f)), 2.0f);
+    dl->AddLine(ImVec2(p.x, lineY), ImVec2(right, lineY),
+                ImGui::GetColorU32(hovered ? ImVec4(a.x, a.y, a.z, 0.7f) : ImVec4(d.x, d.y, d.z, 0.35f)), 1.0f);
     // The arrow: pointing down when open, right when folded.
     const ImU32 arrow = ImGui::GetColorU32(hovered ? palette().accent : ImGui::GetStyleColorVec4(ImGuiCol_Text));
     const float r = fs * 0.36f;
@@ -221,6 +224,20 @@ inline void same_line_if_fits(float width) {
 inline float button_width(const char* label) {
     return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
 }
+
+// A group in a menu: a line, then its label (if any) small and dim, as a
+// heading rather than an item. Quieter than ImGui's SeparatorText, which runs
+// a line through the label.
+inline void menu_section(const char* label) {
+    ImGui::Separator();
+    if (!label || !*label) return;
+    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.86f);
+    ImGui::TextDisabled("%s", label);
+    ImGui::PopFont();
+}
+
+// The width of the help icon (App::help_link), a circle the height of a capital.
+inline float help_icon_size() { return std::round(ImGui::GetFontSize() * 1.05f); }
 
 // What File > Import data (and the Data section's Open) reads.
 inline constexpr const char* kImportDataTip =

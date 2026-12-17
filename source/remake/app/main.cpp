@@ -311,6 +311,7 @@ bool iterate(Context& c, bool mayWait) {
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         if (!c.app.frame()) running = false;
+        app::draw_overlay_shadows();
         ImGui::Render();
 
         SDL_SetRenderScale(c.renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
