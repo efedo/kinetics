@@ -250,7 +250,11 @@ void set_imgui_colours(const Scheme& s) {
     c[ImGuiCol_ChildBg] = none;
     // Menus, lists, tooltips and dialogs sit above the panels (overlay_surface).
     c[ImGuiCol_PopupBg] = overlay_surface(s);
-    c[ImGuiCol_Border] = cards ? s.frameBorder : s.border;
+    // Frames' outlines. On a dark theme with cards a button's fill is barely
+    // lighter than the card (1.1:1), so its outline is what shows it is a
+    // button: a mix of the text colour into the card, about 2.3:1 against it
+    // (was 1.4:1), short of the overlays' 3:1 so as not to compete with them.
+    c[ImGuiCol_Border] = !cards ? s.border : s.dark ? mix(s.card, p.text, 0.28f) : s.frameBorder;
     c[ImGuiCol_BorderShadow] = none;
 
     c[ImGuiCol_FrameBg] = s.frame;
@@ -417,6 +421,26 @@ void apply_metrics() {
     s.FontScaleMain = fontMain;
     s.FontSizeBase = fontBase;
     cur = s;
+
+    // ImPlot's paddings and lengths, scaled as ImGui's are. Line widths are
+    // kept, as ImGui keeps its borders'. (Markers and curves are sized in
+    // ui_plot.cpp, where they also follow the text size.)
+    ImPlotStyle& ps = ImPlot::GetStyle();
+    const ImPlotStyle d;
+    auto sc = [](ImVec2 v) { return ImVec2(std::round(v.x * g_scale), std::round(v.y * g_scale)); };
+    ps.PlotDefaultSize = sc(d.PlotDefaultSize);
+    ps.PlotMinSize = sc(d.PlotMinSize);
+    ps.MajorTickLen = sc(d.MajorTickLen);
+    ps.MinorTickLen = sc(d.MinorTickLen);
+    ps.PlotPadding = sc(d.PlotPadding);
+    ps.LabelPadding = sc(d.LabelPadding);
+    ps.LegendPadding = sc(d.LegendPadding);
+    ps.LegendInnerPadding = sc(d.LegendInnerPadding);
+    ps.LegendSpacing = sc(d.LegendSpacing);
+    ps.MousePosPadding = sc(d.MousePosPadding);
+    ps.AnnotationPadding = sc(d.AnnotationPadding);
+    ps.DigitalPadding = std::round(d.DigitalPadding * g_scale);
+    ps.DigitalSpacing = std::round(d.DigitalSpacing * g_scale);
 }
 
 }  // namespace

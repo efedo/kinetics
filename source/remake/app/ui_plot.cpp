@@ -75,10 +75,135 @@ ImVec4 level_colour(size_t n, float fade) {
     return c;
 }
 
+// A size on the graph given in pixels at 96 dpi and 100% text, scaled for the
+// display and View > Text size, as the text beside it is.
+float px(float v) {
+    const ImGuiStyle& s = ImGui::GetStyle();
+    return v * s.FontScaleDpi * s.FontScaleMain;
+}
+
 // A ring around the point at (x, y), in plot coordinates.
 void ring(double x, double y) {
     ImPlot::GetPlotDrawList()->AddCircle(ImPlot::PlotToPixels(x, y), ImGui::GetFontSize() * 0.55f,
-                                         ImGui::GetColorU32(palette().accent), 0, 2.0f);
+                                         ImGui::GetColorU32(palette().accent), 0, px(2.0f));
+}
+
+constexpr float kMarker = 4.5f;  // the data points' radius, in px() units
+
+// Whether the segment ab meets the rectangle [lo, hi] (Liang-Barsky).
+bool segment_meets_rect(ImVec2 a, ImVec2 b, ImVec2 lo, ImVec2 hi) {
+    const float d[4] = {a.x - b.x, b.x - a.x, a.y - b.y, b.y - a.y};
+    const float q[4] = {a.x - lo.x, hi.x - a.x, a.y - lo.y, hi.y - a.y};
+    float t0 = 0.0f, t1 = 1.0f;
+    for (int k = 0; k < 4; ++k) {
+        if (d[k] == 0.0f) {
+            if (q[k] < 0.0f) return false;  // parallel to this edge and outside it
+            continue;
+        }
+        const float t = q[k] / d[k];
+        if (d[k] < 0.0f) t0 = std::max(t0, t);
+        else t1 = std::min(t1, t);
+        if (t0 > t1) return false;
+    }
+    return true;
+}
+
+// Whether the circle at c of radius r meets the rectangle [lo, hi].
+bool circle_meets_rect(ImVec2 c, float r, ImVec2 lo, ImVec2 hi) {
+    const float dx = c.x - std::clamp(c.x, lo.x, hi.x), dy = c.y - std::clamp(c.y, lo.y, hi.y);
+    return dx * dx + dy * dy < r * r;
+}
+
+// Each point's number beside it, where it can be read: on the side away from
+// the curve (across the curve's direction there) if that is clear, else at
+// the next clear one of eight places around the point. A number is left out
+// where none is clear of the other numbers, the points (and `others`, such as
+// the Calculate box's cross), the curves and the plot's edges. Above
+// kMaxNumbered points they could not be read, and are not drawn. Call between
+// BeginPlot and EndPlot, after the curves and points are plotted.
+void number_points(const kin::PlotData& pd, const std::vector<ImVec2>& others, ImU32 colour) {
+    constexpr size_t kMaxNumbered = 100;
+    const size_t n = std::min(pd.px.size(), pd.labels.size());
+    if (n == 0 || n > kMaxNumbered) return;
+    const ImVec2 lo = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    const ImVec2 hi(lo.x + size.x, lo.y + size.y);
+
+    std::vector<ImVec2> pts(n);
+    std::vector<bool> finite(n, false), shown(n, false);
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(pd.px[i]) || !std::isfinite(pd.py[i])) continue;
+        pts[i] = ImPlot::PlotToPixels(pd.px[i], pd.py[i]);
+        finite[i] = true;
+        shown[i] = pts[i].x >= lo.x && pts[i].x <= hi.x && pts[i].y >= lo.y && pts[i].y <= hi.y;
+    }
+    // The curves as pixel segments (NaN breaks a curve).
+    std::vector<std::pair<ImVec2, ImVec2>> segs;
+    auto add_curve = [&](const std::vector<double>& xs, const std::vector<double>& ys) {
+        for (size_t k = 1; k < xs.size() && k < ys.size(); ++k)
+            if (std::isfinite(xs[k - 1]) && std::isfinite(ys[k - 1]) && std::isfinite(xs[k]) && std::isfinite(ys[k]))
+                segs.emplace_back(ImPlot::PlotToPixels(xs[k - 1], ys[k - 1]), ImPlot::PlotToPixels(xs[k], ys[k]));
+    };
+    add_curve(pd.cx, pd.cy);
+    for (const auto& c : pd.curves) add_curve(c.x, c.y);
+
+    const float marker = px(kMarker), gap = px(2.0f);
+    std::vector<std::pair<ImVec2, ImVec2>> placed;  // the numbers drawn, as rectangles
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    ImPlot::PushPlotClipRect();
+    for (size_t i = 0; i < n; ++i) {
+        if (!shown[i]) continue;
+        const ImVec2 p = pts[i];
+        // Away from the nearest curve segment: across its direction, on the
+        // point's side; up when the point is on the curve; up and to the
+        // right with no curve.
+        ImVec2 away(0.7071f, -0.7071f);
+        float best = FLT_MAX;
+        for (const auto& [a, b] : segs) {
+            const ImVec2 ab(b.x - a.x, b.y - a.y);
+            const float len2 = ab.x * ab.x + ab.y * ab.y;
+            if (!(len2 > 0.0f)) continue;
+            const float t = std::clamp(((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2, 0.0f, 1.0f);
+            const ImVec2 q(a.x + ab.x * t, a.y + ab.y * t);
+            const float d2 = (p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y);
+            if (d2 >= best) continue;
+            best = d2;
+            const float len = std::sqrt(len2);
+            ImVec2 nrm(-ab.y / len, ab.x / len);
+            const float side = (p.x - q.x) * nrm.x + (p.y - q.y) * nrm.y;
+            if (side < -0.5f || (side <= 0.5f && nrm.y > 0.0f)) nrm = ImVec2(-nrm.x, -nrm.y);
+            away = nrm;
+        }
+        char text[16];
+        std::snprintf(text, sizeof text, "%d", pd.labels[i]);
+        const ImVec2 ts = ImGui::CalcTextSize(text);
+        // The eight places, nearest the preferred direction first.
+        constexpr float kTurns[] = {0.0f, 45.0f, -45.0f, 90.0f, -90.0f, 135.0f, -135.0f, 180.0f};
+        for (float deg : kTurns) {
+            const float rad = deg * 3.14159265f / 180.0f, c = std::cos(rad), s = std::sin(rad);
+            const ImVec2 u(away.x * c - away.y * s, away.x * s + away.y * c);
+            // Far enough along u that the text's box clears the marker.
+            const float dist = marker + gap + std::fabs(u.x) * ts.x * 0.5f + std::fabs(u.y) * ts.y * 0.5f;
+            const ImVec2 mid(p.x + u.x * dist, p.y + u.y * dist);
+            const ImVec2 a(std::round(mid.x - ts.x * 0.5f), std::round(mid.y - ts.y * 0.5f));
+            const ImVec2 b(a.x + ts.x, a.y + ts.y);
+            if (a.x < lo.x || b.x > hi.x || a.y < lo.y || b.y > hi.y) continue;
+            const ImVec2 ga(a.x - gap, a.y - gap), gb(b.x + gap, b.y + gap);  // with a margin
+            bool clear = true;
+            for (const auto& [pa, pb] : placed)
+                if (ga.x < pb.x && gb.x > pa.x && ga.y < pb.y && gb.y > pa.y) clear = false;
+            for (size_t k = 0; clear && k < n; ++k)
+                if (k != i && finite[k] && circle_meets_rect(pts[k], marker, ga, gb)) clear = false;
+            for (size_t k = 0; clear && k < others.size(); ++k)
+                if (circle_meets_rect(others[k], marker * 1.6f, ga, gb)) clear = false;
+            for (size_t k = 0; clear && k < segs.size(); ++k)
+                if (segment_meets_rect(segs[k].first, segs[k].second, ga, gb)) clear = false;
+            if (!clear) continue;
+            dl->AddText(a, colour, text);
+            placed.emplace_back(a, b);
+            break;
+        }
+    }
+    ImPlot::PopPlotClipRect();
 }
 
 }  // namespace
@@ -250,13 +375,13 @@ void App::draw_plot(const ImVec2& size) {
         if (!pd.cx.empty()) {
             ImPlotSpec curve;
             curve.LineColor = faded(palette().accent);
-            curve.LineWeight = 2.0f;
+            curve.LineWeight = px(2.0f);
             ImPlot::PlotLine("Fitted curve", pd.cx.data(), pd.cy.data(), static_cast<int>(pd.cx.size()), curve);
         }
 
         ImPlotSpec pts;
         pts.Marker = ImPlotMarker_Circle;
-        pts.MarkerSize = 4.5f;
+        pts.MarkerSize = px(kMarker);
         pts.LineColor = faded(palette().text);
         pts.MarkerFillColor = faded(palette().text);
         if (!levels) {
@@ -281,7 +406,7 @@ void App::draw_plot(const ImVec2& size) {
                     if (c.z == zs[n]) {
                         ImPlotSpec line;
                         line.LineColor = col;
-                        line.LineWeight = 2.0f;
+                        line.LineWeight = px(2.0f);
                         ImPlot::PlotLine(name.c_str(), c.x.data(), c.y.data(), static_cast<int>(c.x.size()), line);
                     }
                 pts.LineColor = col;
@@ -290,37 +415,29 @@ void App::draw_plot(const ImVec2& size) {
             }
         }
 
-        if (numberPoints_) {
-            // Dim numbers: PlotText draws in ImPlotCol_InlayText and ignores the spec's colours.
-            ImPlot::PushStyleColor(ImPlotCol_InlayText, faded(palette().textDim));
-            for (size_t i = 0; i < pd.px.size(); ++i) {
-                if (!std::isfinite(pd.px[i]) || !std::isfinite(pd.py[i])) continue;
-                char buf[16];
-                std::snprintf(buf, sizeof buf, "%d", pd.labels[i]);
-                ImPlot::PlotText(buf, pd.px[i], pd.py[i], ImVec2(9.0f, -9.0f));
-            }
-            ImPlot::PopStyleColor();
-        }
-
         if (interceptMeaningful && plotOptions_.extendToXIntercept && pd.xIntercept) {
-            ImPlot::Annotation(*pd.xIntercept, 0.0, faded(palette().accent), ImVec2(0, 18), true,
+            ImPlot::Annotation(*pd.xIntercept, 0.0, faded(palette().accent), ImVec2(0, px(18.0f)), true,
                                "X = %s", kin::fmt_g(*pd.xIntercept, 4).c_str());
         }
 
         // The Calculate box's point: a cross of its answer's colour on the curve.
+        std::vector<ImVec2> crossAt;  // in pixels, for the point numbers to keep clear of
         if (calculated) {
             const auto [X, Y] = kin::plot_coordinates(a, plotType_, calculated->first, calculated->second);
             if (std::isfinite(X) && std::isfinite(Y)) {
                 ImPlotSpec cross;
                 cross.Marker = ImPlotMarker_Cross;
-                cross.MarkerSize = 7.0f;
-                cross.LineWeight = 2.5f;
+                cross.MarkerSize = px(7.0f);
+                cross.LineWeight = px(2.5f);
                 cross.LineColor = faded(prediction_colour());
                 cross.Flags = ImPlotItemFlags_NoFit;
                 const double xs[1] = {X}, ys[1] = {Y};
                 ImPlot::PlotScatter("##calculated", xs, ys, 1, cross);
+                crossAt.push_back(ImPlot::PlotToPixels(X, Y));
             }
         }
+
+        if (numberPoints_) number_points(pd, crossAt, ImGui::GetColorU32(faded(palette().textDim)));
 
         // The point under the mouse: its exact values, and its row in the
         // data table highlighted.
@@ -357,7 +474,7 @@ void App::draw_plot(const ImVec2& size) {
         }
         ImPlotSpec pts;
         pts.Marker = ImPlotMarker_Circle;
-        pts.MarkerSize = 4.0f;
+        pts.MarkerSize = px(4.0f);
         pts.LineColor = faded(palette().text);
         pts.MarkerFillColor = faded(palette().text);
         if (a.z.empty()) {

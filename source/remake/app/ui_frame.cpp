@@ -464,7 +464,8 @@ void App::draw_menu_bar() {
         ImGui::Separator();
         // The report's options and Copy are on the Report tab (Alt+O).
         if (ImGui::MenuItem("Write report", "Alt+P", false, haveReport)) write_report();
-        ImGui::SetItemTooltip("Add the report of every fitted run to the report file. Its options are on the "
+        ImGui::SetItemTooltip("%s%s", haveReport ? "" : "After a fit (F5). ",
+                              "Add the report of every fitted run to the report file. Its options are on the "
                               "Report tab (Alt+O).");
         if (!kIsWeb) {  // a browser tab is closed by the browser
             ImGui::Separator();
@@ -507,14 +508,18 @@ void App::draw_menu_bar() {
         // To find X, type a Y: each puts the cursor in the Calculate box's
         // field for the value given.
         const bool calcBox = haveFit && !kin::uses_level(analysis_->model());  // runs fitted together have none
+        const char* noCalc = !haveFit ? "After this run is fitted (F5)"
+                                      : "Not for runs fitted together: each level has a curve of its own";
         if (ImGui::MenuItem(("Find " + xName + " for a given " + yName + "...").c_str(), "Alt+X", false, calcBox)) {
             requestedTab_ = Tab::Results;
             focusCalcY_ = true;
         }
+        why_disabled(calcBox, noCalc);
         if (ImGui::MenuItem(("Find " + yName + " for a given " + xName + "...").c_str(), "Alt+Y", false, calcBox)) {
             requestedTab_ = Tab::Results;
             focusCalcX_ = true;
         }
+        why_disabled(calcBox, noCalc);
         ImGui::Separator();
         ImGui::TextDisabled("Initial estimates");
         if (ImGui::MenuItem("Automatic", nullptr, guess_ == kin::GuessMode::Automatic)) {
@@ -542,15 +547,22 @@ void App::draw_menu_bar() {
         // started comes back from here once closed.
         if (ImGui::MenuItem("Getting started")) select_tab(Tab::GettingStarted);
         if (ImGui::MenuItem("Runs", "Alt+W")) requestedTab_ = Tab::Runs;
+        // Greyed out until there is something to show, with a tooltip saying so.
         if (ImGui::MenuItem("Results", "Alt+L", false, haveReport)) requestedTab_ = Tab::Results;
+        why_disabled(haveReport, "After a fit (F5)");
         if (ImGui::MenuItem("Graph", "Alt+G", false, haveFit)) show_window("graph");
+        why_disabled(haveFit, "After this run is fitted (F5)");
         if (ImGui::MenuItem("Residuals", "Alt+I", false, haveFit)) show_window("residuals");
+        why_disabled(haveFit, "After this run is fitted (F5)");
         if (ImGui::MenuItem("Report", nullptr, false, haveReport)) requestedTab_ = Tab::Report;
+        why_disabled(haveReport, "After a fit (F5)");
         ImGui::Separator();
         if (ImGui::MenuItem("Classic interface (v3.51)", "Ctrl+F12")) classicRequested_ = true;
         if (ImGui::BeginMenu("Text size")) {
             if (ImGui::MenuItem("Larger", "Ctrl+=", false, textScale_ < kTextScales.back())) step_text_scale(+1);
+            why_disabled(textScale_ < kTextScales.back(), "The text is at its largest");
             if (ImGui::MenuItem("Smaller", "Ctrl+-", false, textScale_ > kTextScales.front())) step_text_scale(-1);
+            why_disabled(textScale_ > kTextScales.front(), "The text is at its smallest");
             ImGui::Separator();
             for (int pct : kTextScales) {
                 const std::string label = std::to_string(pct) + "%";

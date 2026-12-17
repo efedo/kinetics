@@ -73,6 +73,12 @@ inline void item_tooltip(const char* text) {
 
 inline void item_tooltip(const std::string& text) { item_tooltip(text.c_str()); }
 
+// After an item that may be greyed out: while it is, a tooltip saying why.
+// (ImGui's tooltips show over disabled items too.)
+inline void why_disabled(bool enabled, const char* why) {
+    if (!enabled) ImGui::SetItemTooltip("%s", why);
+}
+
 // A short warning in amber, wrapped to the available width, with any
 // explanation in a tooltip.
 inline void warning_text(const char* text, const std::string& tooltip) {
