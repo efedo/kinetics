@@ -24,7 +24,7 @@
 //   assay km = 2
 //   level name = [I]
 //
-// and, under a run, the second concentration it was measured at:
+// Each run may also include the second concentration it was measured at.
 //
 //   run = WT
 //   level = 5
@@ -35,12 +35,16 @@
 //   1, 1.464
 //   ...
 //
+// Fixed v0 and A0 parameters record "mean at zero = 0" (entered value)
+// or "mean at zero = 1" (use zero measurements when available). Without
+// the field, older v0 files use the mean and A0 keeps the entered value.
+//
 // The equation is v3.51's menu letter; method and estimates use the
 // numbers of kinetics.ini. Numbers are written with 17 significant digits,
 // so that they read back exactly. A point's empty cell is left empty.
 //
-// A file is format 2 when an older version would fit it differently: with
-// an equation added in version 4 (letters l to x) or with weights. Older
+// A file is format 2 with an equation added in version 4 (letters l to x)
+// or with weights. Older
 // versions refuse format 2 rather than ignore what they don't know. With
 // v3.51's equations the enzyme's concentration and the assay's only add
 // derived quantities, and the runs' second concentrations are not used, so
@@ -78,14 +82,16 @@ struct Project {
 };
 
 std::string format_project(const Project& project);
+// Recognise the title before parsing, even if a newer version wrote the file.
+bool has_project_signature(std::string_view text);
 
 struct ProjectParse {
     std::optional<Project> project;
     std::string error;
 };
-// Settings missing from the file keep their defaults; parameters that do
-// not match the equation are replaced by its defaults. A file without runs
-// gets one empty run.
+// Missing settings keep their defaults. Invalid settings and parameter
+// lists that do not match the equation give a line number and stop loading.
+// A file without runs gets one empty run.
 ProjectParse parse_project(std::string_view text);
 
 }  // namespace kin

@@ -91,21 +91,11 @@ Task<void> show_error(const std::string& msg) {
     scr.restore_previous_screen();
 }
 
-// The data to fit: val[1..2][1..num_vals]. The session's table holds the
-// same numbers as doubles (these globals are floats, as in v3.51); when it
-// is the same data, fit its values, so that both interfaces give the same
-// result to the last digit.
+// The classic grid and the session both store observations as doubles.
 std::vector<kin::Point> fit_data() {
     std::vector<kin::Point> pts;
     for (int i = 1; i <= num_vals; i++) pts.push_back({val[1][i], val[2][i]});
-    const auto table = kin::clean_data(session().table());
-    const auto mine = kin::clean_data(pts);
-    if (table.size() != mine.size()) return pts;
-    for (size_t k = 0; k < table.size(); ++k)
-        if (static_cast<float>(table[k].x) != static_cast<float>(mine[k].x) ||
-            static_cast<float>(table[k].y) != static_cast<float>(mine[k].y))
-            return pts;
-    return table;
+    return pts;
 }
 
 bool has_zero_x() {
@@ -563,7 +553,7 @@ Task<void> automatic_preview() {
 // a menu Alt key. Returns 0 (ESC), -1 (Alt key, in ch) or M_CALCULATE.
 Task<int> calculate_new_x(int& ch) {
     int l, flag = 0;
-    float x, v = 0.0f;
+    double x, v = 0.0;
     char strx[30] = "[S] = ";
     char stry[30] = "Enter velocity: ";
     char strw[50] = "velocity outside curve range !!";
@@ -593,11 +583,10 @@ Task<int> calculate_new_x(int& ch) {
     scr.put_str(2, 6, strx, WHITE);
     for (;;) {
         flag = 0;
-        ch = co_await scr.get_float(2, 5, stry, v, 10, flag, WHITE, BLACK);
+        ch = co_await scr.get_double(2, 5, stry, v, 10, flag, WHITE, BLACK);
         if (ch == ESC || is_altkey(ch)) break;
         // return_x_val; v3.51 returned 1e10 where the curve has no X.
-        const auto inv = kin::inverse(a->model(), v, a->fit.p);
-        x = inv ? static_cast<float>(*inv) : 1e10f;
+        x = a->predict_x(v).value_or(1e10);
         l = scr.put_str(2, 6, strx, WHITE);
         scr.delete_line(l, 32, 6);  // v3.51 left the end of a longer previous answer
         scr.put_float(l, 6, "%-g", x, BLACK);
@@ -614,7 +603,7 @@ Task<int> calculate_new_x(int& ch) {
 // The Y on the fitted curve for each X entered; as calculate_new_x.
 Task<int> calculate_new_y(int& ch) {
     int l, flag = 0;
-    float x = 0.0f, v;
+    double x = 0.0, v;
     char strx[30] = "Enter [S]: ";
     char stry[30] = "velocity = ";
     char strw[50] = "[S] outside curve range !!";
@@ -644,11 +633,11 @@ Task<int> calculate_new_y(int& ch) {
     scr.put_str(2, 6, stry, WHITE);
     for (;;) {
         // v3.51: flag is not reset, so the field shows the previous value.
-        ch = co_await scr.get_float(2, 5, strx, x, 10, flag, WHITE, BLACK);
+        ch = co_await scr.get_double(2, 5, strx, x, 10, flag, WHITE, BLACK);
         if (ch == ESC || is_altkey(ch)) break;
         // return_yhat; v3.51 returned 1e10 where the curve is undefined.
-        const double y = kin::evaluate(a->model(), x, a->fit.p);
-        v = std::isfinite(y) ? static_cast<float>(y) : 1e10f;
+        const double y = a->predict(x);
+        v = std::isfinite(y) ? y : 1e10;
         l = scr.put_str(2, 6, stry, WHITE);
         scr.delete_line(l, 34, 6);  // v3.51 left the end of a longer previous answer
         scr.put_float(l, 6, "%-g", v, BLACK);

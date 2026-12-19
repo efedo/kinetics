@@ -34,14 +34,6 @@ const kin::Analysis* current_result() {
     return a;
 }
 
-// The fitted parameter with this role, or the fallback if the equation has
-// none.
-double param_of(const kin::Analysis& a, kin::Role role, double fallback) {
-    const auto i = kin::param_index(a.model(), role);
-    if (!i || static_cast<size_t>(*i) >= a.fit.p.size()) return fallback;
-    return a.fit.p[static_cast<size_t>(*i)];
-}
-
 // The residual plot. The values are copied before the plot waits for keys.
 Task<void> plot_residuals() {
     const kin::Analysis* res = current_result();
@@ -174,6 +166,9 @@ Task<int> print_residuals(int& ch) {
     else if (eqn_type == LINEAR)
         std::snprintf(str[0], sizeof str[0], "%s",
                       "Pair #    X           Y           Yhat          Y-Yhat        > 2 S.D. ?");
+    if (!a.weights.empty())
+        std::snprintf(str[0], sizeof str[0], "%s",
+                      "Pair #   X           Y           Fitted      Wtd residual   >= 2 SD?");
     for (i = 1; i <= n; i++) {
         const auto k = static_cast<size_t>(i - 1);
         int mark;  // v3.51 used the ch argument for this
@@ -185,12 +180,8 @@ Task<int> print_residuals(int& ch) {
             colour[static_cast<size_t>(i)] = WHITE;
             mark = ' ';
         }
-        // v3.51 held the values as floats.
         std::snprintf(str[i], sizeof str[i], " %-8i%-12g%-12g%-12g%-+7.5e%8c", i,
-                      static_cast<double>(static_cast<float>(a.data[k].x)),
-                      static_cast<double>(static_cast<float>(a.data[k].y)),
-                      static_cast<double>(static_cast<float>(a.yhat[k])),
-                      static_cast<double>(static_cast<float>(a.resid[k])), mark);
+                      a.data[k].x, a.data[k].y, a.yhat[k], a.weighted_residual(k), mark);
     }
     scr.print_screen();
     print_message("Press DIRECTION keys or ESC to activate MENU");
@@ -260,16 +251,7 @@ Task<void> show_plot(int plot_type) {
 
     plot pl;
     if (plot_type == P_NORMAL && eqn_type == LINEAR) {
-        // v3.51: pl.linear_plot(val[1], val[2], num_vals, p[1], p[2]).
-        const kin::PlotData pd = kin::make_plot(a, kin::PlotType::Normal, kin::PlotOptions{});
-        const int num = static_cast<int>(pd.px.size());
-        std::vector<float> x(static_cast<size_t>(num) + 1), y(static_cast<size_t>(num) + 1);
-        for (int i = 1; i <= num; i++) {
-            x[static_cast<size_t>(i)] = plot_value(pd.px[static_cast<size_t>(i - 1)]);
-            y[static_cast<size_t>(i)] = plot_value(pd.py[static_cast<size_t>(i - 1)]);
-        }
-        co_await pl.linear_plot(x.data(), y.data(), num, static_cast<float>(param_of(a, kin::Role::Intercept, p[1])),
-                                static_cast<float>(param_of(a, kin::Role::Slope, p[2])));
+        co_await pl.linear_plot(a);
     } else {
         co_await pl.non_linear_plot(a, plot_type, xlabel[plot_type].c_str(), ylabel[plot_type].c_str(), origin, txal,
                                     tyal);

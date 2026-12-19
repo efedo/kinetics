@@ -17,7 +17,7 @@
 #include <vector>
 
 #include "classic/cd/cd.hpp"
-#include "core/linalg.hpp"
+#include "core/fit.hpp"
 #include "core/models.hpp"
 #include "core/stats.hpp"
 
@@ -277,52 +277,15 @@ std::string gn_message(const Analysis& an, bool aborted) {
     }
 }
 
-// Parameter standard deviations at an intermediate estimate p, as v3.51's
-// solvers recomputed them after every iteration: sqrt(s² · (J'J)⁻¹), with
-// J'J scaled to a unit diagonal before inverting (as the core does).
-std::vector<double> sds_at(const Analysis& an, const std::vector<double>& pv, double sse) {
-    const kin::ModelId m = an.model();
-    const int np = kin::param_count(m);
-    std::vector<double> out(static_cast<size_t>(np), 0.0);
-    std::vector<int> fr;
-    for (int j = 0; j < np; ++j)
-        if (static_cast<size_t>(j) >= an.fit.fixed.size() || !an.fit.fixed[static_cast<size_t>(j)]) fr.push_back(j);
-    const int k = static_cast<int>(fr.size());
-    if (k == 0) return out;
-    auto unknown = [&] {
-        for (int j : fr) out[static_cast<size_t>(j)] = NAN;
-        return out;
-    };
-    kin::Matrix A(k, k);
-    std::vector<double> d(static_cast<size_t>(np));
-    for (const auto& pt : an.data) {
-        if (!kin::gradient(m, pt.x, pv, d)) return unknown();
-        for (int r = 0; r < k; ++r)
-            for (int c = 0; c < k; ++c) A(r, c) += d[static_cast<size_t>(fr[static_cast<size_t>(r)])] * d[static_cast<size_t>(fr[static_cast<size_t>(c)])];
-    }
-    std::vector<double> s(static_cast<size_t>(k));
-    for (int r = 0; r < k; ++r) {
-        if (!std::isfinite(A(r, r))) return unknown();
-        s[static_cast<size_t>(r)] = A(r, r) > 0.0 ? std::sqrt(A(r, r)) : 1.0;
-    }
-    kin::Matrix S(k, k), inv;
-    for (int r = 0; r < k; ++r)
-        for (int c = 0; c < k; ++c) S(r, c) = A(r, c) / (s[static_cast<size_t>(r)] * s[static_cast<size_t>(c)]);
-    const int dof = static_cast<int>(an.data.size()) - k;
-    if (dof <= 0 || !std::isfinite(sse) || !kin::invert(S, inv)) return unknown();
-    const double s2 = sse / dof;
-    for (int r = 0; r < k; ++r) {
-        const double var = inv(r, r) / (s[static_cast<size_t>(r)] * s[static_cast<size_t>(r)]) * s2;
-        out[static_cast<size_t>(fr[static_cast<size_t>(r)])] = var >= 0.0 ? std::sqrt(var) : NAN;
-    }
-    return out;
-}
-
-// The residual SD for a sum of squares, as FitResult::stdDev; NaN without
-// degrees of freedom.
-double std_dev_of(const Analysis& an, double sse) {
-    const int dof = static_cast<int>(an.data.size()) - an.fit.nFree;
-    return dof > 0 && std::isfinite(sse) ? std::sqrt(sse / dof) : NAN;
+// The parameter SDs and residual SD at an intermediate estimate pv, as
+// v3.51's solvers recomputed them after every iteration: the core's, as at
+// the end of the fit, with the fit's weights and second variable.
+kin::FitResult statistics_at(const Analysis& an, const std::vector<double>& pv) {
+    kin::SolverOptions so;
+    so.method = an.fit.method;
+    so.weights = an.weights;
+    so.z = an.z;
+    return kin::fit_statistics(an.model(), an.data, pv, an.fit.fixed, so);
 }
 
 
@@ -370,9 +333,10 @@ Task<int> show_progress(const Analysis& a, bool abortable) {
         if (r.accepted) last = &r;
         if (k % every != 0 && k + 1 != steps.size()) continue;
 
-        const Values v = values_of(a, r.p, sds_at(a, r.p, r.sse));
-        if (gn) draw_gn(a, v, r.iteration, "go", std_dev_of(a, r.sse), phi_1, phi_2);
-        else draw_mrq(a, v, std_dev_of(a, r.sse), r.iteration);
+        const kin::FitResult st = statistics_at(a, r.p);
+        const Values v = values_of(a, r.p, st.sd);
+        if (gn) draw_gn(a, v, r.iteration, "go", st.stdDev, phi_1, phi_2);
+        else draw_mrq(a, v, st.stdDev, r.iteration);
         co_await next_frame();
         // v3.51: `if(kbhit()) { if(getch()==ESC) ...stop... }`, which also
         // swallowed any other key typed during the fit. Here another key

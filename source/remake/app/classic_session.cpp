@@ -7,6 +7,7 @@
 
 #include "app/app.hpp"
 #include "app/platform.hpp"
+#include "app/ui_common.hpp"
 #include "classic/session.hpp"
 
 namespace app {
@@ -32,8 +33,30 @@ public:
 
     // App::set_table keeps the results when the points are unchanged; the
     // source and run are taken either way.
-    void set_table(const std::vector<kin::Point>& pts, const std::string& source, std::optional<int> run) override {
-        a_.set_table(pts);
+    void set_table(const std::vector<kin::Point>& pts, const std::string& source, std::optional<int> run,
+                   classic::TableChange change) override {
+        if (change == classic::TableChange::EditPairs) {
+            // Keep partial and malformed rows in place while the sorted pairs
+            // fill the slots the classic editor could see.
+            std::vector<DataRow> rows;
+            auto next = pts.begin();
+            for (const auto& row : a_.rows_) {
+                double x, y;
+                if (parse_cell(row.x, x) != CellState::Number || parse_cell(row.y, y) != CellState::Number) {
+                    if (!row.x.empty() || !row.y.empty()) rows.push_back(row);
+                } else if (next != pts.end()) {
+                    rows.push_back({x == next->x ? row.x : number_text(next->x),
+                                    y == next->y ? row.y : number_text(next->y)});
+                    ++next;
+                }
+            }
+            for (; next != pts.end(); ++next) rows.push_back({number_text(next->x), number_text(next->y)});
+            rows.push_back({});
+            a_.rows_ = std::move(rows);
+            a_.mark_table_changed();
+        } else {
+            a_.set_table(pts);
+        }
         a_.dataSource_ = source;
         a_.dataRun_ = run;
         a_.commit_run();

@@ -1,6 +1,6 @@
 #pragma once
-// Port of DIRECT.HPP/.CPP: the file and folder browser (find_a_file,
-// create_a_file, find_a_directory) and the small file helpers around it.
+// Port of DIRECT.HPP/.CPP: the file browser (find_a_file, create_a_file)
+// and the small file helpers around it.
 //
 // v3.51 used DOS findfirst()/findnext(); this browses the real file system
 // with std::filesystem on the desktop, and the page's in-memory file system
@@ -9,9 +9,10 @@
 // form: native separators and no trailing one ("C:" for a drive root on
 // Windows, "" for the POSIX root).
 //
-// The program calls only find_a_file (imports, and report files to append
-// to) and create_a_file (new report files); the other public functions are
-// kept from DIRECT.HPP.
+// The program calls find_a_file (imports, and report files to append to)
+// and create_a_file (new report files). v3.51's other browser functions
+// (find_a_directory, update_files, compare_files and the file counts and
+// searches) were never called, and are left out.
 
 #include <string>
 #include <vector>
@@ -20,10 +21,6 @@
 #include "classic/task.hpp"
 
 namespace classic {
-
-// compare_files() results, in v3.51's naming: OLDER means the first file was
-// written more recently.
-inline constexpr int OLDER = 1, SAME = 2, YOUNGER = 3;
 
 // The list functions fill fn[Start..Stop-1] (fn[0] is the list's heading)
 // and return the number of entries added.
@@ -50,8 +47,6 @@ class directory {
     Task<int> upload_a_file(std::string& dap, std::string& file_name);
 
 public:
-    int search_for_a_current_directory_file(const char* ext, char fn[][80], int Stop);
-    int search_for_a_file(const std::string& dap, const char* ext, char fn[][80], int Stop);
     // Asks for a file to write, in a list starting at dap: an existing one
     // (then its name may be edited) or, with INSERT, a new name. The
     // extension is added and overwriting needs a "Yes". Returns 1 with dap
@@ -62,15 +57,9 @@ public:
     // folder) and file_name set, or 0 for ESC.
     Task<int> find_a_file(std::string& dap, const char* ext, std::string& file_name, int left, int top, int right,
                           int bottom, int sc, int hc, int ec, int restore);
-    int find_num_files(const std::string& dap, const char* ext, std::string& last_file_found);
     void extract_file_name(const std::string& ffname, std::string& fname, std::string& ext);
     void get_current_directory(std::string& dap);
-    int compare_files(const std::string& ffn1, const std::string& ffn2);
-    void update_files(const std::string& daps, const std::string& fnames, const std::string& destination);
     int find_single_file(const std::string& dap, const std::string& fname, const std::string& ext);
-    // Returns 1 on Alt+A, with dap the folder last entered; 0 for ESC.
-    Task<int> find_a_directory(std::string& dap, int left, int top, int right, int bottom, int sc, int hc, int ec,
-                               int restore);
 };
 
 }  // namespace classic

@@ -17,6 +17,124 @@
 
 namespace app {
 
+// Keep runs aligned even when only some have a current fit. A blank cell
+// never inherits an estimate or SD from an earlier fit.
+struct App::RunComparison {
+    struct Row {
+        std::string status, detail;
+        VerdictLevel severity = VerdictLevel::Good;
+    };
+    struct Value {
+        double estimate = NAN, sd = NAN;
+    };
+    struct Column {
+        std::string heading;
+        std::vector<Value> cells;
+        bool withSD;
+    };
+    std::vector<Row> rows;
+    std::vector<Column> columns;
+    std::string note;
+    bool hasFit = false;
+};
+
+App::RunComparison App::run_comparison() const {
+    RunComparison table;
+    table.rows.resize(runs_.size());
+    std::vector<const kin::Analysis*> fits(runs_.size());
+    const auto& def = kin::model_def(model_);
+    auto column = [&](std::string name, const std::string& unit, bool withSD = true) -> auto& {
+        if (!unit.empty()) name += " (" + unit + ")";
+        for (auto& c : table.columns)
+            if (c.heading == name) return c.cells;
+        auto& c = table.columns.emplace_back();
+        c.heading = std::move(name);
+        c.cells.resize(runs_.size());
+        c.withSD = withSD;
+        return c.cells;
+    };
+    for (size_t i = 0; i < runs_.size(); ++i) {
+        const int k = static_cast<int>(i);
+        const auto* a = run_analysis(k);
+        auto& row = table.rows[i];
+        if (!runs_[i].error.empty()) {
+            row = {"failed", runs_[i].error, VerdictLevel::Bad};
+        } else if (!a) {
+            row.status = "not fitted";
+        } else if (run_stale(k) || a->model() != model_) {
+            row = {"out of date", "Fit again with the current settings.", VerdictLevel::Caution};
+        } else if (a->fit.status != kin::FitStatus::Converged) {
+            row = {"did not converge", a->fit.message, VerdictLevel::Bad};
+        } else if (joint_) {
+            row.status = run_point_count(k) > 0 ? "fitted together" : "no data";
+            row.detail = "One fit for all the runs. See the shared constants on Results.";
+        } else {
+            const auto verdict = fit_verdict(*a);
+            row.severity = worst_level(verdict);
+            row.status = row.severity == VerdictLevel::Good ? "good fit" :
+                         row.severity == VerdictLevel::Caution ? "check" : "poor fit";
+            for (const auto& v : verdict) row.detail += (row.detail.empty() ? "" : "\n") + v.headline;
+            table.hasFit = true;
+            fits[i] = a;
+            // Put the derived values first, so turnover is visible on smaller screens.
+            for (const auto& r : a->derived_quantities()) {
+                auto& cell = column(r.name, kin::fill_x_unit(r.unit, xUnit_, def.xName))[i];
+                if (std::isfinite(r.value)) cell = {r.value, r.sd};
+                else row.detail += "\n" + r.name + " is undefined for this fit.";
+            }
+        }
+    }
+    if (!table.hasFit) return table;
+    if (kin::param_index(model_, kin::Role::Vmax) && !(enzyme() > 0)) {
+        column("kcat", "1/s");
+        if (model_ == kin::ModelId::MichaelisMenten || model_ == kin::ModelId::SubstrateInhibition)
+            column("kcat/Km", kin::fill_x_unit("1/s per {x}", xUnit_, def.xName));
+        table.note = "Turnover is blank. Enter a positive enzyme concentration [E]t and check the rate time unit.";
+    }
+    for (size_t i = 0; i < runs_.size(); ++i) {
+        const auto* a = fits[i];
+        if (!a) continue;
+        const auto params = a->parameter_rows();
+        for (size_t j = 0; j < params.size(); ++j) {
+            const auto& r = params[j];
+            const auto unit = j < def.params.size() ? unit_of(def.params[j].role, model_) : r.unit;
+            column(r.name, unit)[i] = {r.value, r.fixed ? NAN : r.sd};
+        }
+        column("Residual SD", def.family == kin::Family::Arrhenius ? "" : yUnit_, false)[i] = {a->fit.stdDev};
+    }
+    return table;
+}
+
+std::string App::all_runs_text() const {
+    const auto table = run_comparison();
+    if (!table.hasFit) return {};
+    std::vector<std::string> header{"Run number", "Run name"};
+    const bool levels = levels_shown();
+    if (levels) header.push_back(level_heading());
+    header.insert(header.end(), {"Points", "Status"});
+    for (const auto& c : table.columns) {
+        header.push_back(c.heading);
+        if (c.withSD) header.push_back(c.heading + " SD");
+    }
+    header.push_back("Note");
+    std::string text;
+    append_row(text, '\t', header);
+    for (size_t i = 0; i < runs_.size(); ++i) {
+        const int k = static_cast<int>(i);
+        std::vector<std::string> fields{std::to_string(report_run_number(k).value_or(k + 1)), runs_[i].name};
+        if (levels) fields.push_back(runs_[i].level);
+        fields.push_back(std::to_string(run_point_count(k)));
+        fields.push_back(table.rows[i].status);
+        for (const auto& c : table.columns) {
+            fields.push_back(number_text(c.cells[i].estimate));
+            if (c.withSD) fields.push_back(number_text(c.cells[i].sd));
+        }
+        fields.push_back(table.note);
+        append_row(text, '\t', fields);
+    }
+    return text;
+}
+
 void App::draw_runs_tab() {
     const int n = static_cast<int>(runs_.size());
     const float fs = ImGui::GetFontSize();
@@ -36,29 +154,23 @@ void App::draw_runs_tab() {
     // reread_runs_file() replaces every run at once, so it waits until the
     // list below, drawn with n runs, is done.
     bool reread = false;
+    int rows = runsInRows_ ? 1 : 0;
+    int policy = static_cast<int>(runsMissing_);
     if (runsAsImported_) {
         if (runsTable_) {
             field_label("Runs are in the file's");
-            int rows = runsInRows_ ? 1 : 0;
-            if (ImGui::RadioButton("columns", &rows, 0) && runsInRows_) {
-                runsInRows_ = false;
-                reread = true;
-            }
+            if (ImGui::RadioButton("columns", &rows, 0) && runsInRows_) reread = true;
             ImGui::SetItemTooltip("The first column holds the concentrations, and each further column a run");
             ImGui::SameLine();
-            if (ImGui::RadioButton("rows", &rows, 1) && !runsInRows_) {
-                runsInRows_ = true;
-                reread = true;
-            }
+            if (ImGui::RadioButton("rows", &rows, 1) && !runsInRows_) reread = true;
             ImGui::SetItemTooltip("The first row holds the concentrations, and each further row a run");
-            ImGui::SameLine();
         }
-        if (ImGui::Checkbox("Treat any negative value as missing", &import_.negativeIsMissing)) {
-            save_settings();
-            reread = true;
-        }
-        item_tooltip("Version 3.51 skipped every negative value in a file. Turn this off to analyse negative "
-                     "log10(v) or Y values; only exactly -1 is then treated as missing. The file is read again.");
+        field_label("Missing rates");
+        ImGui::SetNextItemWidth(fs * 15.0f);
+        const char* choices[] = {"Blank cells only", "Blanks and -1", "Blanks and all negatives"};
+        if (ImGui::Combo("##missing", &policy, choices, IM_ARRAYSIZE(choices))) reread = true;
+        item_tooltip("Changing this reads the runs again. CSV and pasted tables keep signed rates by default. "
+                     "NA and N/A also count as blank. Version 3.51 skipped all negative rates.");
     }
 
     // What the runs differ in, named here; each run's value is in the table.
@@ -88,27 +200,35 @@ void App::draw_runs_tab() {
     else
         ImGui::SetItemTooltip("Fit every run with the equation and options on the left (Alt+A). To fit one run, "
                               "right-click it, or show it and press Fit (F5).");
-    ImGui::Spacing();
 
-    // The runs and their results (the constants of the runs together are
-    // on the Results tab).
-    const auto& def = kin::model_def(model_);
-    std::vector<std::string> names;
-    if (!joint_)
-        for (const auto& p : def.params) names.emplace_back(p.name);
-    // Run, the level, Points, Status, then (unless fitted together) each
-    // constant and the residual SD.
-    const int cols = (joint_ ? 3 : 4) + (levels ? 1 : 0) + static_cast<int>(names.size());
-    // Clicks on the list, acted on after it is drawn.
+    const auto table = run_comparison();
+    if (table.hasFit) {
+        same_line_if_fits(ImGui::CalcTextSize("Copy all runs").x + 2 * ImGui::GetStyle().FramePadding.x);
+        if (ImGui::Button("Copy all runs")) {
+            ImGui::SetClipboardText(all_runs_text().c_str());
+            info("Runs and their estimates copied to the clipboard.");
+        }
+        ImGui::SetItemTooltip("Copy run numbers, names, units, estimates and SDs as a table for a spreadsheet.");
+        ImGui::TextWrapped("Estimates \xC2\xB1 SD. A value alone means it was fixed or its SD could not be estimated.");
+        if (!table.note.empty()) ImGui::TextWrapped("%s", table.note.c_str());
+    }
+    // Keep the run name and headings in view when the comparison scrolls.
+    const int cols = 3 + (levels ? 1 : 0) + static_cast<int>(table.columns.size());
     int selectAt = -1, fitAt = -1, deleteAt = -1;
-    if (ImGui::BeginTable("##runs", cols, ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit)) {
+    const auto& style = ImGui::GetStyle();
+    const float rowHeight = ImGui::GetTextLineHeight() + 2 * style.CellPadding.y;
+    const float height = rowHeight * static_cast<float>(std::min(n, 12) + 1) + style.ScrollbarSize + 2.0f;
+    constexpr auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX |
+                           ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable;
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0.8f * style.CellPadding.x, style.CellPadding.y));
+    if (ImGui::BeginTable("##runs", cols, flags, ImVec2(0, height))) {
+        ImGui::TableSetupScrollFreeze(1, 1);
         ImGui::TableSetupColumn("Run");
         const std::string heading = level_heading();
         if (levels) ImGui::TableSetupColumn(heading.c_str());
         ImGui::TableSetupColumn("Points");
         ImGui::TableSetupColumn("Status");
-        for (const auto& nm : names) ImGui::TableSetupColumn(nm.c_str());
-        if (!joint_) ImGui::TableSetupColumn("Residual SD");
+        for (const auto& c : table.columns) ImGui::TableSetupColumn(c.heading.c_str());
         ImGui::TableHeadersRow();
         for (int k = 0; k < n; ++k) {
             ImGui::PushID(k);
@@ -136,10 +256,8 @@ void App::draw_runs_tab() {
                     field_label(heading);
                     ImGui::SetNextItemWidth(fs * 6.0f);
                     if (ImGui::InputTextWithHint("##level", "none", &runs_[static_cast<size_t>(k)].level,
-                                                 ImGuiInputTextFlags_CharsScientific)) {
-                        runsAsImported_ = false;
+                                                 ImGuiInputTextFlags_CharsScientific))
                         level_changed();
-                    }
                 }
                 ImGui::Separator();
                 if (ImGui::MenuItem("Delete this run", nullptr, false, n > 1)) deleteAt = k;
@@ -156,53 +274,26 @@ void App::draw_runs_tab() {
             ImGui::Text("%d", run_point_count(k));
 
             ImGui::TableNextColumn();
-            const auto* a = run_analysis(k);
-            const auto& failure = runs_[static_cast<size_t>(k)].error;
-            if (!a) {
-                if (!failure.empty()) {
-                    ImGui::TextColored(palette().bad, "failed");
-                    item_tooltip(failure);
-                } else {
-                    ImGui::TextDisabled("not fitted");
-                }
-            } else if (run_stale(k)) {
-                ImGui::TextColored(palette().warning, "out of date");
-                ImGui::SetItemTooltip("The equation or options have changed since this run was fitted");
-            } else if (joint_) {
-                ImGui::TextUnformatted(run_point_count(k) > 0 ? "fitted together" : "no data");
-                ImGui::SetItemTooltip("All the runs were fitted at once, each at its %s: their constants and the "
-                                      "verdict are on the Results tab.",
-                                      level_heading().c_str());
-            } else {
-                // The Results tab's verdict, in a word, with its lines in the tooltip.
-                const auto verdict = fit_verdict(*a);
-                switch (worst_level(verdict)) {
-                case VerdictLevel::Good: ImGui::TextUnformatted("good fit"); break;
-                case VerdictLevel::Caution: ImGui::TextColored(palette().warning, "check"); break;
-                case VerdictLevel::Bad: ImGui::TextColored(palette().bad, "poor fit"); break;
-                }
-                std::string why;
-                for (const auto& v : verdict) why += (why.empty() ? "" : "\n") + v.headline;
-                item_tooltip(why);
+            const auto i = static_cast<size_t>(k);
+            const auto& row = table.rows[i];
+            const auto color = row.severity == VerdictLevel::Bad ? palette().bad :
+                               row.severity == VerdictLevel::Caution ? palette().warning : palette().text;
+            ImGui::TextColored(color, "%s", row.status.c_str());
+            if (!row.detail.empty()) item_tooltip(row.detail);
+            for (const auto& c : table.columns) {
+                if (!ImGui::TableNextColumn()) continue;
+                const auto [value, sd] = c.cells[i];
+                if (!std::isfinite(value)) continue;
+                ImGui::TextUnformatted(format_value_pm(value, sd).c_str());
+                auto detail = c.heading + "\n" + number_text(value);
+                if (std::isfinite(sd)) detail += " \xC2\xB1 " + number_text(sd);
+                item_tooltip(detail);
             }
-            const bool dim = a && run_stale(k);
-            if (dim) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, kStaleAlpha);
-            // The constants of a run fitted with another equation are left out.
-            for (size_t j = 0; j < names.size(); ++j) {
-                ImGui::TableNextColumn();
-                if (!a || j >= a->fit.p.size() || a->model() != model_) continue;
-                ImGui::TextUnformatted(format_value_pm(a->fit.p[j], a->fit.sd[j]).c_str());
-                ImGui::SetItemTooltip("%s \xC2\xB1 %s", kin::fmt_g(a->fit.p[j]).c_str(), kin::fmt_g(a->fit.sd[j]).c_str());
-            }
-            if (!joint_) {
-                ImGui::TableNextColumn();
-                if (a) ImGui::TextUnformatted(kin::fmt_g(a->fit.stdDev, 3).c_str());
-            }
-            if (dim) ImGui::PopStyleVar();
             ImGui::PopID();
         }
         ImGui::EndTable();
     }
+    ImGui::PopStyleVar();
     if (ImGui::Button("+ Add run")) add_run();
     ImGui::SetItemTooltip("A new run with an empty table, to type or paste its data into");
     ImGui::SameLine();
@@ -213,7 +304,7 @@ void App::draw_runs_tab() {
                           "equation and fitting options stay.");
 
     // Changes to the list, after it is drawn.
-    if (reread) reread_runs_file();
+    if (reread) reread_runs_file(rows != 0, static_cast<kin::MissingValues>(policy));
     else if (clearAll) clear_all_runs();
     else if (fitAt >= 0) fit_run(fitAt);
     else if (deleteAt >= 0) delete_run(deleteAt);

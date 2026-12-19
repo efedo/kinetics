@@ -26,7 +26,7 @@ edit::edit(int l, int t, int r, int b, int c, const char* const* s, int soe, int
     if (num_screen_rows > max_n_values) num_screen_rows = max_n_values;
 }
 
-Task<int> edit::enter_values(float* const* v, int* npc, int data_entered, const char* m, int verify, int& r,
+Task<int> edit::enter_values(double* const* v, int* npc, int data_entered, const char* m, int verify, int& r,
                              int& tr, int& c, int& lc, int& xv, int& yv, int& flag) {
     int ans, key = 0;
     const int pos[] = {0, 0, 0};
@@ -92,19 +92,6 @@ Task<int> edit::enter_values(float* const* v, int* npc, int data_entered, const 
     }
 }
 
-void edit::show_screen(float* const* v, int* npc, int r, int c, int tr, int lc, int xv, int yv) {
-    value = v;
-    n_per_col = npc;
-    row = r;
-    col = c;
-    top_row = tr;
-    left_col = lc;
-    xvar = xv;
-    yvar = yv;
-    screen es(left, top, right, bottom, bkg_colour);
-    redraw_screen(es);
-}
-
 // The KEEP / START over window. Returns 1 (keep), 2 (every column emptied;
 // the values stay in the array), 0 (ESC) or -1 (Alt key).
 Task<int> edit::clear_data(int& ch, int& flag) {
@@ -158,9 +145,9 @@ Task<int> edit::process_commands(screen& es) {
     insert = ON;
     redraw_screen(es);
     for (;;) {
-        // flag_e: in, the cell holds a value for get_float to show; out, a
+        // flag_e: in, the cell holds a value for get_double to show; out, a
         // number was typed (and is in temp).
-        float temp;
+        double temp;
         int flag_e;
         if (yvar <= n_per_col[xvar]) {
             temp = value[xvar][yvar];
@@ -171,7 +158,7 @@ Task<int> edit::process_commands(screen& es) {
         }
         if (insert == ON) ins.print_screen();
         else no_ins.print_screen();
-        const int key = co_await es.get_float(c_pos[col], row, "", temp, size_of_entry, flag_e, YELLOW, WHITE);
+        const int key = co_await es.get_double(c_pos[col], row, "", temp, size_of_entry, flag_e, YELLOW, WHITE);
         if (key == ESC || keystroke::is_alt(key)) co_return key;
         // A number typed and then left with ESC, an Alt key, DEL, INS or TAB
         // is dropped (v3.51).
@@ -324,7 +311,7 @@ Task<int> edit::check_row_cols() {
 
 // Inserts at yvar, moving the values below it down. In a full column it
 // replaces the value instead (v3.51).
-void edit::insert_a_number(float number, screen& es) {
+void edit::insert_a_number(double number, screen& es) {
     if (n_per_col[xvar] < max_n_values) {
         n_per_col[xvar]++;
         for (int i = n_per_col[xvar]; i > yvar; i--) value[xvar][i] = value[xvar][i - 1];
@@ -335,24 +322,13 @@ void edit::insert_a_number(float number, screen& es) {
 
 // On the blank cell after the last value the count is not raised, so the
 // number is not kept (v3.51).
-void edit::replace_a_number(float number) { value[xvar][yvar] = number; }
+void edit::replace_a_number(double number) { value[xvar][yvar] = number; }
 
 void edit::delete_a_number() {
     if (n_per_col[xvar] && (yvar <= n_per_col[xvar])) {
         for (int i = yvar; i < n_per_col[xvar]; i++) value[xvar][i] = value[xvar][i + 1];
         n_per_col[xvar]--;
     }
-}
-
-// v3.51 defined these two but never called them.
-void edit::add_edit_block(screen& es) {
-    es.change_colour(c_pos[col], c_pos[col] + size_of_entry, row, LIGHTGRAY, BLACK);
-    es.print_screen();
-}
-
-void edit::clear_edit_block(screen& es) {
-    es.change_colour(c_pos[col], c_pos[col] + size_of_entry, row, BLUE, WHITE);
-    es.print_screen();
 }
 
 // The headings, the row labels and the values shown.

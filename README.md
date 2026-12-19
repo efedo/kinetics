@@ -23,7 +23,7 @@ A modern re-implementation and extension of **Steve Brooks's kinetics program** 
   - fitted to several runs at once: competitive, uncompetitive, noncompetitive and mixed inhibition (runs at several [I]); ping-pong and sequential mechanisms (several [B]); time-dependent inactivation; progress curves (the integrated Michaelis–Menten equation)
   - pH profiles (a bell or either limb), Arrhenius, and linear regression
 - **Gives each constant with its SD and 95% confidence interval**, tests the residuals (runs and sign tests, points beyond 2 SD), and reports R² and AICc. A coloured verdict says whether the constants are well determined, and what would help if not.
-- **Compares rival equations** fitted to the same data by AICc, Akaike weights and extra-sum-of-squares F tests.
+- **Compares rival equations** fitted to the same data. AICc ranking and Akaike weights require at least two converged fits with finite scores. A difference below 2 between the leading scores gives no clear preference. Nested equations can also be compared by an extra-sum-of-squares F test.
 - **Weights the points** by 1/Y, 1/Y² or the replicates' 1/SD².
 - **Derives** kcat and kcat/Km, Ki from an I50 (Cheng–Prusoff), a tight-binding inhibitor's IC50, the pH optimum, kinact/KI, progress curves' initial rates, and activation parameters (ΔH‡, ΔS‡, ΔG‡, Q10) from an Arrhenius fit, each with its SD.
 - **Plots** the data and curve ten ways, including Lineweaver–Burk, Hanes–Woolf, Eadie–Hofstee and Hill plots, with the residuals.
@@ -33,10 +33,12 @@ A modern re-implementation and extension of **Steve Brooks's kinetics program** 
 
 ## Modern interface
 
-1. **Enter your data** in the table at the top left: type it, paste two columns from a spreadsheet, or use File > Import data. To try the program first, choose File > Open example.
+1. **Enter your data** in the Data panel. Type it, paste two columns from a spreadsheet, or use File > Import data. Check how the program treats [missing and negative values](#missing-and-negative-values). To try the program first, choose File > Open example.
 2. **Choose an equation.** The list is grouped by the kind of experiment and says when to use each one.
 3. **Press Fit (F5).** The Results tab shows the verdict, the constants and the graph.
 4. **Keep the results** with Copy results (for a spreadsheet), Write report (Alt+P), or File > Save analysis (Ctrl+S).
+
+In a narrow window or with larger text, switch between Data and Results using the tabs. Fit stays at the bottom of Data as you scroll. Open **Full precision** to read every digit of each estimate and interval. Under **Compare equations**, choose **Use** beside a rival to adopt its fit.
 
 An analysis can hold several runs: add them with the + beside the Run list, or import a table with a run in each column. For the equations fitted to runs at several [I], [B] or [S]0, give each run its value; Fit then fits them all at once. The Help menu explains each step.
 
@@ -54,7 +56,9 @@ An analysis can hold several runs: add them with the + beside the Run list, or i
 | Alt+D / Alt+T | Data table / equation list | Alt+L / Alt+G | Results / graph |
 | Alt+X / Alt+Y | Read X or Y off the curve | F1 | Help |
 
-**In the browser**, files open through the browser's file picker and saved files are downloaded; only your preferences are kept once the tab is closed. Paste asks for clipboard access. URL parameters work like the command line, for example `?example=michaelis-menten&fit&plot=2`.
+**In the browser**, choose **Table view** for labelled controls, keyboard navigation and text versions of the verdict, estimates and plot data. Press Tab when the page opens or Alt+Shift+T in the graph, then Enter. Paste the selected run’s two columns, choose an equation and press Fit. The graph and table share the same run and fitting options. Tab to the results tables and use Home or End to reach the first or last column on a small screen.
+
+Saved files are downloaded. **Write report** includes earlier reports appended to that file on the current page. Reloading starts a fresh report with the remembered filename. Save before closing or reloading the page. The browser may warn about unsaved changes, but only preferences persist. Clipboard access may require permission. In a canvas cell, Ctrl+V waits for the current clipboard and cancels if the cell changes or permission is denied. For multiple rows, use Paste data or Table view. An outstanding Paste data request is cancelled if you start another paste, edit the table, change runs, open Table view or start a new analysis. Try the [browser options](#interactive-options) with `?example=michaelis-menten&fit&plot=2`.
 
 ## Classic interface
 
@@ -62,7 +66,7 @@ An analysis can hold several runs: add them with the + beside the Run list, or i
 
 View > Classic interface (Ctrl+F12) shows the original v3.51 program as it was: its text-mode screens, menus, keys and VGA plots, on the desktop and in the browser. Both interfaces share the same data, settings and results, and use the same corrected calculations, so their numbers agree. The classic interface has v3.51's 11 equations only.
 
-- **Differences:** the data grid holds 500 pairs instead of 50, printer output goes to `PRINTOUT.PRN` (or a download), and behaviour that crashed or lost data is fixed. Harmless oddities are kept.
+- **Differences:** the grid holds 500 complete pairs in double precision. Editing those pairs preserves incomplete rows in the modern table. For closely spaced values far from zero, the classic straight-line plot shows differences from a labelled reference value (dX or dY). Printer output goes to `PRINTOUT.PRN` (or a download), and behaviour that crashed or lost data is fixed. Harmless oddities are kept.
 - **How it works:** `source/remake/classic` emulates the PC that v3.51 ran on (80×25 text video, Borland's console functions and BGI graphics) and runs the original program, ported file by file, on it. C++20 coroutines stand in for its blocking keyboard reads. The screens were compared with the original running in DOSBox; the plots match it pixel for pixel.
 - **Fonts:** VileR's [Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/), under CC BY-SA 4.0 ([notice](source/remake/classic/fonts/LICENSE.md)); plot text uses the glyphs of Borland's `CGA.BGI` driver.
 
@@ -85,26 +89,73 @@ File > Open example has 33 examples in ten groups, covering every equation and f
 
 ## Files and command line
 
-- **Data:** CSV or text, separated by commas, tabs or semicolons (a semicolon file may use decimal commas). Two columns go into the run shown; a table with a run in each column (or row) gives several runs, named by its heading row. v3.51's spreadsheet print files are read too, and MPA plate-reader files by the classic interface.
-- **Analyses** (`.kinetics`) are text files holding the runs, equation, options and units.
-- **Reports** are text files, appended run after run; SHORT and MEDIUM reports can be CSV.
+- **Data** can be pasted or imported from CSV or text. Separate columns with commas, tabs or semicolons. Semicolon files may use decimal commas. Two columns go into the run shown. A shared X column and several Y columns give named runs. Runs in rows are also supported. Check the [missing and negative values policy](#missing-and-negative-values) before importing.
+- **Analyses** (`.kinetics`) save the runs, equation, options and units. Correct invalid cells before fitting or saving. Reopening refits only results saved as current and converged. A joint fit needs a level for every run with complete data pairs. Open and Import both reject unsupported versions, invalid settings and mismatched parameter lists with the offending line number.
+- **Unsaved** appears in the status bar when the analysis changes, including edits to settings alone. Use Ctrl+S to save. Closing the desktop app or replacing unsaved work offers Save, Discard and Cancel. Changing import options clears fits and prompts first for unsaved fits. Editing a name, level or measurement disables rereading.
+- **New analysis** (Ctrl+N) keeps the selected equation and display preferences. It clears the assay concentrations, units, fixed values and custom bounds, and resets the rate time to minutes. Importing or pasting a whole set of runs also resets these settings. Replacing only the current run keeps them. Supply the new enzyme concentration to calculate turnover. Tight binding follows the [E]t field after Compare equations unless you explicitly fix a positive [E]t in Fitting options.
+- **Full-precision results** are available as tab-separated text with Copy results and as a file with File > Export results to CSV. Table view also offers Export CSV. Both formats include the selected fit’s estimates, SDs, interval endpoints, applicable parameter bounds, units, weighting, fit status and individual observations with run identifiers. Blank endpoints mean the interval is unavailable. A fitted parameter at a limit and any quantities calculated from it omit their two-sided intervals. To preserve the numbers when importing into a spreadsheet, keep the original export and avoid saving it back with rounded cell values.
+- **Reports** use the traditional rounded formats and append results in run order. SHORT and MEDIUM reports can be CSV. Appending requires a matching format and column headings, including units. Use Report options to choose another file or start a new one. Refit failed, unconverged or out-of-date results before writing or copying a report. Report options can show the run number, a sequential number or no number. Sequential numbering advances with each report written. Check the next number in Report options when appending to an existing file. Opening a project does not restore the report counter.
 - **Preferences** are kept in `kinetics.ini` in the user's application data folder (`%APPDATA%\Kinetics` on Windows).
 
-On the desktop, every option is optional; the web page takes the same options as URL parameters.
+### Weighted fits
+
+For 1/SD² weighting, every replicate group needs at least two readings with measurable variation. A group of identical readings has zero SD and cannot supply a weight. Choose another weighting or check the measurements.
+
+The graph shows raw residuals. A weighted fit flags a point when the absolute residual multiplied by the square root of its weight reaches twice the weighted residual SD. The SD must be positive and finite. Hover over a point to compare both values, or use Table view, Copy results, Export results to CSV or a LONG report.
+
+### Missing and negative values
+
+In modern tables, leave a cell blank or use `NA` or `N/A` for a missing value. Only complete X,Y pairs enter a fit. Negative measurements, including −1, are kept. After importing a table of runs, use **Runs > Missing rates** to omit −1 or all negative rates. Version 3.51 spreadsheet print files default to omitting all negative rates. The classic interface also reads MPA plate files.
+
+### From CSV to a reopened fit
+
+1. Choose **File > New analysis**, then **File > Import data** and select [michaelis_menten.csv](examples/substrate/michaelis_menten.csv). Expect one run with 10 complete pairs. The heading and the empty entry row do not count.
+2. Select **Michaelis–Menten** with both parameters free and no weighting. Under the column headings enter `uM` for [S] and `uM/min` for v. These labels do not rescale the numbers.
+3. Press **Fit**. Expect Km of about **2.71 uM**. Save the analysis as `example.kinetics` and open it again. The 10 pairs and both units return, and the program refits the data to give the same rounded Km.
+4. To compare several runs, open the **kcat** example and choose **Runs > Fit all runs**. **Copy all runs** puts the numbered and named runs, estimates, units and SDs into a spreadsheet table. Without a positive [E]t the turnover cells stay blank.
+
+A project stores input numbers with up to 17 significant digits, the analysis settings and which fits to repeat. It does not store a snapshot of the results. Incomplete observations stay out of the fit. Stale, failed and unfinished fits reopen as unfitted. Keep a full-precision results export for a record of the original calculation.
+
+### Desktop batch mode
+
+Use `--batch` for scripts. It runs without opening a window or loading or saving desktop preferences. For example, to fit all four Hill runs and append four reports, run
 
 ```bash
-Kinetics --model b --import examples/substrate/hill_runs.csv --analyse-all --report results.txt
+Kinetics --batch --model b --import examples/substrate/hill_runs.csv --analyse-all --report results.txt
 ```
 
-- `--open <file>`: read a data file as File > Import data does, or open a saved analysis
-- `--import <file>`, `--import-mpa <file>`: read a file of runs, or an MPA file for the classic interface
-- `--example <name>`: open an example by its name in [`examples/`](examples/), such as `kcat`
-- `--model <a-x>`: choose the equation by its letter (a to k are v3.51's)
-- `--weights none|1/y|1/y2|sd`; `--enzyme <c>[,second|minute|hour]`: weights; [E]t and the rates' time unit, for kcat
-- `--fit`, `--analyse-all`, `--report <file>`: fit the run shown (or all runs together, where the equation needs them), fit every run, append the report to a file
-- `--tab start|runs|results|graph|residuals|standard|report`, `--plot <1-10>`, `--predict-x <y>`, `--predict-y <x>`: what to show
-- `--theme system|dark|light`, `--style default|soft|slate|paper|flat`, `--text-size <80-150>`, `--size <W>x<H>`: the look
-- `--classic`, `--classic-keys "alt+g,n"`, `--screenshot <file.bmp>`: start in the classic interface, type keys into it, save a screenshot and exit
+Supply one input (`--open`, `--import` or `--example`) and one action (`--fit` or `--analyse-all`). Optional overrides are `--model`, `--weights` and `--enzyme`. A batch model override takes precedence over a saved equation. Omit `--report` to check fitting alone. Batch mode rejects unknown options, missing values and display options.
+
+The Hill example prints `requested=4 fitted=4 written=4`. The first two counts are runs and the last is reports. A joint fit of four runs writes one report. If a requested fit fails, no reports are written. A write failure can leave earlier reports in the file. Check the exit status before retrying.
+
+| Exit code | Meaning |
+|---|---|
+| 0 | All requested work succeeded. Counts go to standard output. |
+| 1 | Loading, fitting or writing failed. The error and counts go to standard error. |
+| 2 | Invalid command arguments. The diagnostic goes to standard error. |
+
+### Interactive options
+
+The desktop command `Kinetics --example michaelis-menten --fit --plot 2` and the browser query `?example=michaelis-menten&fit&plot=2` open the same example and plot. For a URL, omit the leading dashes, use `=` before each value and separate options with `&`.
+
+| Desktop and browser options | Action |
+|---|---|
+| `--example <name>` | Open a [bundled example](examples/) such as `kcat`. |
+| `--model <a-x>` | Choose the initial equation. Examples and saved analyses can replace this choice, regardless of argument order. To override a stored equation in a script, use `--batch`. |
+| `--weights none\|1/y\|1/y2\|sd`, `--enzyme <c>[,second\|minute\|hour]` | Set weights, [E]t and the time unit after loading. |
+| `--fit`, `--analyse-all` | Fit the current run or every run. Equations with a second variable fit all runs together. |
+| `--tab start\|runs\|results\|graph\|residuals\|standard\|report`, `--plot <1-10>` | Select a view and plot. |
+| `--predict-x <y>`, `--predict-y <x>` | Calculate X from Y or Y from X. |
+| `--theme system\|dark\|light`, `--style default\|soft\|slate\|paper\|flat`, `--text-size <80-150>`, `--classic` | Choose the appearance or start the classic interface. |
+
+**Desktop files and window actions** use the following options. A browser URL cannot open a file on your computer by path. Use the browser file picker for local data and save downloads explicitly. Screenshots and batch mode require the desktop application.
+
+| Desktop option | Action |
+|---|---|
+| `--open <file>`, `--import <file>`, `--import-mpa <file>` | Open an analysis or data file, import a table of runs, or read an MPA file for the classic interface. |
+| `--report <file>` | Append reports to a local file after fitting. |
+| `--size <W>x<H>`, `--screenshot <file.bmp>` | Set the window size or save a screenshot and exit. |
+| `--classic-keys "alt+g,n"` | Send keys to the classic interface. |
 
 ## Validation against published analyses
 
@@ -122,11 +173,15 @@ The paper's Ea for the euthermic controls (28 ± 2 kJ/mol) can't be reproduced f
 
 ## Testing
 
-`kinetics_tests` has 267 test cases (about 37,800 checks). They cover every equation's values, derivatives and inverses, both fitting methods with bounds and fixed parameters, the statistics against exact values, the plot transforms, the file formats and the reports, with a regression test for every defect fixed. They reach 100% of the core library's lines and 92% of its branches. [CI](.github/workflows/ci.yml) builds and tests every push on Linux (GCC), Windows (MSVC) and macOS (Apple Clang), and the core library under AddressSanitizer and UndefinedBehaviorSanitizer; the web build's tests run under Node.js before each deployment. The desktop program's windows have been checked by hand on Windows only, and the web page in Chromium-based browsers only.
+`kinetics_tests` covers every equation's values, derivatives and inverses, both fitting methods with bounds and fixed parameters, the statistics against exact values, plot transforms, file formats and reports. The instrumented WebAssembly suite exercises 100% of the core library's lines and about 92% of its branches.
+
+Desktop builds exercise the batch command through CTest and also run `kinetics_app_tests`. These tests exercise the modern application without opening a window. They check equation comparisons, constrained fits, fixed activity, new assays, imported data, reopening analyses, cancelled and failed saves, and reports after failed fits.
+
+[CI](.github/workflows/ci.yml) builds and tests on Linux (GCC), Windows (MSVC) and macOS (Apple Clang), and checks the core library under AddressSanitizer and UndefinedBehaviorSanitizer. On pull requests and pushes to main, the [web workflow](.github/workflows/pages.yml) runs the core tests under Node.js and uses Chromium to exercise keyboard entry, fitting, reading results, switching views and downloading reports across a reload. The desktop windows have been checked by hand on Windows only, and the web page in Chromium-based browsers only.
 
 ## Building
 
-You need CMake 3.24 or later and a C++20 compiler. The first configure downloads SDL 3.4.18, Dear ImGui 1.92.8 and ImPlot 1.0 (pinned by SHA-256).
+The desktop presets require CMake 3.24.0 or later, Ninja and a C++20 compiler. The Linux desktop CI job builds and runs the tests with CMake 3.24.0. The first configure downloads SDL 3.4.18, Dear ImGui 1.92.8 and ImPlot 1.0 (pinned by SHA-256).
 
 ```bash
 cmake --preset x64-release
@@ -145,7 +200,15 @@ ctest --preset wasm-release
 python -m http.server 8765 --directory out/build/wasm-release
 ```
 
-Then open <http://localhost:8765>; browsers won't load WebAssembly from a `file://` URL. Every push to `main` publishes this build to GitHub Pages.
+Open <http://localhost:8765> to use the build. Keep `index.html`, `index.js`, `index.wasm` and `editor.js` together when serving it. The public repository publishes successful builds of `main` to GitHub Pages.
+
+To run the browser tests after building, use a Python environment with Playwright. The tests start their own local server and use a fresh browser profile for each test. Set `KINETICS_BROWSER` to the path of an existing Chromium executable to skip the browser installation.
+
+```bash
+python -m pip install -r tests/web/requirements.txt
+python -m playwright install chromium
+python tests/web/test_browser.py
+```
 
 **Test coverage** comes from an instrumented WebAssembly build of the tests, read with the SDK's `llvm-cov`:
 
@@ -201,9 +264,10 @@ web/shell.html          the page that hosts the WebAssembly build
 
 **Deliberate changes.**
 - *Linear regression with replicated X:* SDs and tests use the ordinary residual mean square (df = n − 2), as NIST and statistics packages do. v3.51 used the scatter of the group means about the line (df = groups − 2, after Sokal & Rohlf), which gives SDs about 1.4% larger for the Norris data. The lack-of-fit F test is still reported.
-- *Calculations* are in double precision, with 273.15 K and R = 1.98720 cal mol⁻¹ K⁻¹. A fixed v0 is the *mean* velocity at [A] = 0 or [I] = 0. Bounds are editable, and any parameter but the Arrhenius ones and the linear slope can be fixed.
-- *Limits:* no 50-point limit, and none on MPA datasets. Treating every negative value in a spreadsheet file as missing can be switched off.
-- *Reports* add derived values (kcat, Ki, activation parameters) when the data for them are given; otherwise SHORT and MEDIUM are as v3.51 wrote them. Reports go to files instead of LPT1.
+- *Calculations* are in double precision, with 273.15 K and R = 1.98720 cal mol⁻¹ K⁻¹. Bounds are editable, and any parameter but the Arrhenius ones and the linear slope can be fixed. At an active bound the usual 95% interval is unreliable and is omitted. Check the bound and compare equations before interpreting the mechanism.
+- *Fixed v0 and A0* use the value entered in Fitting options. Select **Use mean** to use the mean velocity at zero concentration or the mean activity at time zero when measured. The analysis file records the choice. Older files without it use the mean for fixed v0 and the entered value for fixed A0. Reopen new files in an updated build so the choice is respected.
+- *Limits:* no 50-point limit, and none on MPA datasets. The missing-value convention for version 3.51 spreadsheet files can be changed.
+- *Reports* add derived values (kcat, Ki, activation parameters) when the data for them are given. Otherwise SHORT and MEDIUM follow v3.51. LONG uses extra digits for straight lines with large offsets. Reports go to files instead of LPT1.
 - Routines v3.51 never called (Runge–Kutta, polynomial and non-linear solvers, the random number generator, the Tukey and Dunnett tables) are not ported.
 
 ## AI assistance

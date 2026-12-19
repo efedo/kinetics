@@ -15,7 +15,7 @@ constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 constexpr const char* kTitle = "Kinetics analysis";
 
 // Every digit, so that the values read back are the values saved. NaN is an
-// empty cell; infinities are "inf" and "-inf", which strtod reads back.
+// empty cell. Write infinities explicitly so validation can flag them.
 std::string number(double v) {
     if (std::isnan(v)) return {};
     if (std::isinf(v)) return v > 0 ? "inf" : "-inf";
@@ -44,15 +44,21 @@ std::optional<double> to_number(std::string_view s) {
     const std::string tmp(s);
     char* end = nullptr;
     const double v = std::strtod(tmp.c_str(), &end);
-    if (end == tmp.c_str() || *end != '\0') return std::nullopt;
+    if (end != tmp.c_str() + tmp.size()) return std::nullopt;
     return v;
 }
 
-// A number within int range, truncated toward zero ("2.5" is 2).
+// A recognised setting must parse completely. Missing settings keep defaults.
 std::optional<int> to_int(std::string_view s) {
     const auto v = to_number(s);
-    if (!v || !(std::fabs(*v) < 1e9)) return std::nullopt;
+    if (!v || !(std::fabs(*v) < 1e9) || std::trunc(*v) != *v) return std::nullopt;
     return static_cast<int>(*v);
+}
+
+std::optional<bool> to_flag(std::string_view s) {
+    const auto v = to_int(s);
+    if (!v || (*v != 0 && *v != 1)) return std::nullopt;
+    return *v == 1;
 }
 
 // "key = value", or nothing for a line without '='. The key is lower-cased
@@ -80,10 +86,9 @@ std::string format_project(const Project& p) {
     s += "estimates = " + std::to_string(static_cast<int>(p.guess)) + "\n";
     s += "iteration limit = " + std::to_string(p.maxIterations) + "\n";
     if (p.weighting != Weighting::None) s += std::string("weights = ") + weighting_name(p.weighting) + "\n";
-    if (p.enzyme > 0.0) {
-        s += "enzyme = " + number(p.enzyme) + "\n";
+    if (p.enzyme > 0.0) s += "enzyme = " + number(p.enzyme) + "\n";
+    if (p.enzyme > 0.0 || p.rateTime != TimeUnit::Minute)
         s += std::string("rate time = ") + time_unit_name(p.rateTime) + "\n";
-    }
     if (p.assaySubstrate > 0.0) s += "assay substrate = " + number(p.assaySubstrate) + "\n";
     if (p.assayKm > 0.0) s += "assay km = " + number(p.assayKm) + "\n";
     if (!p.levelName.empty()) s += "level name = " + one_line(p.levelName) + "\n";
@@ -92,7 +97,10 @@ std::string format_project(const Project& p) {
     for (size_t j = 0; j < p.params.size() && j < def.params.size(); ++j) {
         const auto& q = p.params[j];
         s += "parameter = " + std::string(def.params[j].name) + "; fixed = " + (q.fixed ? "1" : "0") +
-             "; value = " + number(q.value) + "; min = " + number(q.min) + "; max = " + number(q.max) + "\n";
+             "; value = " + number(q.value) + "; min = " + number(q.min) + "; max = " + number(q.max);
+        if (def.params[j].role == Role::V0 && q.fixed)
+            s += std::string("; mean at zero = ") + (q.meanAtZero ? "1" : "0");
+        s += "\n";
     }
     for (const auto& r : p.runs) {
         s += "\nrun = " + one_line(r.name) + "\n";
@@ -101,6 +109,12 @@ std::string format_project(const Project& p) {
         for (const auto& pt : r.points) s += number(pt.x) + ", " + number(pt.y) + "\n";
     }
     return s;
+}
+
+bool has_project_signature(std::string_view text) {
+    if (text.starts_with("\xEF\xBB\xBF")) text.remove_prefix(3);
+    text = trim(text);
+    return trim(text.substr(0, text.find('\n'))) == kTitle;
 }
 
 ProjectParse parse_project(std::string_view text) {
@@ -129,55 +143,74 @@ ProjectParse parse_project(std::string_view text) {
     // loop, since the equation line may come after them.
     // A parameter line's fields; one left out keeps the equation's default.
     struct ParamLine {
-        std::optional<bool> fixed;
+        size_t line = 0;
+        std::optional<bool> fixed, meanAtZero;
         std::optional<double> value, min, max;
     };
     std::vector<std::pair<std::string, ParamLine>> params;
-    // The run being read: after the first "run =" line, only a run's own
-    // keys (fitted, level) and its points are read; other settings are ignored.
     ProjectRun* run = nullptr;
+    auto invalid = [](size_t line, const std::string& reason) {
+        return ProjectParse{std::nullopt, "Line " + std::to_string(line) + ": " + reason + "."};
+    };
     for (; i < lines.size(); ++i) {
         const auto line = trim(lines[i]);
         if (line.empty() || line.front() == '#') continue;
         std::string key;
         std::string_view value;
         if (split_key(line, key, value)) {
+            auto badValue = [&] { return invalid(i + 1, "invalid " + key + " '" + std::string(value) + "'"); };
             if (key == "run") {
                 p.runs.push_back(ProjectRun{std::string(value), {}, false, std::nullopt});
                 run = &p.runs.back();
-            } else if (run) {
-                if (key == "fitted") run->fitted = to_int(value).value_or(0) != 0;
-                else if (key == "level") run->level = to_number(value);
-            } else if (key == "format") {
-                if (to_int(value).value_or(0) > 2) {
-                    out.error = "This analysis was saved by a newer version of Kinetics (format " + std::string(value) + ").";
-                    return out;
-                }
+                continue;
+            } else if (key == "fitted") {
+                const auto flag = to_flag(value);
+                if (!run || !flag) return badValue();
+                run->fitted = *flag;
+                continue;
+            } else if (key == "level") {
+                const auto level = to_number(value);
+                if (!run || !level || !std::isfinite(*level)) return badValue();
+                run->level = *level;
+                continue;
+            }
+            if (key == "format") {
+                const auto format = to_int(value);
+                if (!format || *format < 1) return badValue();
+                if (*format > 2)
+                    return invalid(i + 1, "this analysis was saved by a newer version of Kinetics (format " +
+                                              std::string(value) + ")");
             } else if (key == "equation") {
-                if (value.empty() || !model_from_letter(value[0])) {
-                    out.error = "Unknown equation '" + std::string(value) + "' (line " + std::to_string(i + 1) + ").";
-                    return out;
-                }
+                if (value.size() != 1 || !model_from_letter(value[0]))
+                    return invalid(i + 1, "unknown equation '" + std::string(value) + "'");
                 p.model = *model_from_letter(value[0]);
-            } else if (key == "method") {
-                p.method = to_int(value).value_or(1) == 2 ? Method::GaussNewton : Method::Marquardt;
-            } else if (key == "estimates") {
-                p.guess = to_int(value).value_or(1) == 2 ? GuessMode::Manual : GuessMode::Automatic;
+            } else if (key == "method" || key == "estimates") {
+                const auto mode = to_int(value);
+                if (!mode || (*mode != 1 && *mode != 2)) return badValue();
+                if (key == "method") p.method = static_cast<Method>(*mode);
+                else p.guess = static_cast<GuessMode>(*mode);
             } else if (key == "iteration limit") {
-                p.maxIterations = std::max(0, to_int(value).value_or(0));
+                const auto limit = to_int(value);
+                if (!limit || *limit < 0) return badValue();
+                p.maxIterations = *limit;
             } else if (key == "weights") {
-                p.weighting = Weighting::None;
-                for (auto w : {Weighting::InverseY, Weighting::InverseY2, Weighting::ReplicateSd})
-                    if (value == weighting_name(w)) p.weighting = w;
-            } else if (key == "enzyme") {
-                p.enzyme = std::max(0.0, to_number(value).value_or(0.0));
+                std::optional<Weighting> parsed;
+                for (auto w : {Weighting::None, Weighting::InverseY, Weighting::InverseY2, Weighting::ReplicateSd})
+                    if (value == weighting_name(w)) parsed = w;
+                if (!parsed) return badValue();
+                p.weighting = *parsed;
+            } else if (key == "enzyme" || key == "assay substrate" || key == "assay km") {
+                const auto concentration = to_number(value);
+                if (!concentration || !std::isfinite(*concentration) || *concentration < 0) return badValue();
+                if (key == "enzyme") p.enzyme = *concentration;
+                else if (key == "assay substrate") p.assaySubstrate = *concentration;
+                else p.assayKm = *concentration;
             } else if (key == "rate time") {
+                std::optional<TimeUnit> parsed;
                 for (auto u : {TimeUnit::Second, TimeUnit::Minute, TimeUnit::Hour})
-                    if (value == time_unit_name(u)) p.rateTime = u;
-            } else if (key == "assay substrate") {
-                p.assaySubstrate = std::max(0.0, to_number(value).value_or(0.0));
-            } else if (key == "assay km") {
-                p.assayKm = std::max(0.0, to_number(value).value_or(0.0));
+                    if (value == time_unit_name(u)) parsed = u;
+                if (!parsed) return badValue();
+                p.rateTime = *parsed;
             } else if (key == "level name") {
                 p.levelName = std::string(value);
             } else if (key == "x unit") {
@@ -189,6 +222,7 @@ ProjectParse parse_project(std::string_view text) {
                 // out keeps the equation's default (applied below).
                 std::string name;
                 ParamLine q;
+                q.line = i + 1;
                 size_t start = 0;
                 bool first = true;
                 while (start <= value.size()) {
@@ -201,19 +235,27 @@ ProjectParse parse_project(std::string_view text) {
                     } else {
                         std::string k;
                         std::string_view v;
-                        if (split_key(field, k, v)) {
-                            const auto num = to_number(v);
-                            if (k == "fixed") q.fixed = num.value_or(0.0) != 0.0;
-                            else if (k == "value") q.value = num;
-                            else if (k == "min") q.min = num;
-                            else if (k == "max") q.max = num;
-                        }
+                        if (!split_key(field, k, v)) return badValue();
+                        if (k == "fixed" || k == "mean at zero") {
+                            auto& dest = k == "fixed" ? q.fixed : q.meanAtZero;
+                            if (dest) return badValue();
+                            dest = to_flag(v);
+                            if (!dest) return badValue();
+                        } else if (k == "value" || k == "min" || k == "max") {
+                            auto& dest = k == "value" ? q.value : k == "min" ? q.min : q.max;
+                            if (dest) return badValue();
+                            dest = to_number(v);
+                            if (!dest || !std::isfinite(*dest)) return badValue();
+                        } else return badValue();
                     }
                     start = semi + 1;
                 }
                 params.emplace_back(name, q);
+            } else {
+                continue;  // unknown settings are reserved for later versions
             }
-            continue;  // other settings are for later versions
+            if (run) return invalid(i + 1, key + " must precede the first run");
+            continue;
         }
         if (!run) continue;
         // A point: "x, y", either of which may be empty.
@@ -221,7 +263,8 @@ ProjectParse parse_project(std::string_view text) {
         const auto xs = comma == std::string_view::npos ? line : line.substr(0, comma);
         const auto ys = comma == std::string_view::npos ? std::string_view() : line.substr(comma + 1);
         const auto x = to_number(xs), y = to_number(ys);
-        if ((!x && !trim(xs).empty()) || (!y && !trim(ys).empty())) {
+        if ((!trim(xs).empty() && (!x || !std::isfinite(*x))) ||
+            (!trim(ys).empty() && (!y || !std::isfinite(*y)))) {
             out.error = "Line " + std::to_string(i + 1) + " is not a point (x, y): '" + std::string(line) + "'.";
             return out;
         }
@@ -231,17 +274,29 @@ ProjectParse parse_project(std::string_view text) {
     // The parameters as saved, when they are the equation's.
     const auto& def = model_def(p.model);
     p.params = default_param_settings(p.model);
-    bool match = params.size() == def.params.size();
-    for (size_t j = 0; match && j < params.size(); ++j) match = params[j].first == def.params[j].name;
-    if (match)
-        for (size_t j = 0; j < params.size(); ++j) {
-            auto& d = p.params[j];
-            const auto& q = params[j].second;
-            if (q.fixed) d.fixed = *q.fixed;
-            if (q.value) d.value = *q.value;
-            if (q.min) d.min = *q.min;
-            if (q.max) d.max = *q.max;
-        }
+    // An absent parameter list is allowed. A supplied list must match in full.
+    for (size_t j = 0; j < params.size(); ++j) {
+        const auto& [name, q] = params[j];
+        if (j >= def.params.size() || name != def.params[j].name)
+            return invalid(q.line, "unexpected parameter '" + name + "' for " + std::string(def.shortName));
+        const auto& pd = def.params[j];
+        auto& d = p.params[j];
+        if (q.fixed) d.fixed = *q.fixed;
+        if (q.value) d.value = *q.value;
+        if (q.min) d.min = *q.min;
+        if (q.max) d.max = *q.max;
+        if (d.min > d.max) return invalid(q.line, "lower bound exceeds upper bound for " + name);
+        if (d.fixed && !pd.fixable) return invalid(q.line, name + " cannot be fixed");
+        if (q.meanAtZero && (!d.fixed || pd.role != Role::V0))
+            return invalid(q.line, "unexpected mean at zero for " + name);
+        // Old files took v0 from zero-concentration observations. A0 is a
+        // starting activity, so an existing explicit value must be honoured.
+        if (d.fixed && pd.role == Role::V0)
+            d.meanAtZero = q.meanAtZero.value_or(p.model != ModelId::Inactivation);
+    }
+    if (!params.empty() && params.size() < def.params.size())
+        return invalid(params.back().second.line, "incomplete parameter list, expected " +
+                                                   std::string(def.params[params.size()].name) + " next");
     if (p.runs.empty()) p.runs.push_back(ProjectRun{"Run 1", {}, false, std::nullopt});
     out.project = std::move(p);
     return out;

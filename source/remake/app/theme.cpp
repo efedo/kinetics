@@ -66,7 +66,7 @@ constexpr Scheme kStandardDark{
 
 constexpr Scheme kStandardLight{
     false,
-    {rgb(0x1f2124), rgb(0x6b6f76), rgb(0x2b6cb0), rgb(0x956400), rgb(0xc0362c), rgb(0xf7d4d1), rgb(0x2e7d3c)},
+    {rgb(0x1f2124), rgb(0x6b6f76), rgb(0x2b6cb0), rgb(0x895b00), rgb(0xc0362c), rgb(0xf7d4d1), rgb(0x2e7d3c)},
     rgb(0x45484e),
     rgb(0xf3f3f5), rgb(0xe8e9ec), rgb(0xffffff, 0.98f), rgb(0xffffff), rgb(0xe8e9ec), rgb(0xdfe0e4),
     rgb(0xe5e6e9), rgb(0xdcdee2), rgb(0xd3d5da),
@@ -82,7 +82,7 @@ constexpr Scheme kStandardLight{
 
 constexpr Scheme kSoftLight{
     false,
-    {rgb(0x1f2937), rgb(0x6b7280), rgb(0x4f46e5), rgb(0xb45309), rgb(0xdc2626), rgb(0xfee2e2), rgb(0x059669)},
+    {rgb(0x1f2937), rgb(0x6b7280), rgb(0x4f46e5), rgb(0xb45309), rgb(0xc52525), rgb(0xfee2e2), rgb(0x047857)},
     rgb(0x4b5563),
     rgb(0xeef1f5), rgb(0xffffff), rgb(0xffffff, 0.99f), rgb(0xffffff), rgb(0xf3f4f6), rgb(0xeef1f5),
     rgb(0xf8fafc), rgb(0xf1f5f9), rgb(0xffffff),
@@ -112,7 +112,7 @@ constexpr Scheme kSoftDark{
 
 constexpr Scheme kSlateLight{
     false,
-    {rgb(0x18181b), rgb(0x71717a), rgb(0x0d9488), rgb(0xb45309), rgb(0xdc2626), rgb(0xfee2e2), rgb(0x059669)},
+    {rgb(0x18181b), rgb(0x71717a), rgb(0x0f766e), rgb(0xb45309), rgb(0xc52525), rgb(0xfee2e2), rgb(0x047857)},
     rgb(0x3f3f46),
     rgb(0xf4f4f5), rgb(0xffffff), rgb(0xffffff, 0.99f), rgb(0xffffff), rgb(0xfafafa), rgb(0xf4f4f5),
     rgb(0xffffff), rgb(0xfafafa), rgb(0xffffff),
@@ -142,7 +142,7 @@ constexpr Scheme kSlateDark{
 
 constexpr Scheme kPaperLight{
     false,
-    {rgb(0x2b2621), rgb(0x7a7066), rgb(0x1f6f54), rgb(0xa16207), rgb(0xb42318), rgb(0xfbe3df), rgb(0x2f7d4f)},
+    {rgb(0x2b2621), rgb(0x7a7066), rgb(0x1f6f54), rgb(0x955908), rgb(0xb42318), rgb(0xfbe3df), rgb(0x2f7d4f)},
     rgb(0x4a433c),
     rgb(0xf1ece3), rgb(0xfffdf8), rgb(0xfffdf8, 0.99f), rgb(0xfffefb), rgb(0xf6f1e8), rgb(0xf1ece3),
     rgb(0xffffff), rgb(0xfbf8f2), rgb(0xffffff),
@@ -513,6 +513,7 @@ std::optional<StyleChoice> style_from_name(std::string_view name) {
 bool style_cards() { return preset(g_style).m.cards; }
 ImVec4 card_colour() { return g_scheme->card; }
 ImVec4 primary_text_colour() { return g_scheme->accentText; }
+ImVec4 prediction_text_colour() { return g_scheme->dark ? rgb(0xffb45e) : rgb(0x923b05); }
 
 const Palette& palette() { return g_scheme->p; }
 

@@ -44,7 +44,7 @@ std::string number_text(std::optional<int> n) { return n ? std::to_string(*n) : 
 // The rows a report gives: v3.51's, then version 4's derived quantities,
 // each with its unit in its name. With v3.51's equations they are given once
 // the enzyme's concentration (or an assay's [S] and Km) is: without them
-// (and without units) every report is exactly v3.51's.
+// (and without units) the columns follow v3.51.
 std::vector<ParamRow> report_rows(const Analysis& a, const std::string& xUnit) {
     auto rows = a.parameter_rows();
     const bool asked = a.request.enzyme > 0.0 || (a.request.assaySubstrate > 0.0 && a.request.assayKm > 0.0);
@@ -58,8 +58,7 @@ std::vector<ParamRow> report_rows(const Analysis& a, const std::string& xUnit) {
     return rows;
 }
 
-// Units, given only when the user set some; without them every report is
-// exactly v3.51's.
+// Units, given only when the user set some.
 struct Units {
     bool any = false;
     std::string x, y;                 // of the data columns
@@ -206,11 +205,23 @@ std::string format_medium(const Analysis& a, const ReportOptions& opt, const Rep
 // An empty field is a line to fill in by hand.
 std::string blank_or(const std::string& s) { return s.empty() ? std::string(40, '_') : s; }
 
+// Keep six significant digits across the observed range of a straight line.
+// A large common offset can otherwise use up all six before X or Y changes.
+int line_digits(double lo, double hi) {
+    const double span = hi - lo;
+    if (!(span > 0.0) || !std::isfinite(span)) return 6;
+    const double magnitude = std::max(std::fabs(lo), std::fabs(hi));
+    const int offset = static_cast<int>(std::floor(std::log10(magnitude)) - std::floor(std::log10(span)));
+    return std::clamp(6 + offset, 6, std::numeric_limits<double>::max_digits10);
+}
+
 // LONG: the header, the results, the interpretation and notes, the table of
 // residuals and the residual tests, ending with a rule of '='.
 std::string format_long(const Analysis& a, const ReportOptions& opt, const ReportContext& ctx) {
     const auto& def = model_def(a.model());
     const std::string in = "    ";
+    const int xd = a.linear ? line_digits(a.xMin, a.xMax) : 6;
+    const int yd = a.linear ? line_digits(a.yMin, a.yMax) : 6;
     std::ostringstream os;
     const auto num = report_number(opt, ctx);
 
@@ -240,14 +251,18 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
     const auto rows = report_rows(a, ctx.xUnit);
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
-        os << in << r.name << ": " << fmt_g(r.value) << " +/- " << fmt_g(r.sd);
+        os << in << r.name << ": " << fmt_g(r.value, std::max(xd, yd)) << " +/- " << fmt_g(r.sd);
         if (u.any && !u.params[i].empty()) os << " " << u.params[i];
         if (r.value != 0.0 && std::isfinite(r.value) && std::isfinite(r.sd))
             os << printf_str("  (%.2f%%)", std::fabs(r.sd * 100.0 / r.value));
         if (r.derived) os << "  (derived)";
+        if (r.atBound) os << (r.derived ? "  (input at limit)" : "  (at limit)");
         os << "\n";
     }
-    os << "\n" << in << "A std. dev. of +/- 0 indicates that this parameter was fixed.\n";
+    if (a.linear && a.fit.stdDev == 0.0)
+        os << "\n" << in << "The line fits exactly. The fitted coefficients have zero standard deviation.\n";
+    else
+        os << "\n" << in << "A std. dev. of +/- 0 indicates that this parameter was fixed.\n";
 
     const auto interp = a.interpretation();
     if (!interp.empty()) os << "\n";
@@ -261,21 +276,34 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
     const std::string yhat = arrhenius ? "log10(vhat)" : y + "hat";
     const std::string residName = arrhenius ? "v-vhat" : y + "-" + yhat;  // v3.51's heading
     const std::string xh = with_unit(x, u.x), yh = with_unit(y, u.y);
-    const int xw = u.any ? width_for(xh, 10) + 2 : 12, yw = u.any ? width_for(yh, 10) + 2 : 12;
+    int xw = u.any ? width_for(xh, 10) + 2 : 12, yw = u.any ? width_for(yh, 10) + 2 : 12;
+    int fitWidth = 14;
+    if (xd > 6 || yd > 6) {
+        for (size_t i = 0; i < a.data.size(); ++i) {
+            xw = std::max(xw, static_cast<int>(fmt_g(a.data[i].x, xd).size()) + 2);
+            yw = std::max(yw, static_cast<int>(fmt_g(a.data[i].y, yd).size()) + 2);
+            fitWidth = std::max(fitWidth, static_cast<int>(fmt_g(a.yhat[i], yd).size()) + 2);
+        }
+    }
     // With levels, a column for each point's, after x.
     const bool levels = !a.z.empty();
     const std::string zh(def.zName);
     const int zw = levels ? width_for(zh, 10) + 2 : 0;
-    const std::string head = printf_str("%-10s%-*s%-*s%-*s%-14s%-14s%s", "Pair #", xw, xh.c_str(), zw,
-                                        levels ? zh.c_str() : "", yw, yh.c_str(), yhat.c_str(), residName.c_str(),
-                                        "> 2 S.D. ?");
+    const bool weighted = !a.weights.empty();
+    if (weighted)
+        os << "\n" << in << "Weighted residual = residual x sqrt(weight). A star marks an absolute weighted residual"
+           << " of at least 2 SD (" << fmt_g(2.0 * a.fit.stdDev) << ").\n";
+    const std::string head = printf_str("%-10s%-*s%-*s%-*s%-*s%-14s%s", "Pair #", xw, xh.c_str(), zw,
+                                        levels ? zh.c_str() : "", yw, yh.c_str(), fitWidth, yhat.c_str(), residName.c_str(),
+                                        weighted ? "Weighted residual  >= 2 SD?" : "> 2 S.D. ?");
     os << "\n" << in << head << "\n";
     os << in << std::string(std::max<size_t>(72, head.size()), '-') << "\n";
     for (size_t i = 0; i < a.data.size(); ++i) {
-        std::string line = printf_str(" %-9zu%-*s%-*s%-*s%-14s%-14s%s", i + 1, xw, fmt_g(a.data[i].x).c_str(), zw,
-                                      levels ? fmt_g(a.z[i]).c_str() : "", yw, fmt_g(a.data[i].y).c_str(),
-                                      fmt_g(a.yhat[i]).c_str(), printf_str("%+.5e", a.resid[i]).c_str(),
-                                      a.largeResidual[i] ? "   *" : "");
+        std::string line = printf_str(" %-9zu%-*s%-*s%-*s%-*s%-14s", i + 1, xw, fmt_g(a.data[i].x, xd).c_str(), zw,
+                                      levels ? fmt_g(a.z[i]).c_str() : "", yw, fmt_g(a.data[i].y, yd).c_str(),
+                                      fitWidth, fmt_g(a.yhat[i], yd).c_str(), printf_str("%+.5e", a.resid[i]).c_str());
+        if (weighted) line += printf_str("%-+19.5e", a.weighted_residual(i));
+        if (a.largeResidual[i]) line += "   *";
         while (!line.empty() && line.back() == ' ') line.pop_back();
         os << in << line << "\n";
     }
@@ -328,6 +356,22 @@ std::string format_report(const Analysis& a, const ReportOptions& opt, const Rep
         case ReportFormat::Long: return format_long(a, opt, ctx);
     }
     return {};
+}
+
+bool compatible_report(std::istream& file, const Analysis& a, const ReportOptions& opt, ReportContext ctx) {
+    // Never join the next report to an unfinished row. Only the first line
+    // and last byte are needed, even for a large series of runs.
+    file.seekg(-1, std::ios::end);
+    if (file.get() != '\n') return false;
+    file.seekg(0);
+    std::string heading;
+    std::getline(file, heading);
+    if (heading.starts_with("\xEF\xBB\xBF")) heading.erase(0, 3);
+    if (heading.ends_with('\r')) heading.pop_back();
+    if (opt.format == ReportFormat::Long) return heading.starts_with("    Experiment type: ");
+    ctx.firstInFile = true;
+    const auto expected = format_report(a, opt, ctx);
+    return heading == expected.substr(0, expected.find('\n'));
 }
 
 // Today's local date in English, e.g. "Friday, November 13, 2026".

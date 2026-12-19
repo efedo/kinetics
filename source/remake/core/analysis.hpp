@@ -52,6 +52,9 @@ struct AnalysisRequest {
     std::vector<double> z;
 };
 
+// The same observations supply both the fixed-value preview and the fit.
+std::optional<double> mean_at_zero(const std::vector<Point>& data);
+
 // A row of the parameter table: a fitted constant, or a quantity derived from them.
 struct ParamRow {
     std::string name;
@@ -66,6 +69,7 @@ struct ParamRow {
     // fill_x_unit) and how they were found.
     std::string unit;
     std::string about;
+    bool atBound = false;  // this parameter or an input to this derived quantity is at a limit
 };
 
 // A derived quantity's unit with the unit of X in place of {x} ("1/s per
@@ -102,6 +106,11 @@ struct Analysis {
     double aicc = std::numeric_limits<double>::quiet_NaN();
 
     ModelId model() const { return request.model; }
+    // Fitted values keep a straight line's centred coordinates throughout.
+    double predict(double x, double zLevel = 0.0) const;
+    std::optional<double> predict_x(double y) const;
+    // The signed value used for the two-SD flag. With unit weights this is the raw residual.
+    double weighted_residual(size_t i) const;
     // v3.51's rows (with Ea in kJ/mol for the Arrhenius equation), and
     // their 95% confidence intervals.
     std::vector<ParamRow> parameter_rows() const;
@@ -121,8 +130,7 @@ struct Analysis {
     std::vector<std::string> interpretation() const;
     std::vector<std::string> residual_test_lines() const;
     // Free parameters that ended at (within a relative 1e-9 of) a bound: the
-    // data did not determine them. v3.51 did not report this, so the reports
-    // leave it out; the modern interface shows it.
+    // the usual two-sided interval is unreliable for them and their derived quantities.
     std::vector<BoundHit> parameters_at_bounds() const;
 };
 
@@ -155,13 +163,16 @@ struct EquationComparison {
         ModelId model;
         std::optional<Analysis> analysis;  // none if the fit failed
         std::string error;
-        // AICc less the best's, and exp(-delta/2) normalised over the rows
-        // that have an AICc; NaN for the others.
+        bool converged() const;
+        bool rankable() const;
+        // Leave both blank unless at least two fits can be ranked.
         double deltaAicc = std::numeric_limits<double>::quiet_NaN();
         double akaikeWeight = std::numeric_limits<double>::quiet_NaN();
         std::vector<FTest> tests;  // against each more general rival that was fitted
     };
     std::vector<Row> rows;  // best (lowest AICc) first; failed fits last
+    enum class Ranking { Insufficient, Unclear, Clear };
+    Ranking ranking() const;
 };
 // The equations an equation is compared with, itself included (for
 // example the four kinds of inhibition); just itself when there are none.
@@ -169,9 +180,8 @@ std::vector<ModelId> rival_equations(ModelId model);
 // `request` with each rival in turn as its equation, with its default
 // settings (the chosen one keeps the request's).
 EquationComparison compare_equations(const AnalysisRequest& request);
-// The special case of `model` that its constant `param` at the upper (or
-// lower) bound of its range stands for: Kiu at its upper bound is
-// competitive inhibition, say. None if there is none.
+// A simpler equation to compare in this direction, e.g. competitive
+// inhibition as Kiu tends to infinity. A finite bound need not approximate it.
 std::optional<ModelId> special_case_at_bound(ModelId model, int param, bool upper);
 
 // Valid points sorted by x then y.

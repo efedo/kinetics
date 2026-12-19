@@ -1,4 +1,4 @@
-# Builds the WebAssembly version, runs the core tests under Node.js, and
+# Builds the WebAssembly version, runs the core and browser tests, and
 # publishes the page to GitHub Pages (https://efedo.github.io/kinetics/).
 # In a private repository (the archive) it only builds and tests.
 #
@@ -10,19 +10,17 @@ name: Web build and GitHub Pages
 on:
   push:
     branches: [main]
+  pull_request:
   workflow_dispatch:
 
-# pages and id-token are what the deploy job needs; set here, the build job
-# gets them too.
 permissions:
   contents: read
-  pages: write
-  id-token: write
+  pages: read
 
 # Let a running deployment finish; queue the next one.
 concurrency:
-  group: pages
-  cancel-in-progress: false
+  group: pages-${{ github.event.pull_request.number || 'publish' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   EMSDK_VERSION: 6.0.13  # the version the project is built and tested with
@@ -50,31 +48,43 @@ jobs:
           cmake --build --preset wasm-release
           ctest --preset wasm-release
 
+      - name: Exercise the web application in Chromium
+        run: |
+          python3 -m pip install -r tests/web/requirements.txt
+          python3 -m playwright install --with-deps chromium
+          python3 tests/web/test_browser.py
+
       # The page fetches index.js and index.wasm with the commit in their
       # addresses (index.js?v=<commit>), so that after a deployment no browser
       # mixes a cached file with new ones (Pages lets them be kept 10 minutes).
       - name: Collect the page
+        if: ${{ github.event_name != 'pull_request' && !github.event.repository.private }}
         run: |
           mkdir _site
-          cp out/build/wasm-release/index.html out/build/wasm-release/index.js out/build/wasm-release/index.wasm _site/
+          cp out/build/wasm-release/{index.html,index.js,index.wasm,editor.js} _site/
           build="${GITHUB_SHA::12}"
           # The token in shell.html's script, and the first src=index.js on each
           # line; the greps fail the job if either was not found.
           sed -i -E "s/@BUILD_ID@/${build}/g; s/src=(\"?)index\.js/src=\1index.js?v=${build}/" _site/index.html
           grep -q "index.js?v=${build}" _site/index.html
+          grep -q "editor.js?v=${build}" _site/index.html
           grep -q "'${build}'\|\"${build}\"" _site/index.html
 
       - uses: actions/configure-pages@v5
-        if: ${{ !github.event.repository.private }}
+        if: ${{ github.event_name != 'pull_request' && !github.event.repository.private }}
 
       - uses: actions/upload-pages-artifact@v3
-        if: ${{ !github.event.repository.private }}
+        if: ${{ github.event_name != 'pull_request' && !github.event.repository.private }}
         with:
           path: _site
 
   deploy:
     needs: build
-    if: ${{ !github.event.repository.private }}
+    if: ${{ github.event_name != 'pull_request' && !github.event.repository.private }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
     runs-on: ubuntu-latest
     environment:
       name: github-pages

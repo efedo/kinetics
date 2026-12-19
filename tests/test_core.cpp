@@ -134,6 +134,7 @@ void test_v0_taken_from_zero_concentration() {
     const auto c = model_cases()[6];  // linear inhibition, data include [I] = 0
     auto req = request(c.model, exact_data(c));
     req.params[1].fixed = true;
+    req.params[1].meanAtZero = true;
     req.params[1].value = 999.0;  // overridden by the measurement at [I] = 0
     const auto a = must_analyse(req);
     CHECK_REL(a.fit.p[1], 20.0, 1e-12);

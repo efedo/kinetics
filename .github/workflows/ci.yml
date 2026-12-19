@@ -1,4 +1,4 @@
-# Builds the desktop program and runs the core tests on Linux (GCC),
+# Builds the desktop program and runs core and application tests on Linux (GCC),
 # Windows (MSVC) and macOS (Apple Clang), and runs the core tests again
 # under AddressSanitizer and UndefinedBehaviorSanitizer. The WebAssembly
 # build is tested by pages.yml.
@@ -29,6 +29,15 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
+      - name: Test repository tools in disposable directories
+        run: python3 -B -m unittest discover -s tools -p 'test_*.py'
+
+      - name: Use the documented minimum CMake for the full desktop build
+        run: |
+          python3 -m venv "$RUNNER_TEMP/minimum"
+          "$RUNNER_TEMP/minimum/bin/pip" install --only-binary=:all: cmake==3.24.0
+          echo "$RUNNER_TEMP/minimum/bin" >> "$GITHUB_PATH"
+
       # Ninja, and the headers SDL needs for its X11 and Wayland video. SDL
       # stops if it finds X11 without one of the extensions listed here.
       - name: Install Ninja and SDL's dependencies
@@ -42,6 +51,7 @@ jobs:
 
       - name: Build and test
         run: |
+          cmake --version | grep -Fx 'cmake version 3.24.0'
           cmake --preset x64-release
           cmake --build --preset x64-release
           ctest --preset x64-release

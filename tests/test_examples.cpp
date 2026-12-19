@@ -62,11 +62,12 @@ std::vector<Run> runs_of(const Example& e) {
             out.push_back(std::move(r));
         }
     } else {
-        const auto p = is_v351_spreadsheet(text) ? parse_spreadsheet(text)
-                                                 : parse_run_table(text, e.kind == K::RunsInRows);
+        const bool legacy = is_v351_spreadsheet(text);
+        const auto p = legacy ? parse_spreadsheet(text) : parse_run_table(text, e.kind == K::RunsInRows);
+        const auto missing = legacy ? MissingValues::Negative : MissingValues::Blanks;
         CHECK_MSG(p.file.has_value(), p.error);
         if (p.file)
-            for (const auto& r : p.file->runs) out.push_back({r.name, p.file->points(r, true)});
+            for (const auto& r : p.file->runs) out.push_back({r.name, p.file->points(r, missing)});
     }
     return out;
 }
@@ -160,9 +161,14 @@ TEST_CASE(examples_constants, "examples: the data give back the constants they w
         // Among its rivals the true equation is best, or no worse than one
         // it is a special case of.
         if (rival_equations(e.truth).size() < 2) continue;
-        for (const auto& r : compare_equations(request_of(e, e.truth)).rows) {
+        const auto comparison = compare_equations(request_of(e, e.truth));
+        for (const auto& r : comparison.rows) {
             if (r.model != e.truth) continue;
-            CHECK_MSG(r.deltaAicc < 2.0, std::string(e.name));
+            if (e.truth == M::InhibitionLinear) {
+                // The example supplies no enzyme concentration for tight binding.
+                CHECK(r.rankable() && std::isnan(r.deltaAicc));
+                CHECK(comparison.ranking() == EquationComparison::Ranking::Insufficient);
+            } else CHECK_MSG(r.deltaAicc < 2.0, std::string(e.name));
             for (const auto& t : r.tests) CHECK_MSG(t.p > 0.01, std::string(e.name));
         }
     }

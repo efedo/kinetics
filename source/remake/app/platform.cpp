@@ -11,6 +11,7 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+#include <imgui_internal.h>
 #endif
 
 namespace app {
@@ -83,6 +84,7 @@ const SDL_DialogFileFilter* filters_for(FilePurpose p) {
         case FilePurpose::SaveTable: return kTableFilters;
         case FilePurpose::ImportSpreadsheet:
         case FilePurpose::ImportData: return kSpreadsheetFilters;
+        case FilePurpose::ExportResults:
         case FilePurpose::ExportRuns: return kRunsFilters;
         case FilePurpose::ImportMpa: return kMpaFilters;
         case FilePurpose::ReportFile: return kReportFilters;
@@ -95,8 +97,9 @@ const SDL_DialogFileFilter* filters_for(FilePurpose p) {
 // SDL's callback, on whatever thread SDL chooses (or at once, on failure):
 // it only queues the UTF-8 path, which SDL frees on return.
 void SDLCALL on_dialog(void* userdata, const char* const* filelist, int /*filter*/) {
-    if (!filelist || !filelist[0]) return;  // cancelled or error
-    push_result(static_cast<FilePurpose>(reinterpret_cast<intptr_t>(userdata)), filelist[0]);
+    const auto purpose = static_cast<FilePurpose>(reinterpret_cast<intptr_t>(userdata));
+    if (filelist && filelist[0]) push_result(purpose, filelist[0]);
+    else if (purpose == FilePurpose::SaveAnalysis) push_result(purpose, {});  // cancel any deferred close
 }
 
 // The purpose travels as the callback's userdata pointer.
@@ -156,6 +159,8 @@ std::optional<std::string> request_clipboard_text() {
     return std::string(t ? t : "");
 }
 
+void cancel_table_paste() {}
+
 void persist_file(const std::filesystem::path&) {}
 void restore_persisted_file(const std::filesystem::path&) {}
 
@@ -166,7 +171,16 @@ void restore_persisted_file(const std::filesystem::path&) {}
 // Everything here runs on the browser's one thread: the JavaScript callbacks
 // come between frames.
 namespace {
-std::string g_clipCache;  // last text copied in the app or read from the browser
+// The browser may reply after another edit, focus change or paste request.
+struct FieldPaste {
+    unsigned ticket;
+    ImGuiID field;
+    int cursor, start, end;
+    std::string before, text;
+};
+unsigned nextTicket = 0;
+std::optional<unsigned> tableTicket;
+std::optional<FieldPaste> fieldPaste;
 }  // namespace
 
 extern "C" {
@@ -176,13 +190,16 @@ EMSCRIPTEN_KEEPALIVE void kinetics_web_file_chosen(int purpose, const char* path
     push_result(static_cast<FilePurpose>(purpose), path ? path : "");
 }
 
-// forPaste: 1 when requested by "Paste data", 0 for a background refresh.
-// text is null when the browser refused or had no text; Paste data then gets
-// "", which App::apply_pasted_text explains.
-EMSCRIPTEN_KEEPALIVE void kinetics_web_clipboard(int forPaste, const char* text) {
-    std::lock_guard lock(g_mutex);
-    if (text) g_clipCache = text;
-    if (forPaste) g_paste = text ? std::string(text) : std::string();
+// Late replies, including failures, must still belong to the active request.
+EMSCRIPTEN_KEEPALIVE void kinetics_web_clipboard(unsigned ticket, const char* text) {
+    if (ticket == tableTicket) {
+        tableTicket.reset();
+        std::lock_guard lock(g_mutex);
+        g_paste = text ? text : "";
+    } else if (fieldPaste && fieldPaste->ticket == ticket) {
+        if (text && *text) fieldPaste->text = text;
+        else fieldPaste.reset();
+    }
 }
 
 }  // extern "C"
@@ -227,11 +244,14 @@ EM_JS(void, js_download, (const char* path, const char* name), {
 });
 
 // Asynchronous: the text arrives through kinetics_web_clipboard.
-EM_JS(void, js_read_clipboard, (int forPaste), {
+EM_JS(void, js_read_clipboard, (unsigned ticket), {
     const done = (text) => {
-        if (text === null) { _kinetics_web_clipboard(forPaste, 0); return; }
+        if (text === null || document.activeElement !== Module['canvas']) {
+            _kinetics_web_clipboard(ticket, 0);
+            return;
+        }
         const p = stringToNewUTF8(text);
-        _kinetics_web_clipboard(forPaste, p);
+        _kinetics_web_clipboard(ticket, p);
         _free(p);
     };
     if (!navigator.clipboard || !navigator.clipboard.readText) { done(null); return; }
@@ -268,18 +288,20 @@ const char* accept_for(FilePurpose p) {
     }
 }
 
-// Text copied inside the app is kept and also sent to the system clipboard.
-// Pasting with Ctrl+V uses the last known text and refreshes it from the
-// browser in the background (reading the clipboard is asynchronous), so
-// text copied in another program pastes from the second Ctrl+V on.
+// ImGui asks synchronously. Defer insertion until this exact read succeeds.
 const char* web_get_clipboard(ImGuiContext*) {
-    js_read_clipboard(0);
-    return g_clipCache.c_str();
+    const auto id = ImGui::GetActiveID();
+    if (auto* state = ImGui::GetInputTextState(id)) {
+        cancel_table_paste();
+        fieldPaste = FieldPaste{++nextTicket, id, state->GetCursorPos(), state->GetSelectionStart(),
+                                state->GetSelectionEnd(), state->GetText(), {}};
+        js_read_clipboard(nextTicket);
+    }
+    return nullptr;
 }
 
 void web_set_clipboard(ImGuiContext*, const char* text) {
-    g_clipCache = text ? text : "";
-    js_write_clipboard(g_clipCache.c_str());
+    js_write_clipboard(text ? text : "");
 }
 
 // localStorage keys go by file name alone ("kinetics:kinetics.ini").
@@ -287,9 +309,30 @@ std::string storage_key(const std::filesystem::path& p) { return "kinetics:" + p
 
 }  // namespace
 
+// After the frame has processed clicks and key releases, let the normal
+// text editor replace the selection and apply its character filters.
+void finish_field_paste() {
+    if (!fieldPaste) return;
+    const auto& p = *fieldPaste;
+    auto* state = ImGui::GetInputTextState(ImGui::GetActiveID());
+    if (!state || state->ID != p.field || state->GetCursorPos() != p.cursor || state->GetSelectionStart() != p.start ||
+        state->GetSelectionEnd() != p.end || state->GetText() != p.before) {
+        fieldPaste.reset();
+        return;
+    }
+    auto& io = ImGui::GetIO();
+    if (p.text.empty() || io.KeyCtrl || io.KeySuper) return;
+    io.AddInputCharactersUTF8(p.text.c_str());
+    fieldPaste.reset();
+}
+
 void set_title_bar_dark(bool) {}  // the browser's own
 
 void platform_init(SDL_Window*) {
+    // The virtual file system starts empty on every page load. A remembered
+    // report name can be used before the first Save dialog of this session.
+    std::error_code ec;
+    std::filesystem::create_directories("/downloads", ec);
     ImGuiPlatformIO& pio = ImGui::GetPlatformIO();
     pio.Platform_GetClipboardTextFn = web_get_clipboard;
     pio.Platform_SetClipboardTextFn = web_set_clipboard;
@@ -305,6 +348,7 @@ void show_save_dialog(FilePurpose purpose, const std::string& defaultLocation) {
         name = purpose == FilePurpose::ReportFile     ? "results.txt"
                : purpose == FilePurpose::SaveAnalysis ? "analysis.kinetics"
                : purpose == FilePurpose::ExportRuns   ? "runs.csv"
+               : purpose == FilePurpose::ExportResults ? "fit-results.csv"
                                                       : "data.csv";
     std::error_code ec;
     std::filesystem::create_directories("/downloads", ec);
@@ -315,8 +359,17 @@ void file_written(const std::filesystem::path& path) {
     js_download(path.string().c_str(), path.filename().string().c_str());
 }
 
+void cancel_table_paste() {
+    tableTicket.reset();
+    std::lock_guard lock(g_mutex);
+    g_paste.reset();
+}
+
 std::optional<std::string> request_clipboard_text() {
-    js_read_clipboard(1);
+    cancel_table_paste();
+    fieldPaste.reset();
+    tableTicket = ++nextTicket;
+    js_read_clipboard(*tableTicket);
     return std::nullopt;
 }
 

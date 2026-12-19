@@ -226,8 +226,12 @@ void App::point_tooltip(const kin::Analysis& a, int i) {
         ImGui::TextDisabled("Fitted %s = %s, residual %s%s", std::string(def.yName).c_str(),
                             kin::fmt_g(a.yhat[k], 6).c_str(), a.resid[k] >= 0.0 ? "+" : "",
                             kin::fmt_g(a.resid[k], 4).c_str());
+        if (!a.weights.empty())
+            ImGui::Text("Weighted residual %s (2 SD = %s)", kin::fmt_g(a.weighted_residual(k)).c_str(),
+                        kin::fmt_g(2 * a.fit.stdDev).c_str());
         if (k < a.largeResidual.size() && a.largeResidual[k])
-            ImGui::TextColored(palette().warning, "2 residual SDs or more from the curve");
+            ImGui::TextColored(palette().warning, "%s", a.weights.empty() ? "2 residual SDs or more from the curve"
+                                                                         : "Absolute weighted residual at least 2 SD");
     }
     ImGui::EndTooltip();
 }
@@ -299,9 +303,11 @@ void App::draw_plot_controls() {
     ImGui::SetItemTooltip("Fit the axes to the data again after zooming or panning");
     if (changed) refitPlot_ = true;
     same_line_if_fits(button_width("Copy results") + helpW);
+    ImGui::BeginDisabled(results_stale() || analysis_->fit.status != kin::FitStatus::Converged);
     if (ImGui::Button("Copy results")) copy_results();
-    ImGui::SetItemTooltip("Copy the parameters, and each point with its fitted value and residual, with all digits, "
-                          "as tables to paste into a spreadsheet. The Report tab has the full report.");
+    ImGui::SetItemTooltip("Copy full-precision estimates, 95%% intervals, bounds, weighting and fitted points "
+                          "to a spreadsheet.");
+    ImGui::EndDisabled();
     help_link(HelpId::Plotting);
 }
 
@@ -420,7 +426,7 @@ void App::draw_plot(const ImVec2& size) {
                                "X = %s", kin::fmt_g(*pd.xIntercept, 4).c_str());
         }
 
-        // The Calculate box's point: a cross of its answer's colour on the curve.
+        // The Calculate box's point: a bright cross on the curve.
         std::vector<ImVec2> crossAt;  // in pixels, for the point numbers to keep clear of
         if (calculated) {
             const auto [X, Y] = kin::plot_coordinates(a, plotType_, calculated->first, calculated->second);
@@ -429,7 +435,7 @@ void App::draw_plot(const ImVec2& size) {
                 cross.Marker = ImPlotMarker_Cross;
                 cross.MarkerSize = px(7.0f);
                 cross.LineWeight = px(2.5f);
-                cross.LineColor = faded(prediction_colour());
+                cross.LineColor = faded(prediction_marker_colour());
                 cross.Flags = ImPlotItemFlags_NoFit;
                 const double xs[1] = {X}, ys[1] = {Y};
                 ImPlot::PlotScatter("##calculated", xs, ys, 1, cross);
@@ -438,6 +444,16 @@ void App::draw_plot(const ImVec2& size) {
         }
 
         if (numberPoints_) number_points(pd, crossAt, ImGui::GetColorU32(faded(palette().textDim)));
+
+        if (markedPoint_ >= 0) {
+            const auto it = std::find(pd.labels.begin(), pd.labels.end(), markedPoint_ + 1);
+            if (it != pd.labels.end()) {
+                const auto i = static_cast<size_t>(it - pd.labels.begin());
+                ring(pd.px[i], pd.py[i]);
+                ImPlot::Annotation(pd.px[i], pd.py[i], faded(palette().accent), ImVec2(0, -px(24.0f)), true,
+                                   "Point %d", *it);
+            }
+        }
 
         // The point under the mouse: its exact values, and its row in the
         // data table highlighted.
@@ -453,7 +469,8 @@ void App::draw_plot(const ImVec2& size) {
     // The residuals against the same X: a good fit scatters them about zero.
     auto residual_strip = [&]() {
         if (!ImPlot::BeginPlot("##residstrip", ImVec2(0, 0), ImPlotFlags_NoTitle | ImPlotFlags_NoLegend)) return;
-        const std::string residualLabel = yUnit.empty() ? std::string("Residual") : "Residual (" + yUnit + ")";
+        std::string residualLabel = a.weights.empty() ? "Residual" : "Raw residual";
+        if (!yUnit.empty()) residualLabel += " (" + yUnit + ")";
         ImPlot::SetupAxes(xLabel.c_str(), residualLabel.c_str());
         if (refit) {
             // Symmetric about zero: 2.5 residual SDs, or a quarter more than the

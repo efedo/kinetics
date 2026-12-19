@@ -7,6 +7,7 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <string>
 
 #include "classic/dos.hpp"
 #include "classic/screen.hpp"
@@ -62,7 +63,33 @@ void plot::set_frame() {
     bottom = 12 * getmaxy() / 17;
 }
 
-Task<void> plot::linear_plot(const float* x, const float* y, int num, float intercept, float slope) {
+LinearPlotData::LinearPlotData(const kin::Analysis& fit) : analysis(fit) {
+    // Keep ordinary plots on their original axes. A tight range far from
+    // zero can collapse to one float, or hit VGA's undefined-value marker.
+    auto offset = [](double lo, double hi) {
+        const double range = hi - lo;
+        return (range > 0 && std::fabs(lo) > 1000 * range) || (hi >= 1e9 && range < 1e9) ? lo : 0.0;
+    };
+    xOffset = offset(fit.xMin, fit.xMax);
+    yOffset = offset(fit.yMin, fit.yMax);
+    x.resize(fit.data.size() + 1);
+    y.resize(fit.data.size() + 1);
+    for (size_t i = 0; i < fit.data.size(); ++i) {
+        x[i + 1] = plot_value(fit.data[i].x - xOffset);
+        y[i + 1] = plot_value(fit.data[i].y - yOffset);
+    }
+}
+
+float LinearPlotData::fitted_y(float plottedX) const {
+    return plot_value(analysis.predict(xOffset + plottedX) - yOffset);
+}
+
+Task<void> plot::linear_plot(const kin::Analysis& a) {
+    const LinearPlotData points(a);
+    const int num = static_cast<int>(a.data.size());
+    std::string caption;
+    if (points.xOffset != 0) caption += "dX = X - (" + kin::fmt_g(points.xOffset, 17) + ")";
+    if (points.yOffset != 0) caption += "  dY = Y - (" + kin::fmt_g(points.yOffset, 17) + ")";
     int key = '1';
     int driver = DETECT, mode = 0, origin = 1;
 
@@ -70,14 +97,21 @@ Task<void> plot::linear_plot(const float* x, const float* y, int num, float inte
     set_frame();
     while (key != ESC) {
         setgraphmode(getgraphmode());
-        get_min_max_point(num, x, y, origin);
-        get_linear_min_max_line(slope, intercept);
+        get_min_max_point(num, points.x.data(), points.y.data(), origin);
+        xmin_line = xmin_point;
+        xmax_line = xmax_point;
+        const float leftY = points.fitted_y(xmin_line), rightY = points.fitted_y(xmax_line);
+        ymin_line = MIN(leftY, rightY);
+        ymax_line = MAX(leftY, rightY);
         get_min_max_plot();
         draw_axes();
-        plot_points(num, x, y);
-        if (slope > 0) draw_straight_line(xmin_line, ymin_line, xmax_line, ymax_line);
-        else draw_straight_line(xmax_line, ymin_line, xmin_line, ymax_line);
-        label_graph("X", "Y", HORIZ_DIR, HORIZ_DIR);
+        plot_points(num, points.x.data(), points.y.data());
+        draw_straight_line(xmin_line, leftY, xmax_line, rightY);
+        label_graph(points.xOffset != 0 ? "dX" : "X", points.yOffset != 0 ? "dY" : "Y", HORIZ_DIR, HORIZ_DIR);
+        if (!caption.empty()) {
+            settextstyle(0, HORIZ_DIR, 1);
+            text_xy(getmaxx() / 2, top - 20, caption.c_str());
+        }
         // v3.51: a special key is read as two keys (0, then its scan code),
         // each redrawing the plot; Alt+D's scan code is a space.
         key = std::tolower(co_await getch());
@@ -331,20 +365,6 @@ void plot::get_min_max_point(int num, const float* xp, const float* yp, int orig
         ymin_point = MIN(ymin_point, 0.0f);
         xmax_point = MAX(xmax_point, 0.0f);
         xmin_point = MIN(xmin_point, 0.0f);
-    }
-}
-
-// The straight line over the points' x extent; its y extent is ordered by
-// the sign of the slope.
-void plot::get_linear_min_max_line(float slope, float intercept) {
-    xmin_line = xmin_point;
-    xmax_line = xmax_point;
-    if (slope > 0) {
-        ymin_line = slope * xmin_point + intercept;
-        ymax_line = slope * xmax_point + intercept;
-    } else {
-        ymin_line = slope * xmax_point + intercept;
-        ymax_line = slope * xmin_point + intercept;
     }
 }
 

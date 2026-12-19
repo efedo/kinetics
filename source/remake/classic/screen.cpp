@@ -27,8 +27,6 @@ constexpr char32_t kCp437High[128] = {
 
 int to_lower(int c) { return std::tolower(c & 0xFF); }
 int cp437_len(const std::string& utf8);
-bool is_alpha_c(int c) { return c < 0x80 && std::isalpha(c); }
-bool is_digit_c(int c) { return c >= '0' && c <= '9'; }
 bool is_print_c(int c) { return c >= 0x20 && c < 0x7F; }
 
 }  // namespace
@@ -78,29 +76,6 @@ std::string cp437(std::string_view s) {
 
 // ---- keystroke ------------------------------------------------------------------
 
-Task<int> keystroke::get_special_key() {
-    for (;;) {
-        int k = co_await getch();
-        if (k == SPECIAL) {
-            k = co_await getch();
-            co_return k;
-        }
-        beep();
-    }
-}
-
-Task<int> keystroke::get_non_special_key() {
-    for (;;) {
-        const int k = co_await getch();
-        if (k == SPECIAL) {
-            co_await getch();
-            beep();
-        } else {
-            co_return k;
-        }
-    }
-}
-
 Task<int> keystroke::get_keystroke(int& special) {
     int k = co_await getch();
     if (k != SPECIAL) {
@@ -138,27 +113,14 @@ Task<int> keystroke::get_letter(int low, int high) {
     co_return k;
 }
 
-Task<int> keystroke::get_alt() {
-    int k;
-    do {
-        k = co_await get_special_key();
-    } while (!is_alt(k));
-    co_return k;
-}
-
 int keystroke::is_direction(int c) {
     return c == HOME || c == UP || c == PGUP || c == LEFT || c == MIDDLE || c == RIGHT || c == END || c == DOWN ||
            c == PGDN || c == CTL_HOME || c == CTL_END || c == CTL_PGUP || c == CTL_RIGHT || c == CTL_LEFT ||
            c == CTL_PGDN;
 }
-int keystroke::is_edit(int c) { return c == INSERT || c == DELETE_KEY; }
 int keystroke::is_return(int c) { return c == RETURN || c == TAB || c == ESC; }
 int keystroke::is_function(int c) { return c >= F1 && c <= F10; }
-int keystroke::is_sfunction(int c) { return c >= sF1 && c <= sF10; }
-int keystroke::is_afunction(int c) { return c >= aF1 && c <= aF10; }
-int keystroke::is_cfunction(int c) { return c >= cF1 && c <= cF10; }
 int keystroke::is_digit(int c) { return c >= '0' && c <= '9'; }
-int keystroke::is_number_ass(int c) { return c == '+' || c == '-' || c == '.'; }
 int keystroke::is_alpha(int c) { return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'); }
 
 int keystroke::is_alt(int c) {
@@ -166,19 +128,6 @@ int keystroke::is_alt(int c) {
         if (c == a) return 1;
     return 0;
 }
-
-int keystroke::char_to_int(int c) {
-    const int b = to_lower(c);
-    return (b >= 'a' && b <= 'z') ? b - 'a' + 1 : 0;
-}
-
-int keystroke::int_to_char(int i, int CASE) {
-    if (i >= 1 && i <= 26) return CASE == LOWER ? 'a' + i - 1 : 'A' + i - 1;
-    if (i == 27) return 0;  // v3.51 indexed one past 'z' (the terminating NUL)
-    return '0';
-}
-
-int keystroke::ichar_to_int(int c) { return is_digit(c) ? c - '0' : 0; }
 
 // ---- colours ----------------------------------------------------------------------
 
@@ -333,31 +282,6 @@ void screen::fill_symbol(int symbol, int c) {
     draw_boarder();
 }
 
-// Recolours the whole window and makes bkgd its background from now on.
-void screen::change_screen_colour(int foreground, int bkgd, int bc) {
-    int col = set_colour(bkgd, foreground);
-    bkgd_col = bkgd;
-    boarder_colour = bc;
-    if (blink) col += 0x80;
-    for (int i = 1; i < SIZE; i += 2) buf_n[static_cast<size_t>(i)] = static_cast<unsigned char>(col);
-    draw_boarder();
-}
-
-// block must hold the bytes from (startX, startY) to (stopX, stopY)'s attribute.
-void screen::get_subscreen(int startX, int startY, int stopX, int stopY, char* block) {
-    int place, end, last_loc, i = 0;
-    if (!get_locations(startX, startY, place, last_loc)) return;
-    if (!get_locations(stopX, stopY, end, last_loc)) return;
-    while (place <= end + 1) block[i++] = static_cast<char>(buf_n[static_cast<size_t>(place++)]);
-}
-
-void screen::put_subscreen(int startX, int startY, int stopX, int stopY, const char* block) {
-    int place, end, last_loc, i = 0;
-    if (!get_locations(startX, startY, place, last_loc)) return;
-    if (!get_locations(stopX, stopY, end, last_loc)) return;
-    while (place <= end + 1) buf_n[static_cast<size_t>(place++)] = static_cast<unsigned char>(block[i++]);
-}
-
 void screen::print_screen() { puttext(left, top, right, bottom, buf_n.data()); }
 
 void screen::delete_line(int x_start, int x_end, int y) {
@@ -453,30 +377,6 @@ Task<int> screen::get_number(int x, int y, const char* prompt, double& v, int si
     }
 }
 
-// One letter or digit; other ordinary keys are ignored.
-Task<int> screen::get_char(int x, int y, const char* prompt, char& c, int& flag, int prompt_colour, int char_colour) {
-    int x1 = x, special = 0;
-    keystroke ks;
-    if (prompt[0]) x1 = put_str(x, y, prompt, prompt_colour);
-    if (!flag) c = ' ';
-    put_char(x1, y, static_cast<unsigned char>(c), REVERSE);
-    print_screen();
-    flag = 0;
-    for (;;) {
-        const int key = co_await ks.get_keystroke(special);
-        if (is_alpha_c(key) || is_digit_c(key) || special || ks.is_return(key)) {
-            if (is_alpha_c(key) || is_digit_c(key)) {
-                c = static_cast<char>(key);
-                flag = 1;
-                put_char(x1, y, key, char_colour);
-            }
-            change_colour(x1, x1, y, bkgd_col, char_colour);
-            print_screen();
-            co_return key;
-        }
-    }
-}
-
 Task<int> screen::get_string(int x, int y, const char* prompt, char* s, int size, int& flag, int prompt_colour,
                              int string_colour) {
     char blank[] = "                                                  ";  // 50 spaces
@@ -567,8 +467,6 @@ int screen::remove_cursor(int x, int y, int co) {
     return put_char(x, y, ' ', co);
 }
 
-void screen::set_blink(int how) { blink = how ? ON : OFF; }
-
 // ---- single_line_window ------------------------------------------------------------------
 
 single_line_window::single_line_window(int l, int t, int r, int b, const char* s_utf8, int screen_colour,
@@ -616,52 +514,6 @@ single_line_window::single_line_window(int l, int t, int r, int b, const char* s
 
 void single_line_window::restore_previous_screen() { puttext(left, top, right, bottom, buf_o.data()); }
 void single_line_window::print_error(const char* str) { g_fatal_error = str; }
-
-// ---- no_response_window --------------------------------------------------------------------
-
-no_response_window::no_response_window(int l, int t, int r, int b, const char* const s[], int num, int col,
-                                       int str_colour, int boarder_type, int boarder_colour) {
-    // As single_line_window, for num lines.
-    int a1, a2, a3, line_length, space, start, length = 0;
-    for (int i = 0; i < num; i++) length = std::max(length, static_cast<int>(cp437(s[i]).size()));
-    if (l && r) {
-        a1 = boarder_type ? 2 : 0;
-        line_length = r - l + 1 - a1;
-        if (length + a1 > line_length) print_error("Bad left or right in NRW");
-        left = l;
-        right = r;
-    } else {
-        if (!boarder_type) { a1 = 0; a2 = 1; a3 = -1; }
-        else { a1 = 2; a2 = 0; a3 = 1; }
-        line_length = length + a1;
-        left = l ? l : a2 + (80 - line_length) / 2;
-        right = left + line_length + a3;
-        if (right > 80) print_error("BAD right value in NRW");
-        if (left < 1) print_error("BAD left value in NRW");
-    }
-    space = (line_length - length) / 2;
-    if (!boarder_type) { a1 = 0; start = 1; }
-    else { a1 = 4; start = 2; }
-    if (t && b) {
-        if (t + num + a1 - 1 > b) print_error("Bad top or bottom in NRW");
-        top = t;
-        bottom = b;
-    } else {
-        top = t ? t : (25 - num - a1) / 2;
-        bottom = top + a1 + num - 1;
-        if (bottom > 25) print_error("BAD bottom value in NRW");
-        if (top < 1) print_error("BAD top value in NRW");
-    }
-    start += (bottom - top + 1 - num - a1) / 2;
-    buf_o.assign(static_cast<size_t>(2 * (right - left + 1) * (bottom - top + 1)), 0);
-    gettext(left, top, right, bottom, buf_o.data());
-    screen scr(left, top, right, bottom, col, boarder_type, boarder_colour);
-    for (int i = 0; i < num; i++) scr.put_str(1 + space, i + start, s[i], str_colour);
-    scr.print_screen();
-}
-
-void no_response_window::restore_previous_screen() { puttext(left, top, right, bottom, buf_o.data()); }
-void no_response_window::print_error(const char* str) { g_fatal_error = str; }
 
 // ---- single_response_window ----------------------------------------------------------------
 

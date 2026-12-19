@@ -3,6 +3,7 @@
 // "printer options"). Reports are written to files; the printer port of
 // v3.51 is replaced by text files that any editor can print.
 
+#include <iosfwd>
 #include <optional>
 #include <string>
 
@@ -34,7 +35,7 @@ struct ReportContext {
     bool firstInFile = true;            // SHORT/MEDIUM write column headings first
     std::string today;                  // e.g. "Friday, November 6, 2026"
     // Units of the X and Y columns, e.g. "µM" and "nmol/min/mg". With both
-    // blank the report is exactly v3.51's.
+    // blank the report uses v3.51's headings.
     std::string xUnit;
     std::string yUnit;
 };
@@ -43,6 +44,9 @@ struct ReportContext {
 std::optional<int> report_number(const ReportOptions& opt, const ReportContext& ctx);
 
 std::string format_report(const Analysis& a, const ReportOptions& opt, const ReportContext& ctx);
+
+// Check a nonempty destination before appending rows without headings.
+bool compatible_report(std::istream& file, const Analysis& a, const ReportOptions& opt, ReportContext ctx);
 
 // The unit of a parameter, from the units of the X and Y columns, or "" if it
 // has none: the half-saturation constant takes X's unit; Vmax, v0, vmin and

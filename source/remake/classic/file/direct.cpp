@@ -56,16 +56,6 @@ bool ends_with_ext(const std::string& name, const char e[3]) {
     return true;
 }
 
-// DOS wildcards (* and ?), without regard to case.
-bool wildcard_match(const char* pat, const char* s) {
-    if (!*pat) return !*s;
-    if (*pat == '*') return wildcard_match(pat + 1, s) || (*s && wildcard_match(pat, s + 1));
-    if (!*s) return false;
-    if (*pat != '?' && std::tolower(static_cast<unsigned char>(*pat)) != std::tolower(static_cast<unsigned char>(*s)))
-        return false;
-    return wildcard_match(pat + 1, s + 1);
-}
-
 // What was under the list's entries when the browse began, put back when
 // the list closes. d_data puts back its whole window itself, but only for
 // ESC, RETURN and Alt keys; this also covers INSERT in create_a_file (and
@@ -95,49 +85,6 @@ void directory::set_entry(char fn[][80], int i, const std::string& text, const s
 // Whether dap/fname.ext exists.
 int directory::find_single_file(const std::string& dap, const std::string& fname, const std::string& ext) {
     return fsu::exists(fsu::from_utf8(dap + kSep + fname + "." + ext)) ? 1 : 0;
-}
-
-int directory::compare_files(const std::string& ffn1, const std::string& ffn2) {
-    // v3.51 returned 0 when findfirst() succeeded (it returns 0 on success)
-    // and then compared uninitialised blocks; this compares the files.
-    std::error_code e1, e2;
-    const auto t1 = fs::last_write_time(fsu::from_utf8(ffn1), e1);
-    const auto t2 = fs::last_write_time(fsu::from_utf8(ffn2), e2);
-    if (e1 || e2) return 0;
-    if (t1 > t2) return OLDER;  // v3.51's naming: the first file is the more recent
-    if (t1 == t2) return SAME;
-    return YOUNGER;
-}
-
-void directory::update_files(const std::string& daps, const std::string& fnames, const std::string& destination) {
-    // v3.51 ran "copy <file> <destination>/v" for each file that was missing
-    // from the destination or older there.
-    for (const auto& name : fsu::list_names(dir_path(daps), false)) {
-        if (!wildcard_match(fnames.c_str(), name.c_str())) continue;
-        const fs::path src = fsu::from_utf8(daps + kSep + name);
-        const fs::path dst = fsu::from_utf8(destination + kSep + name);
-        std::error_code ec;
-        if (fsu::exists(dst)) {
-            const auto ts = fs::last_write_time(src, ec);
-            const auto td = fs::last_write_time(dst, ec);
-            if (ec || ts <= td) continue;
-        }
-        fs::copy_file(src, dst, fs::copy_options::overwrite_existing, ec);
-    }
-}
-
-int directory::search_for_a_current_directory_file(const char* ext, char fn[][80], int Stop) {
-    std::string dap;
-    extension = ext;
-    get_current_directory(dap);
-    drive_and_path = dap;
-    return find_subfiles(fn, 0, Stop);
-}
-
-int directory::search_for_a_file(const std::string& dap, const char* ext, char fn[][80], int Stop) {
-    extension = ext;
-    drive_and_path = start_dir(dap);
-    return find_subfiles(fn, 0, Stop);
 }
 
 Task<int> directory::find_a_file(std::string& dap, const char* ext, std::string& file_name, int left, int top,
@@ -419,21 +366,6 @@ Task<int> directory::get_file_name(std::string& name, int flag) {
     co_return 1;
 }
 
-// The number of files in dap matching ext, and the last of them by name.
-int directory::find_num_files(const std::string& dap, const char* ext, std::string& last_file_found) {
-    int nfiles = 0;
-    char e[3];
-    const size_t n = std::strlen(ext);
-    for (size_t i = 0; i < 3; i++) e[i] = i < n ? static_cast<char>(std::tolower(static_cast<unsigned char>(ext[i]))) : '\0';
-    for (const auto& name : fsu::list_names(dir_path(start_dir(dap)), false)) {
-        if (e[0] == '*' || ends_with_ext(name, e)) {
-            last_file_found = name;
-            nfiles++;
-        }
-    }
-    return nfiles;
-}
-
 // fname: ffname up to its first dot.
 void directory::extract_file_name(const std::string& ffname, std::string& fname, std::string& ext) {
     const size_t i = std::min(ffname.find('.'), ffname.size());
@@ -445,45 +377,6 @@ void directory::extract_file_name(const std::string& ffname, std::string& fname,
         else ext[0] = ffname[i + 1];
     }
     if (ext.size() > 3) ext.resize(3);
-}
-
-Task<int> directory::find_a_directory(std::string& dap, int left, int top, int right, int bottom, int sc, int hc,
-                                      int ec, int restore) {
-    auto fn = std::make_unique<char[][80]>(kSlots);
-    std::vector<int> lista(kSlots, 0), colour(kSlots, ec);
-    d_data dd(left, top, right, bottom, sc, hc);
-    const saved_area under(left, top, right, bottom);
-
-    highlight_colour = hc;
-    drive_and_path = start_dir(dap);
-    for (;;) {
-        std::fill(colour.begin(), colour.end(), ec);
-        co_await test_drive_ready(' ');
-        const int ndrives = list_drives(fn.get(), colour.data());
-        const int ndirs = find_subdirectories(fn.get(), colour.data(), 2 + ndrives, kStop);
-        const int ne = 1 + ndrives + ndirs;
-
-        print_message(25, "Press DIRECTION keys, altA to accept, ESC to QUIT");
-        int top_item = 1, item = 1, ans;
-        // list directories found
-        do {
-            ans = co_await dd.display_data(fn.get(), colour.data(), lista.data(), ne, top_item, item, SHOW_BAR, restore);
-        } while (ans != ESC && ans != RETURN && ans != altA);
-        if (restore) under.restore();
-
-        if (ans == ESC) co_return 0;
-        if (ans == altA) co_return 1;
-        int i;
-        for (i = 1; i <= ne; i++)
-            if (lista[static_cast<size_t>(i)]) break;
-        if (i == 1) go_back_one_directory();
-        else if (i >= 2 && i <= 1 + ndrives) drive_and_path = std::string(1, fn[i][2]) + ":";
-        else if (i > 1 + ndrives && i <= ne) {
-            // v3.51: dap follows only a folder entered, not ".." or a drive.
-            change_to_subdirectory(i);
-            dap = drive_and_path;
-        }
-    }
 }
 
 void directory::print_message(int row, const char* s) {

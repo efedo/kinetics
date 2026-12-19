@@ -31,6 +31,7 @@
 //   --classic-keys <keys>     start in the classic interface and type these keys,
 //                             e.g. "alt+t,a,enter" (see classic::Host::inject_keys)
 //   --size <W>x<H>            window size in points
+//   --batch                   fit without a window or preferences and exit with status
 //   --screenshot <file.bmp>   render a few frames off-screen, save, and exit
 
 #include <SDL3/SDL.h>
@@ -46,6 +47,8 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
+#include <set>
+#include <string_view>
 #include <string>
 #include <vector>
 
@@ -58,6 +61,9 @@
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
+namespace app {
+void install_web_editor(App& app);
+}
 #endif
 
 namespace {
@@ -65,7 +71,10 @@ namespace {
 // The command line, as given (paths in UTF-8: SDL_main converts argv on Windows).
 struct Options {
     std::string open, import, importMpa, tab, screenshot, show, report, theme, style, classicKeys, predictX, predictY;
-    std::string example, enzyme, weights;
+    std::string example, enzyme, error;
+    std::optional<kin::Weighting> weights;
+    kin::TimeUnit timeUnit = kin::TimeUnit::Minute;
+    bool batch = false;
     bool classic = false;
     char model = 0;    // 0: the saved equation
     int plot = 0;      // 0: the default plot
@@ -76,22 +85,60 @@ struct Options {
     int height = 880;
 };
 
-// Unknown options are ignored, and a missing value reads as empty.
+// Interactive URLs can contain unrelated query parameters. Batch invocations
+// have a smaller, strict set of arguments and never start the GUI.
 Options parse_args(int argc, char** argv) {
     Options o;
-    for (int i = 1; i < argc; ++i) {
+    const auto has = [&](std::string_view flag) {
+        return std::find(argv + 1, argv + argc, flag) != argv + argc;
+    };
+    o.batch = !app::kIsWeb && has("--batch");
+    const bool strict = o.batch || (!app::kIsWeb && has("--screenshot"));
+    std::set<std::string> seen;
+    for (int i = 1; i < argc && o.error.empty(); ++i) {
         const std::string a = argv[i];
-        auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
+        if (o.batch && !seen.insert(a).second) {
+            o.error = "Duplicate option " + a;
+            break;
+        }
+        if (a == "--batch") continue;
+        auto next = [&]() -> std::string {
+            if (i + 1 < argc && !std::string_view(argv[i + 1]).starts_with("--") && argv[i + 1][0])
+                return argv[++i];
+            if (strict) o.error = "Missing value for " + a;
+            return {};
+        };
         if (a == "--open") o.open = next();
         else if (a == "--import") o.import = next();
-        else if (a == "--import-mpa") o.importMpa = next();
         else if (a == "--model") {
             const auto v = next();
-            o.model = v.empty() ? 0 : v[0];
+            if (v.size() != 1 || !kin::model_from_letter(v.front())) o.error = "Invalid --model. Use a to x.";
+            else o.model = v.front();
         } else if (a == "--fit") o.fit = true;
         else if (a == "--analyse-all") o.analyseAll = true;
-        else if (a == "--show") o.show = next();
+        else if (a == "--example") o.example = next();
         else if (a == "--report") o.report = next();
+        else if (a == "--weights") {
+            const auto value = next();
+            if (value == "none") o.weights = kin::Weighting::None;
+            else if (value == "1/y") o.weights = kin::Weighting::InverseY;
+            else if (value == "1/y2") o.weights = kin::Weighting::InverseY2;
+            else if (value == "sd") o.weights = kin::Weighting::ReplicateSd;
+            else o.error = "Invalid --weights. Use none, 1/y, 1/y2 or sd.";
+        } else if (a == "--enzyme") {
+            const auto v = next();
+            const auto comma = v.find(',');
+            o.enzyme = v.substr(0, comma);
+            const auto unit = comma == std::string::npos ? "minute" : v.substr(comma + 1);
+            double value = 0;
+            if (app::parse_cell(o.enzyme, value) != app::CellState::Number || value < 0)
+                o.error = "Invalid --enzyme concentration.";
+            else if (unit == "second") o.timeUnit = kin::TimeUnit::Second;
+            else if (unit == "hour") o.timeUnit = kin::TimeUnit::Hour;
+            else if (unit != "minute") o.error = "Invalid --enzyme time unit. Use second, minute or hour.";
+        } else if (o.batch) o.error = "Unsupported --batch argument " + a;
+        else if (a == "--import-mpa") o.importMpa = next();
+        else if (a == "--show") o.show = next();
         else if (a == "--tab") o.tab = next();
         else if (a == "--plot") o.plot = std::atoi(next().c_str());
         else if (a == "--screenshot") o.screenshot = next();
@@ -100,9 +147,6 @@ Options parse_args(int argc, char** argv) {
         else if (a == "--text-size") o.textSize = std::atoi(next().c_str());
         else if (a == "--predict-x") o.predictX = next();
         else if (a == "--predict-y") o.predictY = next();
-        else if (a == "--example") o.example = next();
-        else if (a == "--enzyme") o.enzyme = next();
-        else if (a == "--weights") o.weights = next();
         else if (a == "--classic") o.classic = true;
         else if (a == "--classic-keys") o.classicKeys = next();
         else if (a == "--size") {
@@ -117,10 +161,61 @@ Options parse_args(int argc, char** argv) {
                     o.height = static_cast<int>(h);
                 }
             }
+        } else if (strict) o.error = "Unknown option " + a;
+    }
+    if (o.batch && o.error.empty()) {
+        if (int(!o.open.empty()) + int(!o.import.empty()) + int(!o.example.empty()) != 1)
+            o.error = "Use exactly one of --open, --import and --example with --batch.";
+        else if (o.fit == o.analyseAll)
+            o.error = "Use exactly one of --fit and --analyse-all with --batch.";
+        else if (!o.report.empty() && o.example.empty()) {
+            const auto source = app::path_from_utf8(o.open.empty() ? o.import : o.open);
+            std::error_code ec;
+            if (std::filesystem::equivalent(source, app::path_from_utf8(o.report), ec))
+                o.error = "--report cannot be the input file.";
         }
     }
     return o;
 }
+
+// Load before applying explicit overrides. In batch mode a supplied model
+// takes precedence over the equation stored in an example or project.
+bool load_inputs(app::App& session, const Options& o) {
+    if (!o.open.empty()) session.import_data_file(app::path_from_utf8(o.open), false);
+    if (!o.import.empty()) session.import_runs_file(app::path_from_utf8(o.import), false);
+    if (!o.importMpa.empty()) session.import_mpa(app::path_from_utf8(o.importMpa));
+    if (!o.example.empty() && !session.open_example_named(o.example)) {
+        std::fprintf(stderr, "Unknown example: %s\n", o.example.c_str());
+        return false;
+    }
+    if (session.has_error()) return false;
+    if (const auto model = kin::model_from_letter(o.model); o.batch && model && *model != session.model())
+        session.set_model(*model);
+    if (!o.report.empty()) session.set_report_file(app::path_from_utf8(o.report));
+    if (o.weights) session.set_weighting(*o.weights);
+    if (!o.enzyme.empty()) session.set_enzyme(o.enzyme, o.timeUnit);
+    return true;
+}
+
+#ifndef __EMSCRIPTEN__
+int run_batch(const Options& o) {
+    // The application uses ImGui for UI state. No window, renderer, video
+    // initialization, preferences or interactive file dialogs are needed.
+    ImGui::CreateContext();
+    app::App session;
+    const char* base = SDL_GetBasePath();
+    session.init({}, base ? app::path_from_utf8(base) : std::filesystem::path{}, kin::model_from_letter(o.model));
+    app::App::BatchResult result;
+    if (load_inputs(session, o)) result = session.fit_batch(o.analyseAll);
+    else result.problem = session.has_error() ? session.error_message() : "Could not load the input.";
+    ImGui::DestroyContext();
+    const bool ok = result.problem.empty();
+    if (!ok) std::fprintf(stderr, "%s\n", result.problem.c_str());
+    std::fprintf(ok ? stdout : stderr, "requested=%d fitted=%d written=%d\n",
+                 result.requested, result.fitted, result.written);
+    return ok ? 0 : 1;
+}
+#endif
 
 const char* first_existing(std::initializer_list<const char*> paths) {
     for (const char* p : paths)
@@ -182,6 +277,7 @@ std::optional<app::Tab> tab_from_name(const std::string& n) {
 struct Context {
     Options opt;
     bool screenshot = false;
+    int exitCode = 0;
     SDL_Window* window = nullptr;
     SDL_Renderer* renderer = nullptr;
     app::App app;
@@ -230,11 +326,17 @@ void enter_classic(Context& c) {
     if (!c.classicSession) c.classicSession = app::make_classic_session(c.app);
     c.classicHost.start(*c.classicSession, c.window);
     c.classicActive = true;
+#ifdef __EMSCRIPTEN__
+    EM_ASM({ document.getElementById('table-view').hidden = true; });
+#endif
 }
 
 void leave_classic(Context& c) {
     c.classicHost.stop();
     c.classicActive = false;
+#ifdef __EMSCRIPTEN__
+    EM_ASM({ document.getElementById('table-view').hidden = false; });
+#endif
     // Keys and buttons released while the classic interface had the input.
     ImGui::GetIO().ClearInputKeys();
     ImGui::GetIO().ClearInputMouse();
@@ -247,8 +349,13 @@ bool is_switch_key(const SDL_Event& e) {
 
 // Sends an event to the interface in use. False when the program should end.
 bool handle_event(Context& c, const SDL_Event& e) {
-    if (e.type == SDL_EVENT_QUIT) return false;
-    if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(c.window)) return false;
+    if (e.type == SDL_EVENT_QUIT ||
+        (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && e.window.windowID == SDL_GetWindowID(c.window))) {
+        if (c.classicActive) leave_classic(c);
+        if (c.app.request_quit()) return false;
+        if (SDL_GetWindowFlags(c.window) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(c.window);
+        return true;  // the app's save prompt may need further frames
+    }
     if (e.type == SDL_EVENT_SYSTEM_THEME_CHANGED) app::system_theme_changed();
     if (c.classicActive) {
         c.classicHost.handle_event(e);
@@ -303,8 +410,10 @@ bool iterate(Context& c, bool mayWait) {
 
     if (c.classicActive) {
         c.classicHost.frame(c.renderer);
-        if (c.classicHost.take_quit_request()) running = false;
-        if (c.classicHost.take_switch_request()) leave_classic(c);
+        if (c.classicHost.take_quit_request()) {
+            leave_classic(c);
+            c.app.request_quit();
+        } else if (c.classicHost.take_switch_request()) leave_classic(c);
     } else {
         ImGuiIO& io = ImGui::GetIO();
         ImGui_ImplSDLRenderer3_NewFrame();
@@ -313,6 +422,9 @@ bool iterate(Context& c, bool mayWait) {
         if (!c.app.frame()) running = false;
         app::draw_overlay_shadows();
         ImGui::Render();
+#ifdef __EMSCRIPTEN__
+        app::finish_field_paste();
+#endif
 
         SDL_SetRenderScale(c.renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
         {
@@ -329,10 +441,14 @@ bool iterate(Context& c, bool mayWait) {
     // settled; read back before the present.
     if (c.screenshot && ++c.frameCount >= 8) {
         if (SDL_Surface* shot = SDL_RenderReadPixels(c.renderer, nullptr)) {
-            if (!SDL_SaveBMP(shot, c.opt.screenshot.c_str())) std::fprintf(stderr, "SDL_SaveBMP: %s\n", SDL_GetError());
+            if (!SDL_SaveBMP(shot, c.opt.screenshot.c_str())) {
+                std::fprintf(stderr, "SDL_SaveBMP: %s\n", SDL_GetError());
+                c.exitCode = 1;
+            }
             SDL_DestroySurface(shot);
         } else {
             std::fprintf(stderr, "SDL_RenderReadPixels: %s\n", SDL_GetError());
+            c.exitCode = 1;
         }
         running = false;
     }
@@ -364,6 +480,11 @@ void web_loop(void* p) {
 // Save preferences when the tab is hidden or closed (there is no Quit).
 EM_JS(void, js_install_save_hooks, (), {
     const save = () => _kinetics_web_save();
+    window.addEventListener('beforeunload', (event) => {
+        if (!_kinetics_web_unsaved() && !Module['tableDraft']) return;
+        event.preventDefault();
+        event.returnValue = true;
+    });
     window.addEventListener('pagehide', save);
     document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') save(); });
 });
@@ -394,16 +515,35 @@ void move_old_preferences(const std::filesystem::path& prefDir) {
 }  // namespace
 
 #ifdef __EMSCRIPTEN__
+EM_JS(void, show_option_error, (const char* message), {
+    document.getElementById('status-text').textContent = UTF8ToString(message);
+    document.getElementById('status').style.display = 'flex';
+});
+
 extern "C" EMSCRIPTEN_KEEPALIVE void kinetics_web_save() {
     if (g_web) g_web->app.save_settings();
+}
+extern "C" EMSCRIPTEN_KEEPALIVE int kinetics_web_unsaved() {
+    return g_web && g_web->app.has_unsaved_changes();
 }
 #endif
 
 int main(int argc, char** argv) {
+    auto options = parse_args(argc, argv);
+    if (!options.error.empty()) {
+        std::fprintf(stderr, "%s\n", options.error.c_str());
+#ifdef __EMSCRIPTEN__
+        show_option_error(options.error.c_str());
+#endif
+        return 2;
+    }
+#ifndef __EMSCRIPTEN__
+    if (options.batch) return run_batch(options);
+#endif
     // On the heap: in the browser, main returns while the loop goes on.
     auto* ctx = new Context;
     Context& c = *ctx;
-    c.opt = parse_args(argc, argv);
+    c.opt = std::move(options);
     c.screenshot = !app::kIsWeb && !c.opt.screenshot.empty();
 
     SDL_SetAppMetadata("Kinetics", KINETICS_VERSION, "org.sbrooks.kinetics");
@@ -479,46 +619,21 @@ int main(int argc, char** argv) {
 
     app::fonts() = load_fonts();
     // Screenshots ignore the saved preferences, and save none.
-    c.app.init(c.screenshot ? std::filesystem::path() : prefDir, exeDir);
-
-    // The command line, in this order: data, then settings, then fitting
-    // and reports, then what to show. Settings given here (the equation,
-    // weights, report file, theme, text size...) are saved on exit like any.
     const Options& o = c.opt;
-    if (o.model)
-        if (auto m = kin::model_from_letter(o.model)) c.app.set_model(*m);
-    // Without asking: there is nothing to lose yet. (--example still asks
-    // when --open or --import has loaded data.)
-    if (!o.open.empty()) {
-        const auto path = app::path_from_utf8(o.open);
-        if (path.extension() == ".kinetics") c.app.open_analysis_file(path, false);
-        else c.app.import_data_file(path, false);  // as File > Import data
+    c.app.init(c.screenshot ? std::filesystem::path() : prefDir, exeDir, kin::model_from_letter(o.model));
+
+    const bool loaded = load_inputs(c.app, o);
+    bool fitted = false;
+    if (loaded) {
+        if (o.analyseAll) fitted = c.app.fit_all_runs();
+        else if (o.fit) fitted = c.app.request_fit();
     }
-    if (!o.import.empty()) c.app.import_runs_file(app::path_from_utf8(o.import), false);
-    if (!o.importMpa.empty()) c.app.import_mpa(app::path_from_utf8(o.importMpa));  // for the classic interface
-    if (!o.example.empty() && !c.app.open_example_named(o.example))
-        std::fprintf(stderr, "Unknown example: %s\n", o.example.c_str());
-    if (!o.report.empty()) c.app.set_report_file(app::path_from_utf8(o.report));
-    if (!o.weights.empty()) {
-        const std::pair<const char*, kin::Weighting> names[] = {{"none", kin::Weighting::None},
-                                                                {"1/y", kin::Weighting::InverseY},
-                                                                {"1/y2", kin::Weighting::InverseY2},
-                                                                {"sd", kin::Weighting::ReplicateSd}};
-        for (const auto& [name, w] : names)
-            if (o.weights == name) c.app.set_weighting(w);
+    if (!o.report.empty() && fitted) c.app.write_current_report();
+    if (c.screenshot && (!loaded || c.app.has_error() || ((o.fit || o.analyseAll || !o.report.empty()) && !fitted))) {
+        const auto problem = c.app.error_message();
+        std::fprintf(stderr, "%s\n", problem.empty() ? "Could not complete requested analysis." : problem.c_str());
+        c.exitCode = 1;
     }
-    if (!o.enzyme.empty()) {
-        const size_t comma = o.enzyme.find(',');
-        const std::string unit = comma == std::string::npos ? "minute" : o.enzyme.substr(comma + 1);
-        c.app.set_enzyme(o.enzyme.substr(0, comma), unit == "second" ? kin::TimeUnit::Second
-                                                    : unit == "hour" ? kin::TimeUnit::Hour
-                                                                     : kin::TimeUnit::Minute);
-    }
-    // request_fit may only open the too-few-points question; the report then
-    // finds no results and says so.
-    if (o.fit) c.app.request_fit();
-    if (o.analyseAll) c.app.fit_all_runs();
-    if (!o.report.empty() && (o.fit || o.analyseAll)) c.app.write_current_report();
     if (o.plot >= 1 && o.plot <= 10) c.app.set_plot_type(static_cast<kin::PlotType>(o.plot));
     if (auto t = tab_from_name(o.tab)) c.app.select_tab(*t);
     else if (o.tab == "graph" || o.tab == "residuals") c.app.show_window(o.tab);
@@ -528,6 +643,9 @@ int main(int argc, char** argv) {
     if (o.textSize > 0) c.app.set_text_scale(o.textSize);
     if (!o.predictX.empty()) c.app.set_calculation(o.predictX, false);
     if (!o.predictY.empty()) c.app.set_calculation(o.predictY, true);
+#ifdef __EMSCRIPTEN__
+    app::install_web_editor(c.app);
+#endif
     if (o.classic || !o.classicKeys.empty()) {
         enter_classic(c);
         if (!o.classicKeys.empty()) c.classicHost.inject_keys(o.classicKeys);
@@ -544,7 +662,8 @@ int main(int argc, char** argv) {
     while (iterate(c, true)) {
     }
     shutdown(c);
+    const int exitCode = c.exitCode;
     delete ctx;
-    return 0;
+    return exitCode;
 #endif
 }

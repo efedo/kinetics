@@ -48,7 +48,7 @@ class edit {
     int insert = ON;      // ON: a number typed is inserted; OFF: it replaces
     int c_pos[31] = {};   // c_pos[i]: the x of on-screen column i
 
-    float* const* value = nullptr;
+    double* const* value = nullptr;
     int* n_per_col = nullptr;
     const char* message = "";
 
@@ -56,11 +56,9 @@ class edit {
     Task<void> process_key_commands(int key, screen& es);
     void display_column_headings();
     Task<int> check_row_cols();
-    void add_edit_block(screen& es);
-    void clear_edit_block(screen& es);
     void redraw_screen(screen& es);
-    void insert_a_number(float number, screen& es);
-    void replace_a_number(float number);
+    void insert_a_number(double number, screen& es);
+    void replace_a_number(double number);
     void delete_a_number();
     Task<int> clear_data(int& key, int& flag);
 
@@ -71,9 +69,8 @@ public:
     // cursor (row, top_row, col, left_col, xvar, yvar) from call to call;
     // `verify` with data entered first asks KEEP or START over, which sets
     // `flag`.
-    Task<int> enter_values(float* const* v, int* npc, int data_entered, const char* m, int verify, int& r, int& tr,
+    Task<int> enter_values(double* const* v, int* npc, int data_entered, const char* m, int verify, int& r, int& tr,
                            int& c, int& lc, int& xv, int& yv, int& flag);
-    void show_screen(float* const* v, int* npc, int r, int c, int tr, int lc, int xv, int yv);
 };
 
 }  // namespace classic

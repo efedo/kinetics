@@ -130,7 +130,7 @@ bool App::frame() {
     ImGui::PopStyleVar(2);
 
     draw_menu_bar();
-    draw_step_strip();
+    if (ImGui::GetContentRegionAvail().x >= fs * 65.0f) draw_step_strip();
     draw_panels(ImGui::GetContentRegionAvail());
     ImGui::End();
 
@@ -156,6 +156,13 @@ void App::draw_panels(const ImVec2& size) {
     const bool cards = style_cards();
     const ImGuiChildFlags panel = cards ? ImGuiChildFlags_AlwaysUseWindowPadding : ImGuiChildFlags_None;
     if (cards) ImGui::PushStyleColor(ImGuiCol_ChildBg, card_colour());
+
+    if (size.x < fs * 52.0f) {
+        if (ImGui::BeginChild("##single", ImVec2(0, size.y), panel)) draw_right_panel(true);
+        ImGui::EndChild();
+        if (cards) ImGui::PopStyleColor();
+        return;
+    }
 
     if (ImGui::BeginChild("##left", ImVec2(leftW, size.y), panel)) draw_left_panel();
     ImGui::EndChild();
@@ -224,7 +231,7 @@ void App::draw_step_strip() {
             label += ", " + std::to_string(invalid) + " not a number";
             state = StepState::Warn;
             tip = std::to_string(invalid) + " cell" + (invalid == 1 ? " is" : "s are") +
-                  " not a number; those rows are left out of the fit. " + tip;
+                  " invalid. Correct or clear them before fitting or saving. " + tip;
         }
     }
     // A click on a step only goes to its place in the window; it never fits
@@ -321,6 +328,12 @@ void App::draw_status_bar(float height) {
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
     if (ImGui::Begin("##statusbar", nullptr, flags)) {
+        if (has_unsaved_changes()) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(palette().warning, "Unsaved");
+            ImGui::SetItemTooltip("Save the analysis with Ctrl+S to keep your changes.");
+            ImGui::SameLine();
+        }
         const float avail = ImGui::GetContentRegionAvail().x;
         if (notice_) {
             bool close = false, undo = false;
@@ -436,6 +449,12 @@ void App::draw_example_menu() {
 
 void App::draw_menu_bar() {
     if (!ImGui::BeginMenuBar()) return;
+    // Leave room for the browser's Table view button beside the menu.
+    const bool nested = ImGui::GetWindowWidth() < ImGui::GetFontSize() * 17.0f + (kIsWeb ? 90.0f : 0.0f);
+    if (nested && !ImGui::BeginMenu("Menu")) {
+        ImGui::EndMenuBar();
+        return;
+    }
     const bool haveFit = analysis_.has_value();  // the run shown has results
     const bool haveReport = any_results();       // some run has
     // The shortcuts shown here are handled in handle_shortcuts (Ctrl+F12 in main.cpp).
@@ -459,17 +478,22 @@ void App::draw_menu_bar() {
             show_save_dialog(FilePurpose::ExportRuns, default_dir() + stem + ".csv");
         }
         ImGui::SetItemTooltip("Every run's data in one CSV file, a run in each column, for a spreadsheet");
+        const bool exportable = analysis_ && !stale_ && analysis_->fit.status == kin::FitStatus::Converged;
+        if (ImGui::MenuItem("Export results to CSV...", nullptr, false, exportable))
+            show_save_dialog(FilePurpose::ExportResults, default_dir() + "fit-results.csv");
+        ImGui::SetItemTooltip("Full precision estimates, intervals, bounds and observations for the current fit");
         ImGui::Separator();
         draw_example_menu();
         ImGui::Separator();
         // The report's options and Copy are on the Report tab (Alt+O).
-        if (ImGui::MenuItem("Write report", "Alt+P", false, haveReport)) write_report();
-        ImGui::SetItemTooltip("%s%s", haveReport ? "" : "After a fit (F5). ",
-                              "Add the report of every fitted run to the report file. Its options are on the "
-                              "Report tab (Alt+O).");
+        const auto problem = report_problem();
+        if (ImGui::MenuItem("Write report", "Alt+P", false, haveReport && problem.empty())) write_report();
+        if (!problem.empty()) why_disabled(false, problem.c_str());
+        else ImGui::SetItemTooltip("%s%s", haveReport ? "" : "After a fit (F5). ",
+                                   "Add every fitted run to the report file. Options are on the Report tab (Alt+O).");
         if (!kIsWeb) {  // a browser tab is closed by the browser
             ImGui::Separator();
-            if (ImGui::MenuItem("Quit", "Alt+Q")) quit_ = true;
+            if (ImGui::MenuItem("Quit", "Alt+Q")) request_quit();
         }
         ImGui::EndMenu();
     }
@@ -486,7 +510,7 @@ void App::draw_menu_bar() {
         // The run shown's data (Undo in the status bar). Reading a file is
         // File > Import data.
         if (ImGui::MenuItem("Paste data from clipboard")) paste_table_from_clipboard();
-        ImGui::SetItemTooltip("Two columns copied from a spreadsheet, in place of this run's data");
+        ImGui::SetItemTooltip("Paste two columns into this run, or paste more columns to import several runs");
         if (ImGui::MenuItem("Save data to a file..."))
             show_save_dialog(FilePurpose::SaveTable,
                              tablePath_.empty() ? default_dir() + "data.csv" : path_to_utf8(tablePath_));
@@ -608,6 +632,7 @@ void App::draw_menu_bar() {
         if (ImGui::MenuItem("About Kinetics")) openAbout_ = true;
         ImGui::EndMenu();
     }
+    if (nested) ImGui::EndMenu();
     ImGui::EndMenuBar();
 }
 
@@ -623,7 +648,7 @@ void App::handle_shortcuts() {
     // Alt+X and Alt+Y go to the Calculate box, which only a curve of one
     // variable has; set otherwise, the request would wait for a later fit.
     const bool calcBox = analysis_ && !kin::uses_level(analysis_->model());
-    if (Shortcut(ImGuiMod_Alt | ImGuiKey_Q, g) && !kIsWeb) quit_ = true;
+    if (Shortcut(ImGuiMod_Alt | ImGuiKey_Q, g) && !kIsWeb) request_quit();
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_O, g)) show_report_options();
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_P, g)) write_report();
     if (Shortcut(ImGuiMod_Alt | ImGuiKey_T, g)) focusModel_ = true;

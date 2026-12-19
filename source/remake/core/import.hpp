@@ -29,21 +29,28 @@ struct SpreadsheetRun {
     std::string name;       // the run's heading in a table of runs, if any
 };
 
+enum class MissingValues { Blanks, MinusOne, Negative };
+
 struct SpreadsheetFile {
     std::vector<double> x;  // substrate concentrations (column headings)
     std::vector<SpreadsheetRun> runs;
 
     // The first run with that number, or null.
     const SpreadsheetRun* find_run(int number) const;
-    // Points of a run, skipping missing values: empty cells, and with
-    // negativeIsMissing (the v3.51 rule) every negative value; otherwise only
-    // exactly -1, so that negative log10(v) or Y values can be analysed.
-    std::vector<Point> points(const SpreadsheetRun& run, bool negativeIsMissing) const;
+    // Modern tables keep all signed values. The two legacy conventions
+    // remain available for old spreadsheets and the classic interface.
+    std::vector<Point> points(const SpreadsheetRun& run, MissingValues missing = MissingValues::Blanks) const;
+    std::vector<Point> points(const SpreadsheetRun& run, bool negativeIsMissing) const {
+        return points(run, negativeIsMissing ? MissingValues::Negative : MissingValues::MinusOne);
+    }
+    // One column of rates, preserving blank cells for the editor.
+    std::vector<Point> table_rows() const;
 };
 
 struct SpreadsheetParse {
     std::optional<SpreadsheetFile> file;
     std::string error;
+    bool tryRows = false;  // no X column, as in a table with named rows
 };
 SpreadsheetParse parse_spreadsheet(std::string_view text);
 
@@ -59,9 +66,8 @@ SpreadsheetParse parse_spreadsheet(std::string_view text);
 // other way round: the first row holds the concentrations and each further
 // row a run, its name in the first cell. Cells are separated as in
 // parse_xy_table. A heading row (column) names the runs, which are numbered
-// 1, 2, ... in order; a column (row) without a number is left out. An empty
-// or non-numeric cell is a missing value, and so is -1 (or, with points()'s
-// negativeIsMissing, any negative value).
+// 1, 2, ... in order. A blank or NA is missing. Other invalid data cells
+// stop the import with their original line and column numbers.
 SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows = false);
 
 // Whether the text is in v3.51's spreadsheet format (a line "S=n"), rather
@@ -107,9 +113,8 @@ MpaParse parse_mpa_dataset(std::string_view text, int dataset, int count);
 int mpa_dataset_count(std::string_view text, int count);
 
 // ---- Two-column data file --------------------------------------------------
-// Comma, semicolon, tab or space separated; non-numeric lines (headings) are
-// skipped; an empty cell is read as missing (NaN). Columns after the second
-// are ignored, and a line with one cell is skipped.
+// Comma, semicolon, tab or space separated. Blank cells are NaN. Returns
+// no rows on bad input or multiple runs. Use parse_run_table for diagnostics.
 std::vector<Point> parse_xy_table(std::string_view text);
 // Quoted headings, then "x,y" lines with as many digits as read back the same
 // number (10 at least); a value that is not finite is written as an empty cell.
@@ -121,5 +126,10 @@ std::string format_xy_table(const std::vector<Point>& rows, std::string_view xNa
 std::optional<std::string> read_text_file(const std::filesystem::path& path);
 // Replaces the file, or appends to it; false if it can't be opened or written.
 bool write_text_file(const std::filesystem::path& path, std::string_view text, bool append);
+
+namespace detail {
+// Separate the clock from the operation so collisions can be tested deterministically.
+bool replace_text_file(const std::filesystem::path& path, std::string_view text, long long stamp);
+}  // namespace detail
 
 }  // namespace kin

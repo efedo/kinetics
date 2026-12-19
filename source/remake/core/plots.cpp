@@ -94,7 +94,7 @@ double inverse_x(PlotType t, const Ctx& c, double X) {
 // which transformed some of these values twice). The linearised plots'
 // intercepts (-1/K, -K, V) are those of the Michaelis-Menten and Hill forms;
 // Hill and LogLog read the curve where v = V/2 and v = 1.
-std::optional<double> x_intercept(PlotType t, const Ctx& c) {
+std::optional<double> x_intercept(PlotType t, const Ctx& c, const Analysis& a) {
     if (is_inhibition(c.m) || c.m == ModelId::Arrhenius) return std::nullopt;
     // Substrate inhibition's linearised curves bend back, so -1/Km, -Km and
     // Vmax are not where they meet Y = 0.
@@ -104,18 +104,17 @@ std::optional<double> x_intercept(PlotType t, const Ctx& c) {
     std::optional<double> raw;
     switch (t) {
         case PlotType::Normal:
-            raw = inverse(c.m, 0.0, c.p);
-            return raw;
+            return a.predict_x(0.0);
         case PlotType::LineweaverBurk:
             if (c.K != 0.0) return -1.0 / c.K;
             return std::nullopt;
         case PlotType::HanesWoolf: return -c.K;
         case PlotType::EadieHofstee: return c.V;
         case PlotType::Hill:
-            raw = inverse(c.m, 0.5 * c.V, c.p);
+            raw = a.predict_x(0.5 * c.V);
             break;
         case PlotType::LogLog:
-            raw = inverse(c.m, 1.0, c.p);
+            raw = a.predict_x(1.0);
             break;
         default: return std::nullopt;
     }
@@ -283,7 +282,7 @@ PlotData make_plot(const Analysis& a, PlotType t, const PlotOptions& opt) {
         std::vector<double> zs(a.z);
         zs.erase(std::unique(zs.begin(), zs.end()), zs.end());
         if (!levels) {
-            pd.xIntercept = x_intercept(t, c);
+            pd.xIntercept = x_intercept(t, c, a);
             if (opt.extendToXIntercept && pd.xIntercept && std::isfinite(*pd.xIntercept)) {
                 xs = std::min(xs, *pd.xIntercept);
                 xe = std::max(xe, *pd.xIntercept);
@@ -316,7 +315,7 @@ PlotData make_plot(const Analysis& a, PlotType t, const PlotOptions& opt) {
                     x = inv ? *inv : kNaN;
                 } else {
                     x = inverse_x(t, c, X);
-                    y = std::isfinite(x) ? evaluate(m, x, z, c.p) : kNaN;
+                    y = std::isfinite(x) ? a.predict(x, z) : kNaN;
                 }
                 double cx = std::isfinite(x) && std::isfinite(y) ? tx(t, c, x, y) : kNaN;
                 double cy = std::isfinite(cx) ? ty(t, c, x, y) : kNaN;

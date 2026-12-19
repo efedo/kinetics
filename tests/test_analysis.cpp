@@ -342,6 +342,7 @@ TEST_CASE(analysis_activation_hill_test, "analysis: fold activation and the Hill
         auto req = test::request(ModelId::ActivatorGt0, data);
         if (fixV0) {
             req.params[3].fixed = true;
+            req.params[3].meanAtZero = true;
             req.params[3].value = 99.0;  // replaced by the mean at [A] = 0
         }
         const auto a = test::must_analyse(req);
@@ -474,6 +475,9 @@ TEST_CASE(analysis_parameters_at_bounds, "analysis: free parameters that end at 
     for (double x : {0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0, 32.0})
         shallow.push_back({x, 10.0 * std::sqrt(x) / (std::sqrt(2.0) + std::sqrt(x))});
     const auto ge1 = test::must_analyse(test::request(ModelId::HillGe1, shallow));
+    const auto rows = ge1.parameter_rows();
+    CHECK(rows[1].atBound && std::isnan(rows[1].lo) && std::isnan(rows[1].hi));
+    CHECK(!rows[0].atBound && rows[0].lo < rows[0].hi);
     const auto hits = ge1.parameters_at_bounds();
     CHECK(hits.size() == 1);
     if (hits.size() == 1) {
@@ -516,11 +520,19 @@ TEST_CASE(analysis_v0_note_inhibition, "analysis: a fixed v0 is taken from the m
     for (double x : {1.0, 2.0, 4.0, 8.0, 16.0}) data.push_back({x, 19.5 * 4.0 / (4.0 + x)});
     auto req = test::request(ModelId::InhibitionLinear, data);
     req.params[1].fixed = true;
+    req.params[1].meanAtZero = true;
     const auto a = test::must_analyse(req);
     CHECK(a.fit.p[1] == 19.5);
     CHECK_REL(a.fit.p[0], 4.0, 1e-7);
     CHECK_LINES(a.notes, {"v0 was fixed at the mean velocity measured at [I] = 0 (19.5)."});
     CHECK(a.description == "Linear inhibition/FIXED v0");
+    req.params[1].value = 18;
+    req.params[1].meanAtZero = false;
+    CHECK(test::must_analyse(req).fit.p[1] == 18);
+    req.params[1].meanAtZero = true;
+    req.data.erase(req.data.begin(), req.data.begin() + 2);
+    const auto withoutZero = test::must_analyse(req);
+    CHECK(withoutZero.fit.p[1] == 18 && !withoutZero.notes.empty());
 }
 
 // ---------------------------------------------------------------------------

@@ -6,7 +6,10 @@
 #include <cctype>
 #include <cmath>
 #include <cstdio>
+#include <fstream>
+#include <map>
 #include <memory>
+#include <tuple>
 #include <utility>
 
 #include "app/help_text.hpp"
@@ -20,18 +23,19 @@ namespace app {
 // Setup and settings
 // ===========================================================================
 
-void App::init(const std::filesystem::path& prefDir, const std::filesystem::path& exeDir) {
+void App::init(const std::filesystem::path& prefDir, const std::filesystem::path& exeDir,
+               std::optional<kin::ModelId> initialModel) {
     prefDir_ = prefDir;
     exeDir_ = exeDir;
     rows_.assign(1, DataRow{});
     load_settings();
-    // The saved equation, with its default parameter settings.
-    const auto model = model_;
-    set_model(model);
+    // A command-line choice is part of the initial state, before any edits.
+    set_model(initialModel.value_or(model_));
     stale_ = false;
     // Show the fit settings folded only when they hold nothing unusual.
     fitOpen_ = !fit_settings_are_default();
-    requestedTab_ = home_tab();
+    requestedTab_ = Tab::Data;
+    remember_analysis();
 }
 
 void App::shutdown() { save_settings(); }
@@ -46,7 +50,6 @@ void App::load_settings() {
     guess_ = s.get_int("fit.guess", 1) == 2 ? kin::GuessMode::Manual : kin::GuessMode::Automatic;
     maxIterations_ = std::max(0, s.get_int("fit.maxIterations", 0));
     weighting_ = static_cast<kin::Weighting>(std::clamp(s.get_int("fit.weights", 0), 0, 3));
-    rateTime_ = static_cast<kin::TimeUnit>(std::clamp(s.get_int("units.rateTime", 2), 1, 3));
     const auto letter = s.get("model", "a");
     if (auto m = kin::model_from_letter(letter.empty() ? 'a' : letter[0])) model_ = *m;
     auto& o = report_.options;
@@ -57,14 +60,9 @@ void App::load_settings() {
     o.numbering = static_cast<kin::Numbering>(std::clamp(s.get_int("report.numbering", 1), 0, 2));
     o.startNumber = s.get_int("report.start", 1);
     // Paths in the ini file are UTF-8 (save_settings writes path_to_utf8).
-    report_.file = path_from_utf8(s.get("report.file"));
-    std::error_code ec;  // a path that cannot be checked counts as new
-    report_.newFile = report_.file.empty() || !std::filesystem::exists(report_.file, ec);
-    report_.nextNumber = o.startNumber;
+    set_report_file(path_from_utf8(s.get("report.file")));
     numberPoints_ = s.get_bool("plot.numberPoints", true);
     residualStrip_ = s.get_bool("plot.residualStrip", true);
-    xUnit_ = s.get("data.xUnit");
-    yUnit_ = s.get("data.yUnit");
     import_.negativeIsMissing = s.get_bool("import.negativeIsMissing", true);
     import_.mpaCount = std::max(1, s.get_int("import.mpaCount", 8));
     if (auto st = style_from_name(s.get("view.style", "default"))) set_style(*st);
@@ -83,7 +81,6 @@ void App::save_settings() const {
     s.set_int("fit.guess", static_cast<int>(guess_));
     s.set_int("fit.maxIterations", maxIterations_);
     s.set_int("fit.weights", static_cast<int>(weighting_));
-    s.set_int("units.rateTime", static_cast<int>(rateTime_));
     s.set("model", std::string(1, kin::model_def(model_).letter));
     const auto& o = report_.options;
     s.set_int("report.format", static_cast<int>(o.format));
@@ -92,11 +89,9 @@ void App::save_settings() const {
     s.set("report.date", o.experimentDate);
     s.set_int("report.numbering", static_cast<int>(o.numbering));
     s.set_int("report.start", o.startNumber);
-    s.set("report.file", path_to_utf8(report_.file));
+    s.set("report.file", path_to_utf8(kIsWeb ? report_.file.filename() : report_.file));
     s.set_bool("plot.numberPoints", numberPoints_);
     s.set_bool("plot.residualStrip", residualStrip_);
-    s.set("data.xUnit", xUnit_);
-    s.set("data.yUnit", yUnit_);
     s.set_bool("import.negativeIsMissing", import_.negativeIsMissing);
     s.set_int("import.mpaCount", import_.mpaCount);
     s.set("view.style", style_name(style_choice()));
@@ -153,17 +148,9 @@ void App::set_plot_type(kin::PlotType t) {
     refitPlot_ = true;
 }
 
-bool App::v0_measured() const {
-    const auto iv0 = kin::param_index(model_, kin::Role::V0);
-    if (!iv0 || !params_[static_cast<size_t>(*iv0)].fixed) return false;
-    for (const auto& p : table_points())
-        if (p.x == 0.0 && std::isfinite(p.y)) return true;
-    return false;
-}
-
 std::string App::report_file_tooltip() const {
     std::string s = "Add this report to the report file (Alt+P). ";
-    if (kIsWeb) return s + "The whole report file is downloaded each time.";
+    if (kIsWeb) return s + "Each download includes the reports in this file. Start a new file in Report options.";
     if (report_.file.empty()) return s + "You will be asked for a file.";
     return s + (report_.newFile ? "Starts " : "Appends to ") + path_to_utf8(report_.file.filename()) + ".";
 }
@@ -214,10 +201,12 @@ bool App::fit_settings_are_default() const {
     return true;
 }
 
-std::vector<kin::Point> App::table_points(int* invalidCells) const {
+namespace {
+
+std::vector<kin::Point> points_of(const std::vector<DataRow>& rows, int* invalidCells = nullptr) {
     int invalid = 0;
     std::vector<kin::Point> pts;
-    for (const auto& r : rows_) {
+    for (const auto& r : rows) {
         double x = NAN, y = NAN;
         const auto cx = parse_cell(r.x, x);
         const auto cy = parse_cell(r.y, y);
@@ -229,14 +218,19 @@ std::vector<kin::Point> App::table_points(int* invalidCells) const {
     return pts;
 }
 
+}  // namespace
+
+std::vector<kin::Point> App::table_points(int* invalidCells) const { return points_of(rows_, invalidCells); }
+
 void App::set_table(const std::vector<kin::Point>& pts) {
     dataOpen_ = true;
     // The same points again (the classic interface's data editor closed
     // without a change, a table already in order sorted): the results still
     // describe them, so they stay.
-    const auto now = table_points();
+    int invalid = 0;
+    const auto now = table_points(&invalid);
     const auto same = [](double a, double b) { return a == b || (std::isnan(a) && std::isnan(b)); };
-    if (now.size() == pts.size() &&
+    if (!invalid && now.size() == pts.size() &&
         std::equal(now.begin(), now.end(), pts.begin(),
                    [&](const kin::Point& a, const kin::Point& b) { return same(a.x, b.x) && same(a.y, b.y); }))
         return;
@@ -306,27 +300,11 @@ void App::paste_table_from_clipboard() {
 }
 
 void App::apply_pasted_text(const std::string& text) {
-    const auto pts = kin::parse_xy_table(text);
-    if (pts.empty()) {
-        error(kIsWeb && text.empty()
-                  ? "The browser did not allow reading the clipboard, or it is empty. Allow clipboard access for "
-                    "this page and try again."
-                  : "The clipboard does not contain two columns of numbers.");
+    if (text.empty()) {
+        error(kIsWeb ? "Allow clipboard access and copy data to paste." : "The clipboard is empty.");
         return;
     }
-    // The run's table as it was can be put back from the status bar.
-    auto before = snapshot_table();
-    set_table(pts);
-    dataSource_ = "Pasted from the clipboard";
-    dataRun_.reset();
-    if (!before.rows.empty()) {
-        Notice n;
-        n.text = "Pasted " + std::to_string(pts.size()) + " row" + (pts.size() == 1 ? "" : "s") + " into " +
-                 run_label(current_) + ".";
-        n.undo = [this, before = std::move(before)]() mutable { restore_table(std::move(before)); };
-        n.undoTooltip = "Put back the data the run had";
-        notice_ = std::move(n);
-    }
+    import_text(text, {}, true, true);
 }
 
 void App::open_table_file(const std::filesystem::path& path) {
@@ -335,7 +313,9 @@ void App::open_table_file(const std::filesystem::path& path) {
         error("Can't open " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
         return;
     }
-    read_into_run(path, kin::parse_xy_table(*text));
+    const auto parsed = kin::parse_run_table(*text);
+    if (!parsed.file) error(parsed.error, path_to_utf8(path));
+    else read_into_run(path, parsed.file->table_rows());
 }
 
 void App::read_into_run(const std::filesystem::path& path, const std::vector<kin::Point>& pts) {
@@ -347,38 +327,23 @@ void App::read_into_run(const std::filesystem::path& path, const std::vector<kin
     auto before = snapshot_table();
     set_table(pts);
     tablePath_ = path;
-    dataSource_ = path_to_utf8(path.filename());
+    dataSource_ = path.empty() ? "Clipboard" : path_to_utf8(path.filename());
     dataRun_.reset();
+    const size_t count = kin::clean_data(pts).size();
+    Notice n;
+    n.text = dataSource_ + " read into " + run_label(current_) + ". " + std::to_string(count) + " complete pairs, " +
+             std::to_string(pts.size() - count) + " incomplete.";
     if (!before.rows.empty()) {
-        Notice n;
-        n.text = path_to_utf8(path.filename()) + " read into " + run_label(current_) + ".";
         n.undo = [this, before = std::move(before)]() mutable { restore_table(std::move(before)); };
         n.undoTooltip = "Put back the data the run had";
-        notice_ = std::move(n);
     }
+    notice_ = std::move(n);
 }
 
 void App::import_data_file(const std::filesystem::path& path, bool ask) {
-    const auto text = kin::read_text_file(path);
-    if (!text) {
-        error("Can't open " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
-        return;
-    }
-    // One run (a column of concentrations and one of rates) goes into the
-    // run shown; anything else is a file of runs, or a saved analysis.
-    if (!kin::parse_project(*text).project && !kin::is_v351_spreadsheet(*text)) {
-        const auto table = kin::parse_run_table(*text, false);
-        if (table.file && table.file->runs.size() == 1) {
-            // The first two columns, as a data table is read (blank cells and
-            // negative values kept), unless the run is in a later column, with
-            // a column of notes or an empty one before it.
-            auto pts = kin::parse_xy_table(*text);
-            if (kin::clean_data(pts).empty()) pts = table.file->points(table.file->runs.front(), false);
-            read_into_run(path, pts);
-            return;
-        }
-    }
-    import_runs_file(path, ask);
+    auto text = kin::read_text_file(path);
+    if (!text) error("Can't open " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
+    else import_text(std::move(*text), path, ask, true);
 }
 
 void App::open_example(const kin::Example& e) {
@@ -431,7 +396,7 @@ void App::load_example(const kin::Example& e) {
             } else {
                 open_table_file(path);
             }
-            requestedTab_ = home_tab();
+            requestedTab_ = Tab::Data;
         }
         calcInput_ = std::string(e.calculate);
         calcInputIsX_ = false;
@@ -440,27 +405,59 @@ void App::load_example(const kin::Example& e) {
     analysisPath_.clear();  // saving asks for a file, and leaves the example as it is
     // The example's description, unless opening it failed.
     if (!notice_ || !notice_->isError) info(std::string(e.title) + ". " + std::string(e.about));
-    // What confirm_replace compares with; nothing when the file failed to
-    // open, so that replacing whatever is shown asks first.
     commit_run();
-    if (notice_ && notice_->isError) exampleRuns_.clear();
-    else exampleRuns_ = runs_;
+    if (!has_error()) remember_analysis();
 }
 
-bool App::showing_unchanged_example() const {
-    if (exampleRuns_.empty() || exampleRuns_.size() != runs_.size()) return false;
-    for (size_t k = 0; k < runs_.size(); ++k) {
-        const auto& was = exampleRuns_[k];
-        // The run shown's rows are live in rows_ (not yet committed).
-        const auto& rows = static_cast<int>(k) == current_ ? rows_ : runs_[k].rows;
-        if (runs_[k].name != was.name || runs_[k].level != was.level) return false;
-        // The blank rows after the data come and go.
-        for (size_t i = 0; i < std::max(rows.size(), was.rows.size()); ++i) {
-            const DataRow a = i < rows.size() ? rows[i] : DataRow{}, b = i < was.rows.size() ? was.rows[i] : DataRow{};
-            if (a.x != b.x || a.y != b.y) return false;
-        }
+App::AnalysisSettings App::analysis_settings() const {
+    return {model_, params_, method_, guess_, maxIterations_, weighting_, rateTime_,
+            enzymeText_, assaySubstrateText_, assayKmText_, levelName_, xUnit_, yUnit_};
+}
+
+// The exact same flag is used for change detection and for refitting on open.
+bool App::fitted_for_save(int k) const {
+    const auto* fit = run_analysis(k);
+    if (!fit || run_stale(k) || fit->fit.status != kin::FitStatus::Converged) return false;
+    if (!joint_) return true;
+    const auto& r = runs_[static_cast<size_t>(k)];
+    double value = 0.0;
+    if (parse_cell(r.level, value) != CellState::Number) return false;
+    const auto& rows = k == current_ ? rows_ : r.rows;
+    return std::any_of(rows.begin(), rows.end(), [&](const auto& row) {
+        return parse_cell(row.x, value) == CellState::Number && parse_cell(row.y, value) == CellState::Number;
+    });
+}
+
+// Ignore the grid's spare rows. Keep invalid text and partial rows so even
+// an unfinished edit is protected, and undoing a change can restore clean state.
+static size_t entered_rows(const std::vector<DataRow>& rows) {
+    size_t n = rows.size();
+    while (n && rows[n - 1].x.empty() && rows[n - 1].y.empty()) --n;
+    return n;
+}
+
+void App::remember_analysis() {
+    savedSettings_ = analysis_settings();
+    savedRuns_.clear();
+    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+        const auto& r = runs_[static_cast<size_t>(k)];
+        const auto& rows = k == current_ ? rows_ : r.rows;
+        savedRuns_.push_back({r.name, r.level, rows, fitted_for_save(k)});
+        savedRuns_.back().rows.resize(entered_rows(rows));
     }
-    return true;
+}
+
+bool App::has_unsaved_changes() const {
+    if (savedRuns_.size() != runs_.size() || savedSettings_ != analysis_settings()) return true;
+    for (size_t k = 0; k < runs_.size(); ++k) {
+        const auto& saved = savedRuns_[k];
+        const auto& r = runs_[k];
+        const auto& rows = static_cast<int>(k) == current_ ? rows_ : r.rows;
+        if (r.name != saved.name || r.level != saved.level || saved.fitted != fitted_for_save(static_cast<int>(k)) ||
+            saved.rows.size() != entered_rows(rows) || !std::equal(saved.rows.begin(), saved.rows.end(), rows.begin()))
+            return true;
+    }
+    return false;
 }
 
 // True for a known name, even when the example waits for the user to agree.
@@ -471,8 +468,8 @@ bool App::open_example_named(const std::string& name) {
 }
 
 void App::save_table(const std::filesystem::path& path) {
+    if (!validate_cells(false)) return;
     const auto& def = kin::model_def(model_);
-    // Unreadable cells are written empty.
     if (!kin::write_text_file(path, kin::format_xy_table(table_points(), def.xName, def.yName), false)) {
         error("Can't write " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
         return;
@@ -524,9 +521,6 @@ kin::AnalysisRequest App::make_request(std::vector<kin::Point> data) const {
 
 namespace {
 
-// A run's points from its table rows (see App::table_points).
-std::vector<kin::Point> points_of(const std::vector<DataRow>& rows, int* invalidCells = nullptr);
-
 // A typed concentration: 0, meaning none, unless it is a positive number.
 double positive_or_zero(const std::string& text) {
     double v = 0.0;
@@ -540,6 +534,7 @@ double App::assay_substrate() const { return positive_or_zero(assaySubstrateText
 double App::assay_km() const { return positive_or_zero(assayKmText_); }
 
 void App::enzyme_changed() {
+    invalidate_outputs();
     // Only derived quantities depend on them (tight binding's [E]t aside,
     // which is fitted with): every run's results take the new values at once.
     auto update = [this](kin::Analysis& a) {
@@ -560,6 +555,7 @@ void App::enzyme_changed() {
 }
 
 bool App::prepare_for_classic() {
+    cancel_table_paste();
     classicRequested_ = false;
     commit_run();
     // The classic data grid holds 500 pairs (classic MAX_VALUES): with more,
@@ -582,64 +578,86 @@ bool App::prepare_for_classic() {
     return false;
 }
 
-kin::AnalysisRequest App::joint_request(int* unlevelled) const {
+bool App::validate_cells(bool allRuns, bool checkLevels) {
+    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+        if (!allRuns && k != current_) continue;
+        const auto& run = runs_[static_cast<size_t>(k)];
+        double value = 0.0;
+        if (checkLevels && parse_cell(run.level, value) == CellState::Invalid) {
+            error(run_label(k) + " has an invalid level. Correct it on the Runs tab.");
+            requestedTab_ = Tab::Runs;
+            return false;
+        }
+        const auto& rows = k == current_ ? rows_ : run.rows;
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const bool badX = parse_cell(rows[i].x, value) == CellState::Invalid;
+            if (!badX && parse_cell(rows[i].y, value) != CellState::Invalid) continue;
+            select_run(k);
+            dataOpen_ = true;
+            nextCell_ = {static_cast<int>(i), badX ? 0 : 1};
+            auto& failure = runs_[static_cast<size_t>(k)].error;
+            failure = run_label(k) + ", row " + std::to_string(i + 1) + ", column " + (badX ? "1" : "2") +
+                      " is not a number. Correct the value or clear the cell.";
+            error(failure);
+            return false;
+        }
+    }
+    return true;
+}
+
+kin::AnalysisRequest App::joint_request(int* missingRun) const {
     auto request = make_request({});
-    int missing = 0;
+    if (missingRun) *missingRun = -1;
     for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
         const auto& r = runs_[static_cast<size_t>(k)];
         // The run shown's rows are live in rows_; levels are always in runs_.
         const auto pts = kin::clean_data(points_of(k == current_ ? rows_ : r.rows));
         if (pts.empty()) continue;
         double level = 0.0;
-        // A run without a level is left out; request_fit refuses to fit then.
         if (parse_cell(r.level, level) != CellState::Number) {
-            ++missing;
-            continue;
+            if (missingRun) *missingRun = k;
+            return make_request({});
         }
         for (const auto& p : pts) {
             request.data.push_back(p);
             request.z.push_back(level);
         }
     }
-    if (unlevelled) *unlevelled = missing;
     return request;
 }
 
-void App::request_fit() {
-    // F5 fits the run shown (Fit all runs, on the Runs tab, fits them all),
-    // or, with an equation that has a second variable, all the runs at once.
+bool App::request_fit(bool allowFew) {
     const bool together = kin::uses_level(model_);
-    int unlevelled = 0;
-    const auto pts = together ? joint_request(&unlevelled).data : kin::clean_data(table_points());
-    if (unlevelled > 0) {
+    if (!validate_cells(together, together)) return false;
+    int missing = -1;
+    auto request = together ? joint_request(&missing) : make_request(table_points());
+    if (missing >= 0) {
         const std::string z(kin::model_def(model_).zName);
-        error("Each run needs its " + z + " to fit them together: " + std::to_string(unlevelled) + " run" +
-              (unlevelled == 1 ? " has" : "s have") + " none. Enter it above the table, or on the Runs tab.");
+        error(run_label(missing) + " needs its " + z + " to fit all runs together. Enter it on the Runs tab.");
         requestedTab_ = Tab::Runs;
-        return;
+        return false;
     }
-    if (pts.empty()) {
-        // A note above the table says what to do, and the cursor goes there.
+    const auto count = together ? request.data.size() : kin::clean_data(request.data).size();
+    if (count == 0) {
         showEmptyHint_ = true;
         focusTable_ = true;
-        return;
+        return false;
     }
-    if (kin::too_few_points(model_, params_, pts.size())) {
-        openFewPoints_ = true;  // ask before fitting, as v3.51 did
-        return;
+    if (!allowFew && kin::too_few_points(model_, params_, count)) {
+        openFewPoints_ = true;
+        return false;
     }
-    fit_now();
+    auto outcome = kin::analyse(request);
+    const bool fitted = outcome.analysis && outcome.analysis->fit.status == kin::FitStatus::Converged;
+    apply_analysis(std::move(outcome), together ? std::nullopt : dataRun_, together);
+    return fitted;
 }
 
-void App::fit_now() {
-    // (analyse leaves out the points with a NaN coordinate.)
-    if (kin::uses_level(model_)) apply_analysis(kin::analyse(joint_request()), std::nullopt, true);
-    else apply_analysis(kin::analyse(make_request(table_points())), dataRun_);
-}
-
-// A level only matters to a fit of the runs together. (It does not dismiss
-// the message, nor clear runsAsImported_.)
+// A level change also invalidates any Undo that could restore a joint fit.
 void App::level_changed() {
+    runsAsImported_ = false;  // rereading the file would lose the entered level
+    invalidate_outputs();
+    if (kin::uses_level(model_) && notice_ && notice_->undo) notice_.reset();
     if (!joint_) return;
     notice_.reset();  // its Undo would bring back the joint results
     // The results of the runs together no longer describe them.
@@ -652,8 +670,10 @@ void App::level_changed() {
 
 void App::apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNumber, bool together) {
     auto& run = runs_[static_cast<size_t>(current_)];
+    invalidate_outputs();
     if (!outcome.analysis) {
-        if (!together) run.error = outcome.error;
+        if (analysis_) stale_ = true;
+        run.error = outcome.error;
         error(outcome.error);
         return;
     }
@@ -686,21 +706,6 @@ void App::apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNum
 
 namespace {
 
-std::vector<kin::Point> points_of(const std::vector<DataRow>& rows, int* invalidCells) {
-    std::vector<kin::Point> pts;
-    int invalid = 0;
-    for (const auto& r : rows) {
-        double x = NAN, y = NAN;
-        const auto cx = parse_cell(r.x, x);
-        const auto cy = parse_cell(r.y, y);
-        invalid += (cx == CellState::Invalid) + (cy == CellState::Invalid);
-        if (cx == CellState::Blank && cy == CellState::Blank) continue;
-        pts.push_back({cx == CellState::Number ? x : NAN, cy == CellState::Number ? y : NAN});
-    }
-    if (invalidCells) *invalidCells = invalid;
-    return pts;
-}
-
 // Table rows for points (NaN as a blank cell), and a blank row to type into.
 std::vector<DataRow> rows_of(const std::vector<kin::Point>& pts) {
     std::vector<DataRow> rows;
@@ -723,6 +728,7 @@ void App::commit_run() {
 }
 
 void App::load_run(int k) {
+    invalidate_outputs();
     current_ = std::clamp(k, 0, static_cast<int>(runs_.size()) - 1);
     const auto& r = runs_[static_cast<size_t>(current_)];
     rows_ = r.rows;
@@ -738,6 +744,33 @@ void App::load_run(int k) {
     reportWritten_ = false;
     refitPlot_ = true;
     hoveredPoint_ = hoverNext_ = -1;
+}
+
+// A fit sorts the complete points. Match the nth equal observation in input
+// order, including runs at the same level and skipped rows within a run.
+std::optional<std::pair<int, int>> App::point_source(int point) const {
+    if (point < 0 || !analysis_ || static_cast<size_t>(point) >= analysis_->data.size()) return {};
+    const auto& a = *analysis_;
+    const auto i = static_cast<size_t>(point);
+    const auto& target = a.data[i];
+    int nth = 0;
+    for (size_t j = 0; j < i; ++j)
+        if (a.data[j].x == target.x && a.data[j].y == target.y && (a.z.empty() || a.z[j] == a.z[i])) ++nth;
+
+    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+        if (!joint_ && k != current_) continue;
+        const auto& run = runs_[static_cast<size_t>(k)];
+        double level = 0.0;
+        if (!a.z.empty() && (parse_cell(run.level, level) != CellState::Number || level != a.z[i])) continue;
+        const auto& rows = k == current_ ? rows_ : run.rows;
+        for (size_t r = 0; r < rows.size(); ++r) {
+            double x = 0.0, y = 0.0;
+            if (parse_cell(rows[r].x, x) == CellState::Number && x == target.x &&
+                parse_cell(rows[r].y, y) == CellState::Number && y == target.y && nth-- == 0)
+                return std::pair{k, static_cast<int>(r)};
+        }
+    }
+    return {};
 }
 
 void App::select_run(int k) {
@@ -842,12 +875,9 @@ void App::fit_run(int k) {
     if (requestedTab_ == Tab::Results) requestedTab_ = Tab::Runs;
 }
 
-void App::fit_all_runs() {
-    // An equation with a second variable fits them all at once.
-    if (kin::uses_level(model_)) {
-        request_fit();
-        return;
-    }
+bool App::fit_all_runs() {
+    if (kin::uses_level(model_)) return request_fit();
+    if (!validate_cells(true)) return false;
     commit_run();
     if (joint_) {
         analysis_.reset();
@@ -856,7 +886,7 @@ void App::fit_all_runs() {
     // Every run is fitted from runs_ (just committed), without the
     // too-few-points question; load_run then shows the run shown's results.
     const auto tmpl = make_request({});
-    int fitted = 0, failed = 0, empty = 0;
+    int fitted = 0, failed = 0, unfinished = 0, empty = 0;
     for (auto& r : runs_) {
         auto pts = points_of(r.rows);
         if (kin::clean_data(pts).empty()) {
@@ -870,7 +900,8 @@ void App::fit_all_runs() {
             r.analysis = std::move(outcome.analysis);
             r.stale = false;
             r.error.clear();
-            ++fitted;
+            if (r.analysis->fit.status == kin::FitStatus::Converged) ++fitted;
+            else ++unfinished;
         } else {
             // Its earlier results no longer describe it: the Runs tab then
             // says "failed", with the reason, rather than "out of date".
@@ -883,13 +914,69 @@ void App::fit_all_runs() {
     load_run(current_);
     std::string s = "Fitted " + std::to_string(fitted) + " run" + (fitted == 1 ? "" : "s");
     if (failed > 0) s += "; " + std::to_string(failed) + " could not be fitted (see the Runs tab)";
+    if (unfinished > 0) s += "; " + std::to_string(unfinished) + " did not converge";
     if (empty > 0) s += "; " + std::to_string(empty) + " without data";
     info(s + ".");
-    if (failed > 0) notice_->isError = true;
+    if (failed > 0 || unfinished > 0) notice_->isError = true;
     if (analysis_) {
         const auto plots = kin::available_plots(analysis_->model());
         if (std::find(plots.begin(), plots.end(), plotType_) == plots.end()) set_plot_type(kin::PlotType::Normal);
     }
+    return fitted > 0 && failed == 0 && unfinished == 0;
+}
+
+// A batch has no confirmation dialogs and must account for every run it
+// was asked to fit. Never write a report for a partial set of results.
+App::BatchResult App::fit_batch(bool all) {
+    BatchResult result;
+    const bool together = kin::uses_level(model_);
+    result.requested = all || together ? static_cast<int>(runs_.size()) : 1;
+    if (has_error()) {
+        result.problem = error_message();
+        return result;
+    }
+    if (kin::model_def(model_).family == kin::Family::Linear && weighting_ != kin::Weighting::None) {
+        result.problem = "Linear regression does not support --weights.";
+        return result;
+    }
+    const bool ok = all ? fit_all_runs() : request_fit();
+    if (all && !together) {
+        for (int k = 0; k < result.requested; ++k) {
+            if (fitted_for_save(k) && run_point_count(k) > 0) ++result.fitted;
+            else if (result.problem.empty()) {
+                const auto& reason = runs_[static_cast<size_t>(k)].error;
+                result.problem = run_label(k) + (reason.empty() ? " has no data or did not converge." : ". " + reason);
+            }
+        }
+    } else if (ok && together) {
+        for (int k = 0; k < result.requested; ++k)
+            if (run_point_count(k) > 0) ++result.fitted;
+        if (result.fitted != result.requested) result.problem = "Some runs have no data for the joint fit.";
+    } else if (ok) {
+        result.fitted = 1;
+    }
+    if (!ok || result.fitted != result.requested) {
+        if (result.problem.empty()) {
+            if (has_error()) result.problem = error_message();
+            else if (openFewPoints_) result.problem = "Too few points for a reliable fit.";
+            else result.problem = "No data or the fit did not converge.";
+        }
+        return result;
+    }
+    if (report_.file.empty()) return result;
+
+    // A joint fit has one report. A single fit of an opened project must
+    // not also append other runs that happened to have saved results.
+    const int count = together ? 1 : result.requested;
+    for (int i = 0; i < count; ++i) {
+        const int k = all ? i : current_;
+        if (!append_report(*run_analysis(k), together ? std::nullopt : report_run_number(k), i == 0)) {
+            result.problem = error_message();
+            break;
+        }
+        ++result.written;
+    }
+    return result;
 }
 
 std::string App::run_own_name(int k) const {
@@ -934,9 +1021,11 @@ bool App::any_results() const {
 }
 
 bool App::have_data() const {
-    for (int k = 0; k < static_cast<int>(runs_.size()); ++k)
-        for (const auto& p : points_of(k == current_ ? rows_ : runs_[static_cast<size_t>(k)].rows))
-            if (std::isfinite(p.x) || std::isfinite(p.y)) return true;
+    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+        const auto& rows = k == current_ ? rows_ : runs_[static_cast<size_t>(k)].rows;
+        for (const auto& row : rows)
+            if (!row.x.empty() || !row.y.empty()) return true;
+    }
     return false;
 }
 
@@ -961,29 +1050,68 @@ void App::replace_runs(std::vector<Run> runs) {
     calcInput_.clear();
 }
 
-void App::confirm_replace(const std::string& what, std::function<void()> action) {
-    // Nothing to lose: no data, or an example as it was opened.
-    if (!have_data() || showing_unchanged_example()) {
+void App::confirm_replace(const std::string& what, std::function<void()> action, std::string details) {
+    if (pendingReplace_ || afterSave_) return;
+    if (!has_unsaved_changes()) {
         action();
         return;
     }
     replaceWhat_ = what;
+    replaceDetails_ = std::move(details);
     pendingReplace_ = std::move(action);
     openReplace_ = true;
 }
 
+bool App::request_quit() {
+    confirm_replace({}, [this]() { quit_ = true; });
+    return quit_;
+}
+
+void App::resolve_replace(Decision decision) {
+    openReplace_ = false;
+    auto action = std::exchange(pendingReplace_, {});
+    if (!action || decision == Decision::Cancel) return;
+    if (decision == Decision::Discard) {
+        action();
+    } else {
+        afterSave_ = std::move(action);
+        save_analysis_or_ask();
+    }
+}
+
+void App::finish_save(const std::filesystem::path& path) {
+    // Consume the continuation even when the user cancels or the write fails.
+    // A later Ctrl+S must never trigger a previously requested close.
+    auto action = std::exchange(afterSave_, {});
+    if (!path.empty() && save_analysis(path) && action) action();
+}
+
+void App::reset_assay() {
+    enzymeText_.clear();
+    assaySubstrateText_.clear();
+    assayKmText_.clear();
+    rateTime_ = kin::TimeUnit::Minute;
+    xUnit_.clear();
+    yUnit_.clear();
+    guess_ = kin::GuessMode::Automatic;
+    set_model(model_);  // drop fixed values, starting values and bounds
+}
+
 void App::new_analysis() {
+    cancel_table_paste();
     confirm_replace("A new analysis", [this]() {
         replace_runs({});
         analysisPath_.clear();
-        requestedTab_ = home_tab();
+        reset_assay();
+        remember_analysis();
+        requestedTab_ = Tab::Data;
     });
 }
 
 // Runs from a parsed file of runs. Headings such as "5" or "[I] = 5" give
 // each run its second concentration, and `levelName` the name they share
 // (empty when they give none, or differ).
-static std::vector<Run> runs_from(const kin::SpreadsheetFile& f, bool negativeIsMissing, const std::string& source,
+static std::vector<Run> runs_from(const kin::SpreadsheetFile& f, kin::MissingValues missing, const std::string& source,
                                   std::string& levelName) {
     std::vector<Run> runs;
     levelName.clear();
@@ -991,7 +1119,7 @@ static std::vector<Run> runs_from(const kin::SpreadsheetFile& f, bool negativeIs
     for (const auto& r : f.runs) {
         Run run;
         run.name = r.name.empty() ? "Run " + std::to_string(runs.size() + 1) : r.name;
-        run.rows = rows_of(f.points(r, negativeIsMissing));
+        run.rows = rows_of(f.points(r, missing));
         run.source = source;
         if (const auto level = kin::level_from_heading(r.name)) {
             run.level = number_text(level->value);
@@ -1006,98 +1134,119 @@ static std::vector<Run> runs_from(const kin::SpreadsheetFile& f, bool negativeIs
 }
 
 void App::import_runs_file(const std::filesystem::path& path, bool ask, std::optional<kin::ModelId> model) {
-    const auto text = kin::read_text_file(path);
-    const std::string name = path_to_utf8(path.filename());
-    if (!text) {
-        error("Can't open " + name + ".", path_to_utf8(path));
+    auto text = kin::read_text_file(path);
+    if (!text) error("Can't open " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
+    else import_text(std::move(*text), path, ask, false, model);
+}
+
+void App::import_text(std::string text, const std::filesystem::path& path, bool ask, bool intoCurrent,
+                      std::optional<kin::ModelId> model) {
+    const bool paste = path.empty();
+    const std::string name = paste ? "Clipboard" : path_to_utf8(path.filename());
+    auto extension = path_to_utf8(path.extension());
+    for (char& c : extension) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    if (extension == ".kinetics" || kin::has_project_signature(text)) {
+        open_analysis_text(text, path, ask);
         return;
     }
-    // A saved analysis, by its first line.
-    if (kin::parse_project(*text).project) {
-        open_analysis_file(path, ask);
-        return;
-    }
-    // v3.51's print-to-file format, or a table with a run in each column.
-    const bool table = !kin::is_v351_spreadsheet(*text);
-    auto parsed = table ? kin::parse_run_table(*text, false) : kin::parse_spreadsheet(*text);
-    // A table that makes no sense that way round may have its runs in rows
-    // (its first column then names them, and holds no concentrations).
-    bool inRows = false;
-    if (table && !parsed.file) {
-        auto turned = kin::parse_run_table(*text, true);
-        inRows = turned.file.has_value();
-        if (inRows) parsed = std::move(turned);
-    }
+    const bool table = !kin::is_v351_spreadsheet(text);
+    auto parsed = table ? kin::parse_run_table(text) : kin::parse_spreadsheet(text);
+    const bool inRows = parsed.tryRows;
+    if (inRows) parsed = kin::parse_run_table(text, true);
     if (!parsed.file) {
         error(name + ": " + parsed.error, path_to_utf8(path));
         return;
     }
+    if (intoCurrent && table && !inRows && parsed.file->runs.size() == 1) {
+        read_into_run(path, parsed.file->table_rows());
+        return;
+    }
+    const auto missing = table ? kin::MissingValues::Blanks
+                               : import_.negativeIsMissing ? kin::MissingValues::Negative : kin::MissingValues::MinusOne;
     std::string levelName;
-    auto runs = runs_from(*parsed.file, import_.negativeIsMissing, name, levelName);
-    // Everything by value: it may run later, from the confirmation. The
-    // file's text is kept to read it again another way (reread_runs_file).
-    auto apply = [this, path, text = *text, table, inRows, runs = std::move(runs), levelName, model]() mutable {
+    auto runs = runs_from(*parsed.file, missing, name, levelName);
+    const auto cells = runs.size() * parsed.file->x.size();
+    size_t accepted = 0;
+    std::string details;
+    for (const auto& run : runs) {
+        const auto count = kin::clean_data(points_of(run.rows)).size();
+        accepted += count;
+        if (ask) details += run.name + "   " + std::to_string(count) + " complete, " +
+                            std::to_string(parsed.file->x.size() - count) + " missing\n";
+    }
+    const auto summary = std::to_string(runs.size()) + (runs.size() == 1 ? " run, " : " runs, ") +
+                         std::to_string(accepted) + " complete pairs, " +
+                         std::to_string(cells - accepted) + " missing";
+    if (ask && !model) details += "\nReplacing all runs resets assay inputs, units and parameter settings.";
+    auto apply = [this, path, text = std::move(text), table, inRows, missing, runs = std::move(runs),
+                  levelName, model, summary]() mutable {
         replace_runs(std::move(runs));
         levelName_ = levelName;
-        if (model) set_model(*model);
+        if (model) set_model(*model);  // bundled examples supply their own assay
+        else reset_assay();
         runsFile_ = path;
         runsText_ = std::move(text);
         runsTable_ = table;
         runsInRows_ = inRows;
+        runsMissing_ = missing;
         runsAsImported_ = true;
         analysisPath_.clear();
         requestedTab_ = Tab::Runs;
+        info("Imported " + summary + ".");
     };
-    if (ask) confirm_replace("Importing " + name, std::move(apply));
+    if (ask) confirm_replace((paste ? "Pasting " : "Importing " + name + " with ") + summary,
+                             std::move(apply), std::move(details));
     else apply();
 }
 
-// The Runs tab has already set runsInRows_ or import_.negativeIsMissing to
-// the new choice. Replaces the runs without asking: run names and levels
-// typed since the import, and any results, are lost.
-void App::reread_runs_file() {
+void App::reread_runs_file(bool inRows, kin::MissingValues missing) {
     if (!runsAsImported_ || runsText_.empty()) return;
-    const std::string name = path_to_utf8(runsFile_.filename());
-    const auto parsed = runsTable_ ? kin::parse_run_table(runsText_, runsInRows_) : kin::parse_spreadsheet(runsText_);
+    const std::string name = runsFile_.empty() ? "Clipboard" : path_to_utf8(runsFile_.filename());
+    const auto parsed = runsTable_ ? kin::parse_run_table(runsText_, inRows) : kin::parse_spreadsheet(runsText_);
     if (!parsed.file) {
         error(name + ": " + parsed.error, path_to_utf8(runsFile_));
-        runsInRows_ = !runsInRows_;  // the choice that read the file
         return;
     }
-    // replace_runs forgets the file: keep what is needed to read it again.
-    const auto file = runsFile_;
-    auto text = std::move(runsText_);
-    const bool table = runsTable_, rows = runsInRows_;
     std::string levelName;
-    replace_runs(runs_from(*parsed.file, import_.negativeIsMissing, name, levelName));
-    levelName_ = levelName;
-    runsFile_ = file;
-    runsText_ = std::move(text);
-    runsTable_ = table;
-    runsInRows_ = rows;
-    runsAsImported_ = true;
+    auto runs = runs_from(*parsed.file, missing, name, levelName);
+    auto apply = [this, runs = std::move(runs), levelName, inRows, missing]() mutable {
+        const auto file = runsFile_;
+        auto text = std::move(runsText_);
+        replace_runs(std::move(runs));
+        levelName_ = levelName;
+        runsFile_ = file;
+        runsText_ = std::move(text);
+        runsInRows_ = inRows;
+        runsMissing_ = missing;
+        runsAsImported_ = true;
+    };
+    // Editing the rows, names or levels disables rereading altogether.
+    // Changing the interpretation after a fit discards that fit.
+    if (any_results()) confirm_replace("Rereading " + name, std::move(apply));
+    else apply();
 }
 
 void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
     const auto text = kin::read_text_file(path);
-    const std::string name = path_to_utf8(path.filename());
-    if (!text) {
-        error("Can't open " + name + ".", path_to_utf8(path));
-        return;
-    }
-    auto parsed = kin::parse_project(*text);
+    if (!text) error("Can't open " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
+    else open_analysis_text(*text, path, ask);
+}
+
+void App::open_analysis_text(std::string_view text, const std::filesystem::path& path, bool ask) {
+    const auto name = path.empty() ? "Clipboard" : path_to_utf8(path.filename());
+    auto parsed = kin::parse_project(text);
     if (!parsed.project) {
         error(name + ": " + parsed.error, path_to_utf8(path));
         return;
     }
-    auto apply = [this, path, p = std::move(*parsed.project)]() {
+    auto apply = [this, path, name, p = std::move(*parsed.project)]() {
         std::vector<Run> runs;
         std::vector<bool> fitted;  // parallel to runs_ below: parse_project gives at least one run
         for (const auto& r : p.runs) {
             Run run;
             run.name = r.name;
             run.rows = rows_of(r.points);
-            run.source = path_to_utf8(path.filename());
+            run.source = name;
             if (r.level) run.level = number_text(*r.level);
             runs.push_back(std::move(run));
             fitted.push_back(r.fitted);
@@ -1117,9 +1266,7 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
         xUnit_ = p.xUnit;
         yUnit_ = p.yUnit;
         fitOpen_ = !fit_settings_are_default();
-        // The runs that had results have them again: the same data and
-        // settings give the same fit. (Results that were stale when saved
-        // come back fitted with the saved settings.)
+        // Only current results are marked for refitting by save_analysis().
         const bool together = kin::uses_level(model_);
         const auto tmpl = make_request({});
         for (size_t k = 0; k < runs_.size() && !together; ++k) {
@@ -1132,18 +1279,27 @@ void App::open_analysis_file(const std::filesystem::path& path, bool ask) {
         }
         load_run(0);
         if (together && std::find(fitted.begin(), fitted.end(), true) != fitted.end())
-            apply_analysis(kin::analyse(joint_request()), std::nullopt, true);
+            request_fit(true);  // revalidate all levels even in older projects
         analysisPath_ = path;
-        requestedTab_ = results_or_home();
+        if (!path.empty()) remember_analysis();  // a pasted analysis still needs saving
+        if (!has_error()) requestedTab_ = any_results() ? Tab::Results : Tab::Data;
         save_settings();  // the file's equation and fitting options become the preferences
         // Unless the joint fit above failed: its error stays in the status bar.
-        if (!notice_ || !notice_->isError) info("Opened " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
+        if (!has_error()) info(path.empty() ? "Pasted the analysis." : "Opened " + name + ".", path_to_utf8(path));
     };
     if (ask) confirm_replace("Opening " + name, std::move(apply));
     else apply();
 }
 
-void App::save_analysis(const std::filesystem::path& path) {
+bool App::save_analysis(const std::filesystem::path& path) {
+    if (!validate_cells(true, true)) return false;
+    for (const auto* field : {&enzymeText_, &assaySubstrateText_, &assayKmText_}) {
+        double value = 0;
+        if (parse_cell(*field, value) == CellState::Invalid || value < 0) {
+            error("Correct the enzyme or assay concentration before saving.");
+            return false;
+        }
+    }
     commit_run();
     kin::Project p;
     p.model = model_;
@@ -1159,21 +1315,27 @@ void App::save_analysis(const std::filesystem::path& path) {
     p.levelName = levelName_;
     p.xUnit = xUnit_;
     p.yUnit = yUnit_;
-    for (const auto& r : runs_) {
+    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+        const auto& r = runs_[static_cast<size_t>(k)];
         double level = 0.0;
         const bool hasLevel = parse_cell(r.level, level) == CellState::Number;
-        // Only whether a run had results is saved; opening fits it again.
-        // With results of the runs together, every run had results.
-        p.runs.push_back(kin::ProjectRun{r.name, points_of(r.rows), r.analysis.has_value() || (joint_ && analysis_),
+        p.runs.push_back(kin::ProjectRun{r.name, points_of(r.rows), fitted_for_save(k),
                                          hasLevel ? std::optional<double>(level) : std::nullopt});
     }
-    if (!kin::write_text_file(path, kin::format_project(p), false)) {
+    const auto text = kin::format_project(p);
+    if (const auto check = kin::parse_project(text); !check.project) {
+        error("Cannot save the analysis. " + check.error);
+        return false;
+    }
+    if (!kin::write_text_file(path, text, false)) {
         error("Can't write " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
-        return;
+        return false;
     }
     analysisPath_ = path;
     file_written(path);
+    remember_analysis();
     info("Saved the analysis as " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
+    return true;
 }
 
 // Suggests the analysis's file name, else the imported file's as .kinetics.
@@ -1187,13 +1349,13 @@ void App::ask_analysis_file() {
 void App::save_analysis_or_ask() {
     // In the browser every save is a download, named each time.
     if (analysisPath_.empty() || kIsWeb) ask_analysis_file();
-    else save_analysis(analysisPath_);
+    else finish_save(analysisPath_);
 }
 
 void App::export_runs(const std::filesystem::path& path) {
+    if (!validate_cells(true, true)) return;
     commit_run();
     std::vector<kin::NamedPoints> runs;
-    bool negative = false;
     for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
         const auto& r = runs_[static_cast<size_t>(k)];
         std::string name = run_own_name(k).empty() ? "Run " + std::to_string(k + 1) : r.name;
@@ -1204,9 +1366,7 @@ void App::export_runs(const std::filesystem::path& path) {
             const auto given = kin::level_from_heading(name);
             if (!given || given->value != level) name = level_heading() + " = " + number_text(level);
         }
-        auto pts = points_of(r.rows);
-        for (const auto& p : pts) negative = negative || (std::isfinite(p.y) && p.y < 0.0);
-        runs.push_back({std::move(name), std::move(pts)});
+        runs.push_back({std::move(name), points_of(r.rows)});
     }
     if (!kin::write_text_file(path, kin::format_run_table(runs, x_heading(model_)), false)) {
         error("Can't write " + path_to_utf8(path.filename()) + ".", path_to_utf8(path));
@@ -1214,11 +1374,7 @@ void App::export_runs(const std::filesystem::path& path) {
     }
     file_written(path);
     info("Saved " + std::to_string(runs.size()) + " run" + (runs.size() == 1 ? "" : "s") + " as " +
-             path_to_utf8(path.filename()) + ", a table with a run in each column." +
-             (negative && import_.negativeIsMissing
-                  ? " To import its negative values again, turn off 'Treat any negative value as missing' on "
-                    "the Runs tab."
-                  : ""),
+             path_to_utf8(path.filename()) + ", a table with a run in each column.",
          path_to_utf8(path));
 }
 
@@ -1285,9 +1441,24 @@ kin::ReportContext App::report_context(std::optional<int> runNumber, bool firstI
     return ctx;
 }
 
+// A combined report must not silently include an old fit or skip a failed one.
+std::string App::report_problem() const {
+    for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
+        if (!runs_[static_cast<size_t>(k)].error.empty())
+            return run_label(k) + " could not be fitted. Correct the problem and fit again before reporting.";
+        const auto* a = run_analysis(k);
+        if (!a) continue;
+        if (run_stale(k)) return "Some results are out of date. Fit again before reporting.";
+        if (a->fit.status != kin::FitStatus::Converged)
+            return run_label(k) + " did not converge. Check the fit before reporting.";
+    }
+    return {};
+}
+
 // The report of every run that has results, one after another (one line
 // each in the short format), numbered as write_report would number them.
 std::string App::current_report_text(bool forFile) const {
+    if (!report_problem().empty()) return {};
     // (The error_code overloads: a file that cannot be checked counts as new, rather than throwing.)
     std::error_code ec;
     const bool first = forFile ? (report_.newFile || !std::filesystem::exists(report_.file, ec) ||
@@ -1316,8 +1487,16 @@ bool App::append_report(const kin::Analysis& a, std::optional<int> runNumber, bo
     std::error_code ec;
     // (file_size gives -1, not 0, on an error.)
     const bool empty = !std::filesystem::exists(report_.file, ec) || std::filesystem::file_size(report_.file, ec) == 0;
-    const auto text =
-        kin::format_report(a, report_.options, report_context(runNumber, first && (report_.newFile || empty)));
+    const auto ctx = report_context(runNumber, first && (report_.newFile || empty));
+    if (!ctx.firstInFile) {
+        std::ifstream file(report_.file, std::ios::binary);
+        if (!kin::compatible_report(file, a, report_.options, ctx)) {
+            error("Can't append to this report. Check the format, columns and units or start a new file in Report options.",
+                  path_to_utf8(report_.file));
+            return false;
+        }
+    }
+    const auto text = kin::format_report(a, report_.options, ctx);
     // A new file is started afresh; otherwise the report goes on the end.
     if (!kin::write_text_file(report_.file, text, !report_.newFile)) {
         error("Can't write the report file " + path_to_utf8(report_.file.filename()) + ".", path_to_utf8(report_.file));
@@ -1329,6 +1508,10 @@ bool App::append_report(const kin::Analysis& a, std::optional<int> runNumber, bo
 }
 
 void App::write_report() {
+    if (const auto problem = report_problem(); !problem.empty()) {
+        error(problem);
+        return;
+    }
     if (!any_results()) {
         error("There are no results to report yet: fit the data first (F5).");
         return;
@@ -1356,6 +1539,10 @@ void App::write_report() {
 }
 
 void App::copy_report() {
+    if (const auto problem = report_problem(); !problem.empty()) {
+        error(problem);
+        return;
+    }
     const auto text = current_report_text(false);
     if (text.empty()) {
         error("There are no results to report yet: fit the data first (F5).");
@@ -1366,44 +1553,108 @@ void App::copy_report() {
     info(report_.status);
 }
 
-void App::copy_results() {
-    if (!analysis_) return;
+std::string App::current_results_text(char separator) const {
+    if (!analysis_ || stale_ || analysis_->fit.status != kin::FitStatus::Converged) return {};
     const auto& a = *analysis_;
     const auto& def = kin::model_def(a.model());
-    // A short table with every digit, tab-separated for a spreadsheet.
-    std::string t = plain_model_label(a.model(), a.request.params) + ", " + std::to_string(a.fit.n) + " points";
     const bool levels = !a.z.empty();
-    if (joint_) t += ", all runs fitted together";
-    else if (runs_.size() > 1) t += ", " + run_label(current_);
-    else if (analysisRun_) t += ", run #" + std::to_string(*analysisRun_);
-    t += "\nParameter\tValue\tSD\tRelative SD (%)\tUnit\n";
-    // The equation's parameters (in def.params' order), then the derived
-    // quantities, which carry their own units.
+    const std::string rateUnit = def.family == kin::Family::Arrhenius ? "" : yUnit_;
+
+    std::string text;
+    auto row = [&](const std::vector<std::string>& fields) { append_row(text, separator, fields); };
+    row({"Equation", plain_model_label(a.model(), a.request.params)});
+    row({"Fit status", "Converged"});
+    row({"Weighting", kin::weighting_name(a.linear ? kin::Weighting::None : a.request.weighting)});
+    row({"Points", std::to_string(a.fit.n)});
+    row({"Run", joint_ ? "All runs fitted together" : run_label(current_)});
+    row({});
+    row({"Parameter", "Value", "SD", "Relative SD (%)", "Unit", "95% lower", "95% upper",
+         "Lower bound", "Upper bound", "Status"});
     auto rows = a.parameter_rows();
     const size_t own = rows.size();
     for (auto& r : a.derived_quantities()) rows.push_back(std::move(r));
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
-        t += r.name + "\t" + kin::fmt_g(r.value) + "\t";
-        if (r.fixed) t += "(fixed)\t";
-        else t += kin::fmt_g(r.sd) + "\t" + (r.value != 0.0 ? kin::fmt_g(std::fabs(r.sd * 100.0 / r.value), 3) : "");
-        t += "\t";
-        if (i < def.params.size()) t += unit_of(def.params[i].role, a.model());
-        else if (i >= own) t += kin::fill_x_unit(r.unit, xUnit_, def.xName);
-        t += "\n";
+        std::string unit, lower, upper;
+        if (i < def.params.size()) {
+            unit = unit_of(def.params[i].role, a.model());
+            if (!r.fixed && !a.linear) {
+                lower = number_text(a.request.params[i].min);
+                upper = number_text(a.request.params[i].max);
+            }
+        } else if (i >= own) unit = kin::fill_x_unit(r.unit, xUnit_, def.xName);
+        const auto* status = r.fixed ? "Fixed" : r.derived ? (r.atBound ? "Derived (input at limit)" : "Derived")
+                                                            : r.atBound ? "At limit" : "Fitted";
+        row({r.name, number_text(r.value), r.fixed ? "" : number_text(r.sd),
+             !r.fixed && r.value != 0.0 ? number_text(std::fabs(r.sd * 100.0 / r.value)) : "",
+             unit, number_text(r.lo), number_text(r.hi), lower, upper, status});
     }
-    t += "Residual SD\t" + kin::fmt_g(a.fit.stdDev) + "\t\t\t" + (def.family == kin::Family::Arrhenius ? "" : yUnit_) + "\n";
-    // Then each point with its fitted value and residual.
-    t += "\nPoint\t" + x_heading(a.model()) + "\t" + (levels ? std::string(def.zName) + "\t" : "") +
-         y_heading(a.model()) + "\tFitted " + std::string(def.yName) + "\tResidual\n";
+    row({a.weights.empty() ? "Residual SD" : "Weighted residual SD", number_text(a.fit.stdDev), "", "", rateUnit});
+    if (!a.weights.empty()) row({"2 weighted residual SDs", number_text(2 * a.fit.stdDev), "", "", rateUnit});
+    row({});
+
+    // Joint fits sort the observations by level, X and Y. Even identical
+    // observations at a shared level must retain their separate run numbers.
+    std::map<std::tuple<double, double, double>, std::vector<int>> sources;
+    if (levels) {
+        for (int k = static_cast<int>(runs_.size()) - 1; k >= 0; --k) {
+            const auto& run = runs_[static_cast<size_t>(k)];
+            double z = 0;
+            if (parse_cell(run.level, z) != CellState::Number) continue;
+            for (const auto& p : kin::clean_data(points_of(k == current_ ? rows_ : run.rows)))
+                sources[{z, p.x, p.y}].push_back(k);
+        }
+    }
+    const auto y = y_heading(a.model());
+    std::vector<std::string> headings{"Point", x_heading(a.model())};
+    if (levels) headings.emplace_back(def.zName);
+    headings.insert(headings.end(), {y, "Fitted " + y, "Residual", "Run number", "Run name", "Weight"});
+    if (!a.weights.empty()) headings.insert(headings.end(), {"Weighted residual", "Flagged (absolute >= 2 SD)"});
+    row(headings);
     for (size_t i = 0; i < a.data.size(); ++i) {
-        t += std::to_string(i + 1) + "\t" + kin::fmt_g(a.data[i].x) + "\t" +
-             (levels ? kin::fmt_g(a.z[i]) + "\t" : "") + kin::fmt_g(a.data[i].y) + "\t";
-        if (i < a.yhat.size()) t += kin::fmt_g(a.yhat[i]);
-        t += "\t";
-        if (i < a.resid.size()) t += kin::fmt_g(a.resid[i]);
-        t += "\n";
+        const auto& p = a.data[i];
+        std::vector<std::string> fields{std::to_string(i + 1), number_text(p.x)};
+        int run = current_;
+        if (levels) {
+            fields.push_back(number_text(a.z[i]));
+            auto& matches = sources[{a.z[i], p.x, p.y}];
+            if (matches.empty()) return {};  // the grid no longer describes this fit
+            run = matches.back();
+            matches.pop_back();
+        }
+        fields.insert(fields.end(), {number_text(p.y),
+                                     i < a.yhat.size() ? number_text(a.yhat[i]) : "",
+                                     i < a.resid.size() ? number_text(a.resid[i]) : "",
+                                     std::to_string(report_run_number(run).value_or(run + 1)),
+                                     runs_[static_cast<size_t>(run)].name,
+                                     a.weights.empty() ? "1" : number_text(a.weights[i])});
+        if (!a.weights.empty()) {
+            fields.push_back(number_text(a.weighted_residual(i)));
+            fields.push_back(a.largeResidual[i] ? "Yes" : "No");
+        }
+        row(fields);
     }
+    return text;
+}
+
+bool App::export_results(const std::filesystem::path& path) {
+    const auto text = current_results_text(',');
+    if (text.empty()) {
+        error("Fit the current data before exporting results.");
+        return false;
+    }
+    if (!kin::write_text_file(path, text, false)) {
+        error("Can't write the results file.", path_to_utf8(path));
+        return false;
+    }
+    file_written(path);
+    info("Exported results to " + path_to_utf8(path.filename()) + ".");
+    return true;
+}
+
+void App::copy_results() {
+    const auto t = current_results_text();
+    if (t.empty()) return;
     ImGui::SetClipboardText(t.c_str());
     info("Results copied to the clipboard, as tables for a spreadsheet.");
 }
@@ -1443,22 +1694,24 @@ void App::handle_file_results() {
     if (auto text = take_clipboard_text()) apply_pasted_text(*text);  // web only
     for (const auto& r : take_file_dialog_results()) {
         const std::filesystem::path path = path_from_utf8(r.path);  // dialogs give UTF-8
+        if (path.empty()) {
+            if (r.purpose == FilePurpose::SaveAnalysis) finish_save({});
+            continue;
+        }
         // Kept in the native narrow encoding (see default_dir). On Windows,
         // path::string() throws for a character outside the ANSI code page.
-        settings_.set("lastDir", path_to_utf8(path.parent_path()));
+        if (!kIsWeb) settings_.set("lastDir", path_to_utf8(path.parent_path()));
         switch (r.purpose) {
             case FilePurpose::SaveTable: save_table(path); break;
             case FilePurpose::ImportSpreadsheet: import_spreadsheet(path); break;
             case FilePurpose::ImportMpa: import_mpa(path); break;
             case FilePurpose::ImportData: import_data_file(path); break;
             case FilePurpose::ExportRuns: export_runs(path); break;
+            case FilePurpose::ExportResults: export_results(path); break;
             case FilePurpose::OpenAnalysis: open_analysis_file(path); break;
-            case FilePurpose::SaveAnalysis: save_analysis(path); break;
+            case FilePurpose::SaveAnalysis: finish_save(path); break;
             case FilePurpose::ReportFile: {
-                report_.file = path;
-                std::error_code ec;
-                report_.newFile = !std::filesystem::exists(path, ec);
-                report_.nextNumber = report_.options.startNumber;
+                set_report_file(path);
                 save_settings();  // at once: a browser tab may be closed without a save
                 const auto pending = pendingReport_;
                 pendingReport_ = PendingReport::None;

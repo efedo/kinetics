@@ -155,13 +155,22 @@ void App::draw_left_panel() {
     // Alt+D and Alt+T put the cursor in a section, which must be open.
     if (focusTable_) dataOpen_ = true;
     if (focusModel_) equationOpen_ = true;
-    draw_data_table();
-    // The table fills the height left over by what follows it, measured here
-    // and used on the next frame.
-    const float footerTop = ImGui::GetCursorPosY();
-    draw_model_section();
-    draw_fit_section();
-    leftFooterHeight_ = ImGui::GetCursorPosY() - footerTop;
+    // Keep Fit in reach even with expanded settings or large text.
+    push_heading_font();
+    const float buttonH = std::round(ImGui::GetFrameHeight() * 1.3f);
+    ImGui::PopFont();
+    const float reserve = buttonH + ImGui::GetStyle().ItemSpacing.y;
+    if (ImGui::BeginChild("##inputs", ImVec2(0, -reserve))) {
+        draw_data_table();
+        const float footerTop = ImGui::GetCursorPosY();
+        draw_model_section();
+        draw_fit_section();
+        leftFooterHeight_ = ImGui::GetCursorPosY() - footerTop;
+    }
+    ImGui::EndChild();
+    if (ImGui::BeginChild("##fitFooter", ImVec2(0, buttonH), 0, ImGuiWindowFlags_NoScrollbar))
+        draw_fit_button();
+    ImGui::EndChild();
 }
 
 // The run the table shows, at the top of the Data section: a list of the
@@ -225,10 +234,8 @@ void App::draw_level_row() {
     ImGui::SetNextItemWidth(fs * 5.5f);
     // Edited in runs_ itself: the level is not among the members commit_run() and load_run() copy.
     if (ImGui::InputTextWithHint("##runlevel", "none", &runs_[static_cast<size_t>(current_)].level,
-                                 ImGuiInputTextFlags_CharsScientific)) {
-        runsAsImported_ = false;  // reading the file again would lose it
+                                 ImGuiInputTextFlags_CharsScientific))
         level_changed();
-    }
     item_tooltip(kin::uses_level(model_)
                      ? "The " + level_heading() + " at which this run was measured. The equation fits all the runs "
                                                   "together, each at its own value. Saved with the analysis."
@@ -287,8 +294,10 @@ void App::draw_model_section() {
     }
     ImGui::SetNextItemWidth(-FLT_MIN);
     // The list is wider than the panel, to fit the "use when" lines.
-    ImGui::SetNextWindowSizeConstraints(ImVec2(fs * 30.0f, 0.0f),
-                                        ImVec2(FLT_MAX, ImGui::GetMainViewport()->WorkSize.y * 0.85f));
+    const auto viewport = ImGui::GetMainViewport()->WorkSize;
+    const float maxWidth = viewport.x - 2 * ImGui::GetStyle().DisplaySafeAreaPadding.x;
+    ImGui::SetNextWindowSizeConstraints(ImVec2(std::min(fs * 30.0f, maxWidth), 0.0f),
+                                        ImVec2(maxWidth, viewport.y * 0.85f));
     if (begin_combo("##model", equation_name(model_), ImGuiComboFlags_HeightLargest)) {
         const ImGuiStyle& st = ImGui::GetStyle();
         const float lineH = ImGui::GetTextLineHeight();
@@ -313,7 +322,7 @@ void App::draw_model_section() {
                                ImGui::GetColorU32(ImVec4(palette().textDim.x, palette().textDim.y, palette().textDim.z, 0.5f)));
                 ImDrawList* dl = ImGui::GetWindowDrawList();
                 dl->AddText(ImVec2(x, p.y), ImGui::GetColorU32(ImGuiCol_Text), info.name);
-                if (info.startHere) {
+                if (info.startHere && ImGui::CalcTextSize(info.name).x + ImGui::CalcTextSize("  start here").x < right - x) {
                     const char* tag = "start here";
                     const float tw = ImGui::CalcTextSize(tag).x;
                     dl->AddText(ImVec2(right - tw, p.y), ImGui::GetColorU32(palette().accent), tag);
@@ -346,7 +355,8 @@ void App::draw_model_section() {
 
 void App::draw_enzyme_row() {
     const bool arrhenius = model_ == kin::ModelId::Arrhenius;
-    const bool tight = kin::param_index(model_, kin::Role::EnzymeConc).has_value();
+    const auto enzymeIndex = kin::param_index(model_, kin::Role::EnzymeConc);
+    const bool tight = enzymeIndex.has_value();
     if (!arrhenius && !tight && !kin::param_index(model_, kin::Role::Vmax)) return;
     const float fs = ImGui::GetFontSize();
     field_label("[E]t");
@@ -360,7 +370,12 @@ void App::draw_enzyme_row() {
                                "activation entropy and free energy (the enthalpy and Q10 need none). Blank for none."
                              : "The enzyme's total concentration, in the concentration unit of v, for kcat and "
                                "kcat/Km. Blank for none.");
-    if (tight) return;  // the rates' time unit is for kcat
+    if (tight) {
+        const auto& e = params_[static_cast<size_t>(*enzymeIndex)];
+        if (e.fixed && e.value > 0.0)
+            ImGui::TextWrapped("Fitting options override this field with [E]t = %s.", number_text(e.value).c_str());
+        return;
+    }
     const char* per = "rates per";
     same_line_if_fits(ImGui::CalcTextSize(per).x + fs * 6.5f);
     field_label(per);
@@ -406,7 +421,9 @@ void App::draw_parameter_table() {
     const float numWidth = ImGui::GetFontSize() * 6.5f;
 
     const auto iv0 = kin::param_index(model_, kin::Role::V0);
-    const bool v0Measured = v0_measured();
+    std::optional<double> measured;
+    if (iv0 && params_[static_cast<size_t>(*iv0)].fixed)
+        measured = kin::mean_at_zero(kin::uses_level(model_) ? joint_request().data : table_points());
 
     if (ImGui::BeginTable("##params", cols, ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("Parameter", ImGuiTableColumnFlags_WidthStretch);
@@ -429,7 +446,10 @@ void App::draw_parameter_table() {
 
             ImGui::TableNextColumn();
             ImGui::BeginDisabled(!pd.fixable);
-            if (ImGui::Checkbox("##fixed", &s.fixed)) mark_stale();
+            if (ImGui::Checkbox("##fixed", &s.fixed)) {
+                if (!s.fixed) s.meanAtZero = false;
+                mark_stale();
+            }
             ImGui::EndDisabled();
             if (!pd.fixable) ImGui::SetItemTooltip("This parameter is always fitted.");
 
@@ -440,13 +460,14 @@ void App::draw_parameter_table() {
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextDisabled("as above");
                 ImGui::SetItemTooltip("The [E]t given under the equation");
+            } else if (pd.role == kin::Role::V0 && s.fixed && s.meanAtZero && measured) {
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(kin::fmt_g(*measured).c_str());
+                item_tooltip(number_text(*measured));
             } else if (editable) {
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 if (ImGui::InputDouble("##value", &s.value, 0.0, 0.0, "%.6g")) mark_stale();
-                if (v0Measured && iv0 && *iv0 == static_cast<int>(j))
-                    item_tooltip("v0 will be the velocity measured at " + std::string(def.xName) + " = 0.");
-                else
-                    ImGui::SetItemTooltip(s.fixed ? "Value the parameter is fixed at" : "Initial estimate for the fit");
+                ImGui::SetItemTooltip(s.fixed ? "Value the parameter is fixed at" : "Initial estimate for the fit");
             } else {
                 ImGui::AlignTextToFramePadding();
                 ImGui::TextDisabled("automatic");
@@ -464,6 +485,14 @@ void App::draw_parameter_table() {
         ImGui::EndTable();
     }
 
+    if (iv0 && params_[static_cast<size_t>(*iv0)].fixed) {
+        const auto j = static_cast<size_t>(*iv0);
+        auto& s = params_[j];
+        const auto label = "Use mean at " + std::string(def.xName) + " = 0 for " + std::string(def.params[j].name);
+        if (ImGui::Checkbox(label.c_str(), &s.meanAtZero)) mark_stale();
+        if (s.meanAtZero && !measured)
+            ImGui::TextWrapped("No usable point at zero. The entered fixed value will be used.");
+    }
     if (!linear) {
         ImGui::Checkbox("Show bounds", &showBounds_);
         ImGui::SameLine();
@@ -508,7 +537,7 @@ bool play_button(const char* label) {
     const float th = std::round(fs * 0.7f);  // the triangle's height
     const float tw = std::round(th * 0.87f);  // and width
     const float gap = std::round(fs * 0.45f);
-    const ImVec2 size(std::round(tw + gap + ts.x + fs * 2.4f), std::round(ImGui::GetFrameHeight() * 1.3f));
+    const ImVec2 size(std::round(tw + gap + ts.x + fs * 2.4f), ImGui::GetContentRegionAvail().y);
     // Centred in the column.
     ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, std::floor((ImGui::GetContentRegionAvail().x - size.x) * 0.5f)));
     const bool pressed = primary_button("##fit", size);
@@ -530,7 +559,6 @@ void App::draw_fit_button() {
     // An equation fitted to the runs together needs data in any run, not this one.
     const bool haveData = kin::uses_level(model_) ? have_data() : !kin::clean_data(table_points()).empty();
 
-    ImGui::Spacing();
     ImGui::BeginDisabled(!haveData);
     const char* label = results_stale() ? "Fit again (F5)" : "Fit (F5)";
     if (play_button(label)) request_fit();
@@ -543,16 +571,8 @@ void App::draw_fit_button() {
                                                    "results"
                                                  : "Fit the equation to this run's data") +
                      (runs_.size() > 1 ? ". Fit all runs, on the Runs tab, fits every run." : "."));
-
-    // Out-of-date results are flagged on the right; here, only a fit that
-    // did not converge needs a word.
-    if (!analysis_ || stale_) return;
-    if (!analysis_->linear && analysis_->fit.status != kin::FitStatus::Converged)
-        warning_text("The last fit did not converge: see the Results tab.", analysis_->fit.message);
 }
 
-// The fitting options, which fold, and below them the Fit button, which
-// stays in view when they are folded.
 void App::draw_fit_section() {
     section_fold_heading(Section::Fit, "Fitting options", fitOpen_);
     help_link(HelpId::FittingOptions);
@@ -562,7 +582,8 @@ void App::draw_fit_section() {
         ImGui::Spacing();
         draw_fit_settings();
     }
-    draw_fit_button();
+    if (analysis_ && !stale_ && !analysis_->linear && analysis_->fit.status != kin::FitStatus::Converged)
+        warning_text("The last fit did not converge. See the Results tab.", analysis_->fit.message);
 }
 
 void App::draw_fit_settings() {
@@ -644,14 +665,9 @@ namespace {
 // The data table's height: what the panel leaves above `footer`, but always
 // a few rows (the panel scrolls if the window is too short for both).
 float table_height(float footer) {
-    const float minHeight = ImGui::GetFrameHeightWithSpacing() * 6.0f;
-    // Measured from the panel's height and the cursor's place in its content
-    // (unaffected by scrolling), not the space left below the cursor,
-    // which shrinks while the panel is scrolled and would keep it scrolled.
-    // (A card's padding at the bottom counts, or the panel would always
-    // scroll by that much.)
-    const float bottom = style_cards() ? ImGui::GetStyle().WindowPadding.y : 0.0f;
-    return std::max(minHeight, ImGui::GetWindowHeight() - ImGui::GetCursorPosY() - footer - bottom);
+    // The grid itself enforces three rows. Measure from the top of this
+    // scrollable child so scrolling cannot change the number of visible rows.
+    return ImGui::GetWindowHeight() - ImGui::GetCursorPosY() - footer;
 }
 
 // The current table row in the accent colour: the point under the mouse on
@@ -687,7 +703,7 @@ void App::draw_data_table() {
         return !r.x.empty() || !r.y.empty();
     });
     if (icon_button("##paste", Icon::Paste,
-                    "Paste two columns copied from a spreadsheet, in place of this run's data (Undo in the status bar)"))
+                    "Paste two columns into this run with Undo, or paste more columns to import several runs"))
         paste_table_from_clipboard();
     ImGui::SameLine();
     if (icon_button("##open", Icon::Open, (std::string("Import data (File > Import data). ") + kImportDataTip).c_str()))
@@ -710,29 +726,9 @@ void App::draw_data_table() {
                          .c_str(),
                      "");
 
-    // The row of the point under the mouse on the graph. The results' data
-    // are the table's numeric rows, so the point is found by its values
-    // (the nth of equal points, for replicates).
     int hoverRow = -1;
-    if (hoveredPoint_ >= 0 && analysis_ && static_cast<size_t>(hoveredPoint_) < analysis_->data.size()) {
-        const auto& data = analysis_->data;
-        const auto& zs = analysis_->z;  // with the runs fitted together, each point's level
-        const auto h = static_cast<size_t>(hoveredPoint_);
-        const kin::Point target = data[h];
-        double level = 0.0;
-        const bool here = zs.empty() || (parse_cell(runs_[static_cast<size_t>(current_)].level, level) ==
-                                             CellState::Number &&
-                                         zs[h] == level);
-        int nth = 0;
-        for (size_t k = 0; k < h; ++k)
-            nth += data[k].x == target.x && data[k].y == target.y && (zs.empty() || zs[k] == zs[h]);
-        for (size_t r = 0; here && r < rows_.size() && hoverRow < 0; ++r) {
-            double x = 0.0, y = 0.0;
-            if (parse_cell(rows_[r].x, x) == CellState::Number && parse_cell(rows_[r].y, y) == CellState::Number &&
-                x == target.x && y == target.y && nth-- == 0)
-                hoverRow = static_cast<int>(r);
-        }
-    }
+    if (const auto source = point_source(hoveredPoint_); source && source->first == current_)
+        hoverRow = source->second;
 
     // A plain spreadsheet grid: thin lines, the headings and the row numbers
     // on grey, and blank rows to the bottom, to type in anywhere. A cell's
@@ -898,7 +894,7 @@ void App::draw_data_table() {
                     }
                     outline();
                     step_cell(i, c);
-                    if (bad) ImGui::SetItemTooltip("Not a number: this row is left out of the fit");
+                    if (bad) ImGui::SetItemTooltip("Correct this value or clear the cell before fitting or saving");
                 }
                 ImGui::PopID();
             }

@@ -164,6 +164,20 @@ TEST_CASE(v4f_derivatives, "version 4 fits: exact derivatives match differences 
           evaluate(M::TightBinding, 5.0, typical(M::TightBinding)));
 }
 
+TEST_CASE(v4f_activity, "version 4 fits: a fixed A0 uses the chosen source across all runs") {
+    auto request = case_request(M::Inactivation, reference_case(M::Inactivation), Weighting::None);
+    double activity = 98;
+    for (auto& pt : request.data)
+        if (pt.x == 0) pt.y = activity++;  // 98, 99, 100, 101, 102
+    request.params[2].fixed = true;
+    request.params[2].value = 95;
+    CHECK(test::must_analyse(request).fit.p[2] == 95);
+    request.params[2].meanAtZero = true;
+    const auto measured = test::must_analyse(request);
+    CHECK(measured.fit.fixed[2] && measured.fit.p[2] == 100);
+    CHECK(!measured.notes.empty() && measured.notes[0].find("mean activity") != std::string::npos);
+}
+
 TEST_CASE(v4f_limits, "version 4 fits: special cases and limits of the equations") {
     // Mixed inhibition with one constant infinite, or both equal.
     const std::vector<double> three = {2.0, 3.0, 10.0};
@@ -296,6 +310,12 @@ TEST_CASE(v4f_compare, "version 4 fits: the data rule out wrong equations, and n
         if (c.weighting != Weighting::None || c.x.size() < 10) continue;
         const auto cmp = compare_equations(case_request(c.truth, c, Weighting::None));
         CHECK(cmp.rows.size() == rival_equations(c.truth).size());
+        if (cmp.rows.size() == 1) {
+            CHECK(cmp.rows.front().rankable());
+            CHECK(cmp.ranking() == EquationComparison::Ranking::Insufficient);
+            CHECK(std::isnan(cmp.rows.front().akaikeWeight));
+            continue;
+        }
         CHECK(cmp.rows.front().deltaAicc == 0.0);
         double sum = 0.0;
         for (const auto& r : cmp.rows) sum += std::isfinite(r.akaikeWeight) ? r.akaikeWeight : 0.0;
@@ -326,6 +346,8 @@ TEST_CASE(v4f_f_test, "version 4 fits: the extra sum of squares F test") {
     CHECK(comp && mixed && unc && non);
     if (!comp || !mixed || !unc || !non) return;
     CHECK(comp->tests.size() == 1 && comp->tests[0].against == M::MixedInhibition && comp->tests[0].edge);
+    CHECK(unc->tests.size() == 1 && non->tests.size() == 1);
+    if (comp->tests.empty() || unc->tests.empty() || non->tests.empty()) return;
     const auto &s = comp->analysis->fit, &g = mixed->analysis->fit;
     const double f = (s.sse - g.sse) / (g.sse / g.dof);
     CHECK_REL(comp->tests[0].f, f, 1e-12);
@@ -347,6 +369,15 @@ TEST_CASE(v4f_f_test, "version 4 fits: the extra sum of squares F test") {
     manual.params[2].value = 10.0;
     const auto again = compare_equations(manual);
     CHECK_REL(row_of(again, M::MixedInhibition)->analysis->fit.sse, g.sse, 1e-9);
+
+    // A restricted mixed equation need no longer contain the simpler equations.
+    auto restricted = case_request(M::MixedInhibition, c, Weighting::None);
+    restricted.params[2].max = 5.0;
+    const auto bounded = compare_equations(restricted);
+    const auto* special = row_of(bounded, M::Competitive);
+    CHECK(special && special->tests.empty());
+    const auto* general = row_of(bounded, M::MixedInhibition);
+    CHECK(general && general->converged());
 }
 
 TEST_CASE(v4f_calibration, "version 4 fits: 95% intervals and the F test hold up over many experiments") {
@@ -406,7 +437,8 @@ TEST_CASE(v4f_undetermined, "version 4 fits: a constant the data do not limit is
         const size_t v = static_cast<size_t>(*param_index(general, Role::Vmax));
         CHECK_REL(wide.fit.p[v], simple.fit.p[static_cast<size_t>(*param_index(truth, Role::Vmax))], 1e-3);
         const auto cmp = compare_equations(case_request(truth, c, Weighting::None));
-        CHECK(row_of(cmp, truth)->tests[0].p > 0.5);
+        const auto* row = row_of(cmp, truth);
+        CHECK(row && !row->tests.empty() && row->tests[0].p > 0.5);
         // The constant at its bound stands for the true equation.
         for (const auto& h : wide.parameters_at_bounds())
             if (h.index == extra) CHECK(special_case_at_bound(general, h.index, h.upper) == truth);
@@ -465,10 +497,15 @@ TEST_CASE(v4f_errors, "version 4 fits: what can't be fitted says why") {
     req.z = std::vector<double>(d.size(), 2.0);
     out = analyse(req);
     CHECK(!out.analysis && out.error.find("two or more") != std::string::npos);
-    // A level that is not a number leaves its point out.
+    // Never fit a subset when a measured pair lacks a level.
     req.z = {1.0, 2.0, NAN, 1.0, 2.0};
     out = analyse(req);
-    CHECK(out.analysis && out.analysis->data.size() == 4);
+    CHECK(!out.analysis && out.error.find("[I]") != std::string::npos);
+    req.z = {1.0, 2.0, 2.0, 1.0};
+    CHECK(!analyse(req).analysis);
+    req.data = {{1, NAN}, {NAN, 3}};
+    out = analyse(req);
+    CHECK(!out.analysis && out.error.find("No data") != std::string::npos);
     // A progress curve needs its [S]0, above 0.
     req = test::request(M::ProgressCurve, {{1, 1}, {2, 1.9}, {5, 4.2}, {10, 7}, {20, 9.5}});
     req.z = std::vector<double>(5, 0.0);
@@ -492,6 +529,8 @@ TEST_CASE(v4f_errors, "version 4 fits: what can't be fitted says why") {
     CHECK(cmp.rows.size() == 2 && cmp.rows.front().analysis && !cmp.rows.back().analysis &&
           !cmp.rows.back().error.empty());
     CHECK(std::isnan(cmp.rows.back().deltaAicc));
+    CHECK(cmp.ranking() == EquationComparison::Ranking::Insufficient);
+    CHECK(std::isnan(cmp.rows.front().akaikeWeight));
 }
 
 // ---------------------------------------------------------------------------

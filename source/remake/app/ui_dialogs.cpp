@@ -86,7 +86,7 @@ void App::draw_dialogs() {
         if (primary_button("Fit anyway", ImVec2(w, 0.0f))) {
             ImGui::CloseCurrentPopup();
             // As many points as parameters still fit (with no SDs); fewer cannot.
-            if (n >= static_cast<size_t>(k)) fit_now();
+            if (n >= static_cast<size_t>(k)) request_fit(true);
             else error(std::to_string(n) + " data points cannot determine " + std::to_string(k) + " parameters.");
         }
         ImGui::EndPopup();
@@ -97,10 +97,9 @@ void App::draw_dialogs() {
     draw_replace_dialog();
 }
 
-// Replacing every run (a new analysis, an import, an example) cannot be
-// undone, so it waits for a yes.
+// Closing and replacing the analysis share the same save decision.
 void App::draw_replace_dialog() {
-    const char* id = "Replace the data?##replace";
+    const char* id = "Unsaved changes##replace";
     if (openReplace_) {
         ImGui::OpenPopup(id);
         openReplace_ = false;
@@ -111,26 +110,33 @@ void App::draw_replace_dialog() {
     int points = 0;
     for (int k = 0; k < n; ++k) points += run_point_count(k);
     ImGui::PushTextWrapPos(ImGui::GetFontSize() * 30.0f);
-    ImGui::TextWrapped("%s replaces the data there is now: %d run%s with %d point%s in all, and %s results. This "
-                       "cannot be undone.",
-                       replaceWhat_.c_str(), n, n == 1 ? "" : "s", points, points == 1 ? "" : "s",
-                       n == 1 ? "its" : "their");
-    ImGui::TextDisabled("To keep them, cancel and save the analysis first (File > Save analysis).");
+    if (replaceWhat_.empty()) ImGui::TextWrapped("Save your changes before quitting?");
+    else ImGui::TextWrapped("%s will replace this analysis. Save your changes first?", replaceWhat_.c_str());
+    ImGui::TextWrapped("The current analysis has %d run%s and %d complete pair%s.", n, n == 1 ? "" : "s",
+                       points, points == 1 ? "" : "s");
+    if (!replaceDetails_.empty()) {
+        const float h = ImGui::GetTextLineHeightWithSpacing();
+        const float w = ImGui::GetFontSize() * 30.0f;
+        if (ImGui::BeginChild("##incoming", ImVec2(w, 5.0f * h))) ImGui::TextWrapped("%s", replaceDetails_.c_str());
+        ImGui::EndChild();
+    }
+    ImGui::TextWrapped("Discard loses all unsaved changes.");
     ImGui::PopTextWrapPos();
-    // Cancel first, and the default: replacing cannot be undone.
-    const float w = dialog_button_width({"Cancel", "Replace"});
-    dialog_footer(2, w);
+    const float w = dialog_button_width({"Cancel", "Discard", "Save"});
+    dialog_footer(3, w);
     if (close_button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
-        pendingReplace_ = nullptr;
         ImGui::CloseCurrentPopup();
+        resolve_replace(Decision::Cancel);
     }
     ImGui::SameLine();
-    if (danger_button("Replace", ImVec2(w, 0.0f))) {
-        // Moved out and cleared before it runs, so a replace it asks for in turn is kept.
-        auto action = std::move(pendingReplace_);
-        pendingReplace_ = nullptr;
+    if (danger_button("Discard", ImVec2(w, 0.0f))) {
         ImGui::CloseCurrentPopup();
-        if (action) action();
+        resolve_replace(Decision::Discard);
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Save", ImVec2(w, 0.0f))) {
+        ImGui::CloseCurrentPopup();
+        resolve_replace(Decision::Save);
     }
     ImGui::EndPopup();
 }
@@ -221,6 +227,8 @@ void App::draw_report_options_form() {
     form_row("Report file");
     if (kIsWeb) {
         ImGui::TextDisabled("Downloaded after each write");
+        if (ImGui::Checkbox("Start a new file on next write", &report_.newFile) && report_.newFile)
+            report_.nextNumber = o.startNumber;
     } else {
         if (report_.file.empty()) ImGui::TextDisabled("None chosen yet");
         else {

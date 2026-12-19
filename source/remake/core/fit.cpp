@@ -165,7 +165,7 @@ void finish(const Problem& pr, FitResult& res) {
 
     Matrix a;
     std::vector<double> g;
-    res.sse = normal_equations(pr, res.p, a, g);
+    res.sse = m == 0 ? sum_of_squares(pr, res.p) : normal_equations(pr, res.p, a, g);
     const double s2 = (res.dof > 0 && std::isfinite(res.sse)) ? res.sse / res.dof : kNaN;
     res.stdDev = std::sqrt(s2);
 
@@ -412,9 +412,16 @@ std::vector<double> point_weights(std::span<const Point> data, Weighting w, std:
         std::map<std::pair<double, double>, double> weight;
         for (const auto& [where, ys] : groups) {
             if (ys.size() < 2) return fail("Weights 1/SD^2 need at least two replicates at every X.");
+            // Work in offsets so identical readings have exactly zero scatter,
+            // even when division by the replicate count rounds the mean.
+            const double origin = ys.front();
             double mean = 0.0, ss = 0.0;
-            for (double y : ys) mean += y / static_cast<double>(ys.size());
-            for (double y : ys) ss += (y - mean) * (y - mean);
+            for (double y : ys) mean += y - origin;
+            mean /= static_cast<double>(ys.size());
+            for (double y : ys) {
+                const double deviation = (y - origin) - mean;
+                ss += deviation * deviation;
+            }
             if (ss <= 0.0) return fail("Some replicates are identical, so they have no SD to weight by.");
             weight[where] = static_cast<double>(ys.size() - 1) / ss;
         }
@@ -422,8 +429,21 @@ std::vector<double> point_weights(std::span<const Point> data, Weighting w, std:
     }
     // Scale to a mean of 1.
     double sum = 0.0;
-    for (double v : out) sum += v;
-    for (double& v : out) v *= static_cast<double>(out.size()) / sum;
+    constexpr auto rangeError = "Weights are outside the numeric range. Rescale Y or choose other weights.";
+    for (double v : out) {
+        if (!(v > 0.0) || !std::isfinite(v)) return fail(rangeError);
+        sum += v;
+    }
+    if (!std::isfinite(sum)) {
+        const double largest = *std::max_element(out.begin(), out.end());
+        sum = 0.0;
+        for (double& v : out) sum += (v /= largest);
+    }
+    const double mean = sum / static_cast<double>(out.size());
+    for (double& v : out) {
+        v /= mean;
+        if (!(v > 0.0) || !std::isfinite(v)) return fail(rangeError);
+    }
     return out;
 }
 
@@ -468,6 +488,26 @@ FitResult fit_nonlinear(ModelId model, const std::vector<Point>& data,
         if (options.method == Method::Marquardt) marquardt(pr, res, maxIter);
         else gauss_newton(pr, res, maxIter);
     }
+    finish(pr, res);
+    if (res.status == FitStatus::Converged && !std::isfinite(res.sse)) {
+        res.status = FitStatus::Failed;
+        res.message = "The fitted equation gives an undefined prediction or nonfinite sum of squares. Check the parameter values and data.";
+    }
+    return res;
+}
+
+FitResult fit_statistics(ModelId model, const std::vector<Point>& data, const std::vector<double>& p,
+                         const std::vector<bool>& fixed, const SolverOptions& options) {
+    FitResult res;
+    res.method = options.method;
+    res.initial = p;
+    res.p = p;
+    res.fixed = fixed;
+    res.fixed.resize(p.size(), false);
+    const std::vector<ParamSetting> settings(p.size());  // the bounds, which finish() doesn't use
+    Problem pr{model, data, settings, {}, options.weights, options.z};
+    for (size_t j = 0; j < p.size(); ++j)
+        if (!res.fixed[j]) pr.free.push_back(static_cast<int>(j));
     finish(pr, res);
     return res;
 }

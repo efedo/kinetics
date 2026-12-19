@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 #include "app/theme.hpp"
 
@@ -35,7 +36,25 @@ inline CellState parse_cell(const std::string& s, double& out) {
     return CellState::Number;
 }
 
-// A value as a table cell's text: ten significant digits, blank for NaN.
+// Keep user-provided names and units in a single spreadsheet cell.
+inline void append_row(std::string& text, char separator, const std::vector<std::string>& fields) {
+    for (size_t i = 0; i < fields.size(); ++i) {
+        if (i) text += separator;
+        const auto& field = fields[i];
+        if (field.find(separator) == std::string::npos && field.find_first_of("\"\n\r") == std::string::npos)
+            text += field;
+        else {
+            text += '"';
+            for (char c : field) {
+                if (c == '"') text += '"';
+                text += c;
+            }
+            text += '"';
+        }
+    }
+    text += '\n';
+}
+
 // The shortest text, from 10 significant digits up, that reads back as the
 // same double, so that a table cell keeps a value read from a file exactly.
 inline std::string number_text(double v) {
@@ -117,9 +136,8 @@ inline bool begin_combo(const char* id, const char* preview, ImGuiComboFlags fla
     return open;
 }
 
-// The colour of the Calculate box's answer and of its cross on the graph:
-// an orange that reads on both themes.
-inline ImVec4 prediction_colour() { return ImVec4(0.93f, 0.49f, 0.13f, 1.0f); }
+// The plot marker stays bright even when the answer needs darker ink.
+inline ImVec4 prediction_marker_colour() { return ImVec4(0.93f, 0.49f, 0.13f, 1.0f); }
 
 // Text in a larger size of the heading (or the current) font; pop with
 // ImGui::PopFont(). Sizes are multiples of the current unscaled size, which
@@ -200,21 +218,19 @@ inline void same_line_right(float width) {
     ImGui::SameLine(std::max(x, ImGui::GetCursorPosX()));
 }
 
-// A link: text in the link colour, underlined while the mouse is over it.
-// (ImGui's TextLink draws its underline at a fractional height, under the
-// text, where it shows in pieces.)
+// Use normal button navigation and a pixel-aligned underline. ImGui's
+// TextLink brightens hovered text, losing contrast on light backgrounds.
 inline bool text_link(const char* label) {
-    // Plain text, so that it sits on the line's baseline like any text.
-    ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextLink));
-    ImGui::TextUnformatted(label);
-    ImGui::PopStyleColor();
-    if (!ImGui::IsItemHovered()) return false;
-    ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    const bool pressed = ImGui::InvisibleButton(label, ImGui::CalcTextSize(label), ImGuiButtonFlags_EnableNav);
+    if (!ImGui::IsItemVisible()) return pressed;
+    if (ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     const float y = std::floor(b.y - 1.0f);
-    ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(a.x, y), ImVec2(b.x, y + 1.0f),
-                                              ImGui::GetColorU32(ImGuiCol_TextLink));
-    return ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+    const auto ink = ImGui::GetColorU32(ImGuiCol_TextLink);
+    auto* draw = ImGui::GetWindowDrawList();
+    draw->AddText(a, ink, label);
+    draw->AddRectFilled(ImVec2(a.x, y), ImVec2(b.x, y + 1.0f), ink);
+    return pressed;
 }
 
 // SameLine if an item `width` wide still fits after the last item;
@@ -349,7 +365,8 @@ struct ValueText {
 inline ValueText format_value_sd(double v, double sd) {
     char a[64], b[64];
     if (!std::isfinite(v)) return {"n/a", ""};
-    if (!std::isfinite(sd) || sd <= 0.0) {
+    if (sd == 0.0) return {number_text(v), "0"};  // an exact fit
+    if (!std::isfinite(sd) || sd < 0.0) {
         std::snprintf(a, sizeof a, "%.6g", v);
         return {a, ""};
     }

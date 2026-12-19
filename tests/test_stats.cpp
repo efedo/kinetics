@@ -537,9 +537,8 @@ TEST_CASE(stats_residual_tests_many, "stats: runs and sign tests with more than 
     CHECK(rc.runs == 2 && std::isfinite(rc.runsP) && rc.runsP < 1e-300 && !rc.runsRandom);
 }
 
-// Points on a line with non-integer values: the residual sum of squares is a
-// difference of two sums, a few ulps either side of zero. It must not go
-// negative (a NaN SD), and an SD of zero must not make a "significant" t of 0/0.
+// Points on a line with non-integer values can have tiny rounding residuals.
+// The SD must stay finite, and a zero SD must not make a "significant" t of 0/0.
 TEST_CASE(stats_exact_line_sds, "stats: data exactly on a line give SDs of zero or more, never NaN") {
     for (double slope : {0.3, 0.7, 1.1, 2.9}) {
         std::vector<Point> pts;

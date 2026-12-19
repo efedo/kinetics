@@ -19,7 +19,7 @@ Session* g_session = nullptr;  // set by Host::start; never cleared
 // NaN or infinite values (an SD that is not estimable) show as 0.
 float finite_or_zero(double v) { return std::isfinite(v) ? static_cast<float>(v) : 0.0f; }
 
-// The globals hold floats, as v3.51 did. Going back to the session, use the
+// Parameter globals hold floats. Going back to the session, use the
 // shortest decimal that reads back as the same float, so 1.6583f becomes
 // 1.6583 rather than 1.65830004215240479.
 double float_to_decimal(float f) {
@@ -29,9 +29,9 @@ double float_to_decimal(float f) {
     return std::strtod(std::string(buf, res.ptr).c_str(), nullptr);
 }
 
-void copy_string(char* dest, size_t size, const std::string& s) { std::snprintf(dest, size, "%s", s.c_str()); }
-
 }  // namespace
+
+void copy_string(char* dest, size_t size, const std::string& s) { std::snprintf(dest, size, "%s", s.c_str()); }
 
 Session& session() { return *g_session; }
 void set_session(Session* s) { g_session = s; }
@@ -147,18 +147,11 @@ void load_from_session() {
     for (const auto& pt : pts) {
         if (num_vals >= MAX_VALUES) break;
         ++num_vals;
-        val[1][num_vals] = static_cast<float>(pt.x);
-        val[2][num_vals] = static_cast<float>(pt.y);
+        val[1][num_vals] = pt.x;
+        val[2][num_vals] = pt.y;
     }
     num_per_column[1] = num_per_column[2] = num_vals;
     DATA_ENTERED = num_vals > 0 ? YES : NO;
-    if (num_vals > 0) {
-        Y_min = Y_max = val[2][1];
-        for (int i = 2; i <= num_vals; ++i) {
-            if (val[2][i] > Y_max) Y_max = val[2][i];
-            if (val[2][i] < Y_min) Y_min = val[2][i];
-        }
-    }
 
     // Results: shown only if they match the current equation and data.
     PARMS_CALCULATED = NO;
@@ -225,15 +218,16 @@ void store_equation() {
         }
         if (flag < 0) continue;
         ps[j].fixed = flag == FIXED;
+        if (def.params[j].role == kin::Role::V0) ps[j].meanAtZero = ps[j].fixed;  // v3.51 convention
         if (ps[j].fixed && !newEquation) ps[j].value = float_to_decimal(p[j + 1]);
     }
     s.changed();
 }
 
-void store_data(const std::string& source, std::optional<int> run) {
+void store_data(const std::string& source, std::optional<int> run, TableChange change) {
     std::vector<kin::Point> pts;
-    for (int i = 1; i <= num_vals; ++i) pts.push_back({float_to_decimal(val[1][i]), float_to_decimal(val[2][i])});
-    session().set_table(pts, source, run);
+    for (int i = 1; i <= num_vals; ++i) pts.push_back({val[1][i], val[2][i]});
+    session().set_table(pts, source, run, change);
     DATA_ENTERED = num_vals > 0 ? YES : NO;
 }
 

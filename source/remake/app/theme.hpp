@@ -63,6 +63,7 @@ bool style_cards();
 ImVec4 card_colour();
 // Text on the accent-filled main button.
 ImVec4 primary_text_colour();
+ImVec4 prediction_text_colour();
 
 // Colours of the theme in use.
 const Palette& palette();

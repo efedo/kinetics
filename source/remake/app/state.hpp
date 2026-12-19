@@ -18,6 +18,7 @@ namespace app {
 struct DataRow {
     std::string x;
     std::string y;
+    bool operator==(const DataRow&) const = default;
 };
 
 // One run of an analysis in the modern interface: its data table and its

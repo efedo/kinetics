@@ -159,11 +159,77 @@ double combinations(int n, int r) {
     return c;
 }
 
+namespace {
+
+// Both regressions use these sums. For a fixed intercept, the origin is
+// (0, intercept) and the mean offsets stay zero.
+bool fit_line(LinearRegression& lr, std::span<const Point> data) {
+    auto invalid = [&] {
+        lr.error = "Linear regression lost precision. Check the data and rescale X or Y.";
+        return false;
+    };
+    if (!lr.interceptFixed) {
+        lr.origin = data.front();
+        for (const auto& pt : data) {
+            lr.meanOffset.x += pt.x - lr.origin.x;
+            lr.meanOffset.y += pt.y - lr.origin.y;
+        }
+        lr.meanOffset.x /= lr.n;
+        lr.meanOffset.y /= lr.n;
+    }
+    double sxx = 0, syy = 0, sxy = 0;
+    for (const auto& pt : data) {
+        const double x = (pt.x - lr.origin.x) - lr.meanOffset.x;
+        const double y = (pt.y - lr.origin.y) - lr.meanOffset.y;
+        sxx += x * x;
+        syy += y * y;
+        sxy += x * y;
+    }
+    if (sxx == 0 && lr.interceptFixed) {
+        lr.error = "All X values are zero.";
+        return false;
+    }
+    if (!(sxx > 0) || !std::isfinite(sxx) || !std::isfinite(syy) || !std::isfinite(sxy)) return invalid();
+    lr.slope = sxy / sxx;
+    lr.intercept = std::fma(-lr.slope, lr.origin.x, lr.origin.y) +
+                   std::fma(-lr.slope, lr.meanOffset.x, lr.meanOffset.y);
+    lr.ssTotal = syy;
+    lr.ssRegression = lr.slope * sxy;
+    // Summing actual residuals avoids subtracting nearly equal sums of squares.
+    for (const auto& pt : data) {
+        const double e = lr.residual(pt);
+        lr.ssResidual += e * e;
+    }
+    lr.dfTotal = lr.n - (lr.interceptFixed ? 0 : 1);
+    lr.df = lr.dfTotal - 1;
+    lr.msError = lr.ssResidual / lr.df;
+    lr.sdSlope = std::sqrt(lr.msError / sxx);
+    if (!lr.interceptFixed)
+        lr.sdIntercept = std::hypot(std::sqrt(lr.msError / lr.n), (lr.origin.x + lr.meanOffset.x) * lr.sdSlope);
+    const double r2 = syy > 0.0 ? lr.ssRegression / syy : 0.0;
+    if (!std::isfinite(lr.slope) || !std::isfinite(lr.intercept) || !std::isfinite(lr.ssResidual) ||
+        !std::isfinite(lr.sdSlope) || !std::isfinite(lr.sdIntercept) || !std::isfinite(r2) || r2 > 1.0 + 1e-10)
+        return invalid();
+    lr.r = std::copysign(std::sqrt(std::min(1.0, r2)), sxy);
+    // n - 2 as in v3.51, even for a fixed intercept.
+    lr.sdR = lr.n > 2 ? std::sqrt((1.0 - lr.r * lr.r) / (lr.n - 2.0)) : NAN;
+    lr.fRegression = regression_f(lr);
+    lr.pRegression = f_upper_p(lr.fRegression, 1, lr.df);
+    fill_t_tests(lr);
+    return true;
+}
+
+}  // namespace
+
 LinearRegression linear_regression(std::span<const Point> data) {
     LinearRegression lr;
     lr.n = static_cast<int>(data.size());
     if (lr.n <= 2) {
         lr.error = "Linear regression needs at least 3 data pairs.";
+        return lr;
+    }
+    if (std::any_of(data.begin(), data.end(), [](Point p) { return !std::isfinite(p.x) || !std::isfinite(p.y); })) {
+        lr.error = "Linear regression needs finite X and Y values.";
         return lr;
     }
     const auto sorted = sorted_copy(data);
@@ -174,39 +240,10 @@ LinearRegression linear_regression(std::span<const Point> data) {
         return lr;
     }
 
-    // One-pass raw sums, then corrected for the means: digits are lost when
-    // X or Y is offset far from zero relative to its spread.
-    const double n = lr.n;
-    double sx = 0, sx2 = 0, sy = 0, sy2 = 0, sxy = 0;
-    for (const auto& pt : data) {
-        sx += pt.x;
-        sx2 += pt.x * pt.x;
-        sy += pt.y;
-        sy2 += pt.y * pt.y;
-        sxy += pt.x * pt.y;
-    }
-    const double sxx = sx2 - sx * sx / n;
-    const double syy = sy2 - sy * sy / n;
-    const double sxyc = sxy - sx * sy / n;
-
-    lr.ssTotal = syy;
-    lr.dfTotal = lr.n - 1;
-    lr.ssRegression = sxyc * sxyc / sxx;
+    if (!fit_line(lr, data)) return lr;
     lr.replicates = lr.groups < lr.n;
-
-    // The standard deviations, t tests and regression F use the ordinary
-    // residual mean square with df = n - 2, as NIST and statistics packages
-    // do. (With replicated X values, v3.51 used the deviations-from-
-    // regression mean square below, df = groups - 2, and an arbitrary 1e5
-    // when there were only two distinct X values.)
-    // A difference of two sums: for points exactly on a line it is a few
-    // ulps either side of 0, not necessarily 0.
-    const double ssResidual = std::max(0.0, syy - lr.ssRegression);
-    lr.msError = ssResidual / (lr.n - 2);
-    lr.df = lr.n - 2;
-
     if (!lr.replicates) {
-        lr.ssDeviation = ssResidual;
+        lr.ssDeviation = lr.ssResidual;
         lr.dfDeviation = lr.n - 2;
     } else {
         // Sokal & Rohlf: split the residual into deviations of the group
@@ -232,7 +269,7 @@ LinearRegression linear_regression(std::span<const Point> data) {
         }
         lr.ssPureError = std::max(0.0, ssPure);
         lr.ssGroups = lr.ssTotal - lr.ssPureError;
-        lr.ssDeviation = std::max(0.0, ssResidual - lr.ssPureError);
+        lr.ssDeviation = std::max(0.0, lr.ssResidual - lr.ssPureError);
         lr.dfGroups = lr.groups - 1;
         lr.dfDeviation = lr.groups - 2;
         lr.dfPureError = lr.n - lr.groups;
@@ -242,16 +279,6 @@ LinearRegression linear_regression(std::span<const Point> data) {
         }
     }
 
-    lr.slope = sxyc / sxx;
-    lr.intercept = (sy - lr.slope * sx) / n;
-    lr.sdSlope = std::sqrt(lr.msError / sxx);
-    const double meanX = sx / n;
-    lr.sdIntercept = std::sqrt(lr.msError * (1.0 / n + meanX * meanX / sxx));
-    lr.r = (syy > 0.0) ? sxyc / std::sqrt(sxx * syy) : 0.0;
-    lr.sdR = std::sqrt(std::max(0.0, 1.0 - lr.r * lr.r) / (n - 2.0));
-    lr.fRegression = regression_f(lr);
-    lr.pRegression = f_upper_p(lr.fRegression, 1, lr.df);
-    fill_t_tests(lr);
     lr.ok = true;
     return lr;
 }
@@ -264,37 +291,11 @@ LinearRegression regression_through_point(std::span<const Point> data, double in
         lr.error = "Regression with a fixed intercept needs at least 2 data pairs.";
         return lr;
     }
-    double sx2 = 0, sy2 = 0, sxy = 0;
-    for (const auto& pt : data) {
-        const double ys = pt.y - intercept;
-        sx2 += pt.x * pt.x;
-        sy2 += ys * ys;
-        sxy += pt.x * ys;
-    }
-    if (sx2 == 0.0) {
-        lr.error = "All X values are zero.";
-        return lr;
-    }
-    // Uncentred: sums of squares about the fixed intercept, total df n,
-    // residual df n - 1. No lack-of-fit split (replicates stays false).
+    lr.origin = {0.0, intercept};
+    if (!fit_line(lr, data)) return lr;
     lr.groups = static_cast<int>(group_by_x(sorted_copy(data)).size());
-    lr.dfTotal = lr.n;
-    lr.dfDeviation = lr.n - 1;
-    lr.df = lr.dfDeviation;
-    lr.ssTotal = sy2;
-    lr.ssRegression = sxy * sxy / sx2;
-    lr.ssDeviation = std::max(0.0, lr.ssTotal - lr.ssRegression);  // not a few ulps below 0
-    lr.msError = lr.ssDeviation / lr.dfDeviation;
-    lr.intercept = intercept;
-    lr.sdIntercept = 0.0;
-    lr.slope = sxy / sx2;
-    lr.sdSlope = std::sqrt(lr.msError / sx2);
-    lr.r = (sy2 > 0.0) ? sxy / std::sqrt(sx2 * sy2) : 0.0;
-    // n - 2 as in v3.51, though the residual df here is n - 1.
-    lr.sdR = lr.n > 2 ? std::sqrt(std::max(0.0, 1.0 - lr.r * lr.r) / (lr.n - 2.0)) : NAN;
-    lr.fRegression = regression_f(lr);
-    lr.pRegression = f_upper_p(lr.fRegression, 1, lr.df);
-    fill_t_tests(lr);
+    lr.dfDeviation = lr.df;
+    lr.ssDeviation = lr.ssResidual;
     lr.ok = true;
     return lr;
 }

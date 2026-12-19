@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <sstream>
 
 namespace kin {
@@ -167,14 +170,23 @@ const SpreadsheetRun* SpreadsheetFile::find_run(int number) const {
     return nullptr;
 }
 
-std::vector<Point> SpreadsheetFile::points(const SpreadsheetRun& run, bool negativeIsMissing) const {
+std::vector<Point> SpreadsheetFile::points(const SpreadsheetRun& run, MissingValues missing) const {
     std::vector<Point> pts;
     for (size_t i = 0; i < x.size() && i < run.y.size(); ++i) {
         const double v = run.y[i];
-        const bool missing = !std::isfinite(v) || (negativeIsMissing ? v < 0.0 : v == -1.0);
-        if (!missing) pts.push_back({x[i], v});
+        if (!std::isfinite(v) || (missing == MissingValues::Negative && v < 0.0) ||
+            (missing == MissingValues::MinusOne && v == -1.0)) continue;
+        pts.push_back({x[i], v});
     }
     return pts;
+}
+
+std::vector<Point> SpreadsheetFile::table_rows() const {
+    std::vector<Point> rows;
+    if (runs.size() != 1) return rows;
+    const auto& y = runs.front().y;
+    for (size_t i = 0; i < x.size() && i < y.size(); ++i) rows.push_back({x[i], y[i]});
+    return rows;
 }
 
 SpreadsheetParse parse_spreadsheet(std::string_view text) {
@@ -238,11 +250,17 @@ SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows) {
     SpreadsheetParse out;
     // The table's cells, without blank lines.
     std::vector<std::vector<std::string>> grid;
+    std::vector<size_t> lines;
+    size_t lineNumber = 0;
     for (auto line : split_lines(text)) {
+        ++lineNumber;
         auto cells = split_cells(line);
         bool any = false;
         for (const auto& c : cells) any = any || !blank_cell(c);
-        if (any) grid.push_back(std::move(cells));
+        if (any) {
+            grid.push_back(std::move(cells));
+            lines.push_back(lineNumber);
+        }
     }
     // A table with a run in each row is read as its transpose.
     if (runsInRows) {
@@ -254,38 +272,85 @@ SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows) {
         grid = std::move(t);
     }
 
-    // Rows that start with a number hold the data; the last row before the
-    // first of them, if any, names the runs. Text rows after the data are
-    // ignored, but numeric rows further down still count as data.
-    const std::vector<std::string>* heading = nullptr;
-    std::vector<const std::vector<std::string>*> rows;
-    for (const auto& r : grid) {
-        if (!r.empty() && parse_number(r[0])) rows.push_back(&r);
-        else if (rows.empty()) heading = &r;
-    }
+    // Report physical coordinates, even after removing blank lines and
+    // transposing. Never retry a broken data column as a different layout.
+    auto invalid = [&](size_t r, size_t c) {
+        const size_t row = runsInRows ? lines[c] : lines[r];
+        const size_t col = (runsInRows ? r : c) + 1;
+        out.error = "Invalid number at row " + std::to_string(row) + ", column " + std::to_string(col) +
+                    ". Correct it or leave the cell blank.";
+    };
+    const auto missing = [](const std::string& cell) {
+        if (blank_cell(cell)) return true;
+        auto name = cell_text(cell);
+        for (char& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        return name == "na" || name == "n/a";
+    };
+    auto hasRates = [](const auto& r) {
+        return r.size() > 1 && std::any_of(r.begin() + 1, r.end(), [](const auto& c) { return parse_number(c); });
+    };
     const std::string layout = runsInRows ? "the first row should hold the concentrations, and each further row a run"
                                           : "the first column should hold the concentrations, and each further column a "
                                             "run";
+    const bool hasX = std::any_of(grid.begin(), grid.end(), [](const auto& r) { return parse_number(r.front()); });
+    if (!hasX && std::none_of(grid.begin(), grid.end(), hasRates)) {
+        out.error = "No concentrations found: " + layout + ".";
+        return out;
+    }
+    // A first row of concentrations followed by named runs can have a
+    // blank top-left cell. Detect it before interpreting that cell as a
+    // missing X. A column containing numeric X values is never transposed.
+    if (!runsInRows && !hasX && grid.size() > 1 && hasRates(grid.front()) &&
+        std::any_of(grid.begin() + 1, grid.end(), [&](const auto& r) { return !missing(r.front()); })) {
+        out.tryRows = true;
+        out.error = "No concentrations found in the first column. Try reading the runs in rows.";
+        return out;
+    }
+    const std::vector<std::string>* heading = nullptr;
+    std::vector<size_t> rows;
+    size_t width = 0;
+    for (size_t i = 0; i < grid.size(); ++i) {
+        const auto& r = grid[i];
+        if (r.empty()) continue;
+        if (!parse_number(r[0]) && !(missing(r[0]) && (i > 0 || hasRates(r)))) {
+            const auto first = cell_text(r[0]);
+            if (i == 0 && first.find_first_of("0123456789+-.") != 0) {
+                heading = &r;
+                width = r.size();
+                continue;
+            }
+            // Allow a trailing text note separated from the table by a blank line.
+            if (!runsInRows && i > 0 && i + 1 == grid.size() && lines[i] > lines[i - 1] + 1 &&
+                !hasRates(r) && first.find_first_of("0123456789+-.") != 0) continue;
+            invalid(i, 0);
+            return out;
+        }
+        rows.push_back(i);
+        width = std::max(width, r.size());
+    }
     if (rows.empty()) {
         out.error = "No concentrations found: " + layout + ".";
         return out;
     }
-    size_t width = 0;
-    for (const auto* r : rows) width = std::max(width, r->size());
 
     SpreadsheetFile file;
-    for (const auto* r : rows) file.x.push_back(*parse_number((*r)[0]));
+    for (const auto i : rows) file.x.push_back(parse_number(grid[i][0]).value_or(kNaN));
     // Each further column is a run. Numbers count the runs kept, but the name
     // comes from the heading's cell in the same column c.
     for (size_t c = 1; c < width; ++c) {
         SpreadsheetRun run;
         bool any = false;
-        for (const auto* r : rows) {
-            const auto v = c < r->size() ? parse_number((*r)[c]) : std::nullopt;
+        for (const auto i : rows) {
+            const auto& r = grid[i];
+            const auto v = c < r.size() ? parse_number(r[c]) : std::nullopt;
+            if (!v && c < r.size() && !missing(r[c])) {
+                invalid(i, c);
+                return out;
+            }
             run.y.push_back(v.value_or(kNaN));
             any = any || v.has_value();
         }
-        if (!any) continue;  // an empty column, or one of text
+        if (!any && (!heading || c >= heading->size() || blank_cell((*heading)[c]))) continue;
         run.number = static_cast<int>(file.runs.size()) + 1;
         if (heading && c < heading->size()) run.name = cell_text((*heading)[c]);
         file.runs.push_back(std::move(run));
@@ -350,28 +415,38 @@ std::string format_run_table(const std::vector<NamedPoints>& runs, std::string_v
     std::string s = cell(xHeading);
     for (const auto& r : runs) s += "," + cell(r.name);
     s += "\n";
-    // Every x at which some run has a complete point, ascending; x values are
-    // compared exactly. A run's replicates at one x go on consecutive rows.
-    std::vector<double> xs;
-    for (const auto& r : runs)
-        for (const auto& p : r.points)
-            if (std::isfinite(p.x) && std::isfinite(p.y)) xs.push_back(p.x);
-    std::sort(xs.begin(), xs.end());
-    xs.erase(std::unique(xs.begin(), xs.end()), xs.end());
-    for (double x : xs) {
-        std::vector<std::vector<double>> at(runs.size());
+    // Runs arrive in column order. Store only occupied columns at each X,
+    // keeping each column's replicates in their original input order.
+    struct Column {
+        size_t run;
+        std::vector<double> values;
+    };
+    struct Group {
+        std::vector<Column> columns;
         size_t rows = 0;
-        for (size_t r = 0; r < runs.size(); ++r) {
-            for (const auto& p : runs[r].points)
-                if (std::isfinite(p.y) && p.x == x) at[r].push_back(p.y);
-            rows = std::max(rows, at[r].size());
+    };
+    std::map<double, Group> groups;
+    for (size_t r = 0; r < runs.size(); ++r) {
+        for (const auto& p : runs[r].points) {
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) continue;
+            auto& group = groups[p.x];
+            if (group.columns.empty() || group.columns.back().run != r) group.columns.push_back({r, {}});
+            auto& values = group.columns.back().values;
+            values.push_back(p.y);
+            group.rows = std::max(group.rows, values.size());
         }
-        for (size_t j = 0; j < rows; ++j) {
-            s += num(x);
-            for (size_t r = 0; r < runs.size(); ++r) {
-                s += ',';
-                if (j < at[r].size()) s += num(at[r][j]);
+    }
+    for (const auto& [x, group] : groups) {
+        const auto heading = num(x);
+        for (size_t j = 0; j < group.rows; ++j) {
+            s += heading;
+            size_t next = 0;
+            for (const auto& col : group.columns) {
+                s.append(col.run + 1 - next, ',');
+                if (j < col.values.size()) s += num(col.values[j]);
+                next = col.run + 1;
             }
+            s.append(runs.size() - next, ',');
             s += '\n';
         }
     }
@@ -425,18 +500,8 @@ int mpa_dataset_count(std::string_view text, int count) {
 }
 
 std::vector<Point> parse_xy_table(std::string_view text) {
-    std::vector<Point> rows;
-    for (auto line : split_lines(text)) {
-        const auto cells = split_cells(line);
-        if (cells.size() < 2) continue;
-        const auto x = parse_number(cells[0]);
-        const auto y = parse_number(cells[1]);
-        const bool xOk = x || blank_cell(cells[0]);
-        const bool yOk = y || blank_cell(cells[1]);
-        if (!xOk || !yOk || (!x && !y)) continue;  // heading, text or empty row
-        rows.push_back({x.value_or(kNaN), y.value_or(kNaN)});
-    }
-    return rows;
+    const auto parsed = parse_run_table(text);
+    return parsed.file ? parsed.file->table_rows() : std::vector<Point>{};
 }
 
 std::string format_xy_table(const std::vector<Point>& rows, std::string_view xName, std::string_view yName) {
@@ -463,25 +528,42 @@ std::optional<std::string> read_text_file(const std::filesystem::path& path) {
 }
 
 bool write_text_file(const std::filesystem::path& path, std::string_view text, bool append) {
-    // A new file is written beside the old one and renamed over it, so that a
-    // failed write (a full disk) leaves the old file as it was.
-    std::filesystem::path target = path;
-    if (!append) target += ".tmp";
-    std::ofstream out(target, std::ios::binary | (append ? std::ios::app : std::ios::trunc));
-    if (out) {
+    if (append) {
+        std::ofstream out(path, std::ios::binary | std::ios::app);
         out.write(text.data(), static_cast<std::streamsize>(text.size()));
-        out.close();  // the last buffer is written here, and its error counts too
+        out.close();
+        return out.good();
     }
+
+    return detail::replace_text_file(path, text, std::chrono::steady_clock::now().time_since_epoch().count());
+}
+
+bool detail::replace_text_file(const std::filesystem::path& path, std::string_view text, long long stamp) {
+    // Only an exclusive open gives us ownership of a temporary file. A
+    // concurrent writer or a leftover file must survive even a failed save.
+    const auto prefix = ".kinetics-" + std::to_string(stamp) + "-";
+    std::FILE* file = nullptr;
+    std::filesystem::path temp;
+    for (int i = 0; i < 64; ++i) {
+        temp = path.parent_path() / (prefix + std::to_string(i) + ".tmp");
+        if (temp == path) continue;
+#ifdef _WIN32
+        const int error = _wfopen_s(&file, temp.c_str(), L"wbx");
+#else
+        file = std::fopen(temp.c_str(), "wbx");
+        const int error = errno;
+#endif
+        if (file || error != EEXIST) break;
+    }
+    if (!file) return false;
+
+    const bool written = text.empty() || std::fwrite(text.data(), 1, text.size(), file) == text.size();
     std::error_code ec;
-    if (!out) {  // not opened, or a write failed: no half-written temporary file stays
-        if (!append) std::filesystem::remove(target, ec);
-        return false;
+    if (std::fclose(file) == 0 && written) {
+        std::filesystem::rename(temp, path, ec);
+        if (!ec) return true;
     }
-    if (append) return true;
-    std::filesystem::rename(target, path, ec);
-    if (!ec) return true;
-    std::error_code ignored;
-    std::filesystem::remove(target, ignored);
+    std::filesystem::remove(temp, ec);
     return false;
 }
 

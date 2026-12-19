@@ -28,6 +28,7 @@ enum class FilePurpose {
     ReportFile,
     ImportData,
     ExportRuns,
+    ExportResults,
     OpenAnalysis,
     SaveAnalysis,
 };
@@ -52,8 +53,9 @@ void platform_init(SDL_Window* window);
 // other systems draw their own).
 void set_title_bar_dark(bool dark);
 
-// The answer comes later through take_file_dialog_results(); none if the
-// dialog is cancelled. defaultLocation is UTF-8, a folder ending in '/' or
+// The answer comes later through take_file_dialog_results(). Cancelling
+// SaveAnalysis sends an empty path so a pending close can be cancelled too.
+// defaultLocation is UTF-8, a folder ending in '/' or
 // a file name to suggest (the web only uses the name, for saving).
 void show_open_dialog(FilePurpose purpose, const std::string& defaultLocation);
 // The web has no save dialog: the answer, a path under /downloads, is
@@ -72,6 +74,11 @@ void file_written(const std::filesystem::path& path);
 // from the browser; the text arrives later through take_clipboard_text().
 std::optional<std::string> request_clipboard_text();
 std::optional<std::string> take_clipboard_text();
+// Discard pending reads and replies when the destination changes.
+void cancel_table_paste();
+#ifdef __EMSCRIPTEN__
+void finish_field_paste();
+#endif
 
 // True when a queued result (file, clipboard) is waiting: the UI should draw.
 bool platform_has_pending();

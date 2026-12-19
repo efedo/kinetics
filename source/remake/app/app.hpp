@@ -20,6 +20,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -45,21 +46,37 @@ namespace app {
 // The right panel's tabs. Getting started can be closed (View > Getting
 // started brings it back); Results and Report appear once there are results
 // (the Results tab holds the parameters, the graph and the residuals).
-enum class Tab { GettingStarted, Runs, Results, Report };
+enum class Tab { Data, GettingStarted, Runs, Results, Report };
+
+struct VerdictLine;
 
 class App {
     friend class AppClassicSession;
+    friend struct AppTest;
+    friend struct WebEditor;
 
 public:
     // Reads the preferences in prefDir (none when it is empty, as for
     // screenshots); the examples are in exeDir/examples. Needs ImGui's context.
-    void init(const std::filesystem::path& prefDir, const std::filesystem::path& exeDir);
+    void init(const std::filesystem::path& prefDir, const std::filesystem::path& exeDir,
+              std::optional<kin::ModelId> initialModel = {});
     void shutdown();  // saves the preferences
+    bool has_unsaved_changes() const;
+    bool request_quit();  // true if the application can exit immediately
 
     // Builds one frame of UI. Returns false when the user quits.
     bool frame();
 
     // Command line / test helpers.
+    bool has_error() const { return notice_ && notice_->isError; }
+    std::string error_message() const { return has_error() ? notice_->text : std::string(); }
+    kin::ModelId model() const { return model_; }
+
+    struct BatchResult {
+        int requested = 0, fitted = 0, written = 0;
+        std::string problem;
+    };
+    BatchResult fit_batch(bool all);
     // File > Import data, and the Data section's Open: whatever the file
     // holds. Two columns go into the run shown, as open_table_file; a table
     // of several runs, or v3.51's print-to-file format, replaces the runs, as
@@ -92,18 +109,22 @@ public:
         rateTime_ = unit;
         enzyme_changed();
     }
-    // Fit (F5): checks the data first (asking when there are too few points),
-    // then fits as fit_now() does.
-    void request_fit();
+    // False on failure or while waiting for the too-few-points confirmation.
+    bool request_fit(bool allowFew = false);
     // Fits every run alone, or, with an equation that has a second variable,
     // all of them together (as request_fit).
-    void fit_all_runs();
+    bool fit_all_runs();
     void write_current_report() { write_report(); }
     // Reports go to `path`: Write report adds the report of every fitted run.
     void set_report_file(const std::filesystem::path& path) {
         report_.file = path;
+        if (kIsWeb) {
+            const auto name = path.filename();
+            report_.file = std::filesystem::path("/downloads") /
+                           (name.empty() || name == "." || name == ".." ? "results.txt" : name);
+        }
         std::error_code ec;
-        report_.newFile = !std::filesystem::exists(path, ec);
+        report_.newFile = !std::filesystem::exists(report_.file, ec);
         report_.nextNumber = report_.options.startNumber;
     }
     // help | about | report-options | fit-options | graph | residuals
@@ -136,21 +157,28 @@ public:
 
 private:
     // ---- actions --------------------------------------------------------
-    // Fits without request_fit's checks: the run shown, or every run together
-    // with an equation that has a second variable.
-    void fit_now();
+    // Reject malformed entries before converting the grid to numeric rows.
+    bool validate_cells(bool allRuns, bool checkLevels = false);
     // The results of a fit, shown; `together` for a fit of all the runs at
-    // once, which every run then shows. A failed fit only reports its error:
-    // the results there were stay. `runNumber` is the classic interface's.
+    // once. A failed fit invalidates the previous result.
     void apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNumber, bool together = false);
     // Every run's points, each with its run's level, for a fit of them all
-    // together. `unlevelled` counts the runs with data but no level.
-    kin::AnalysisRequest joint_request(int* unlevelled = nullptr) const;
+    // together. No partial request is returned if a level is missing.
+    kin::AnalysisRequest joint_request(int* missingRun = nullptr) const;
+    // The comparison and report status belong only to the displayed fit.
+    void invalidate_outputs() {
+        cancel_table_paste();
+        markedPoint_ = -1;
+        comparison_.reset();
+        reportWritten_ = false;
+        report_.status.clear();
+    }
     // A run's level changed: results fitted with it no longer describe the data.
     void level_changed();
     // A setting changed: every run's fit is out of date. (stale_ is set even
     // without results: results_stale() checks both.)
     void mark_stale() {
+        invalidate_outputs();
         stale_ = true;
         for (auto& r : runs_)
             if (r.analysis) r.stale = true;
@@ -165,7 +193,7 @@ private:
         analysisRun_.reset();
         stale_ = false;
         runs_[static_cast<size_t>(current_)].error.clear();
-        reportWritten_ = false;
+        invalidate_outputs();
         refitPlot_ = true;
         runsAsImported_ = false;  // the file can no longer be read again in its place
         notice_.reset();
@@ -178,8 +206,7 @@ private:
     // The table becomes pts (and a blank row to type into); the same points
     // again keep the results.
     void set_table(const std::vector<kin::Point>& pts);
-    // Edit > Sort data: by X, then Y; rows without an X last. It rewrites the
-    // table from table_points(), so unreadable cells come out blank.
+    // Edit > Sort data: by X, then Y, retaining the original text.
     void sort_table();
 
     // ---- runs -------------------------------------------------------------
@@ -205,7 +232,7 @@ private:
     const kin::Analysis* run_analysis(int k) const;
     bool run_stale(int k) const;
     bool any_results() const;
-    // Whether any run holds a number (replacing them all then needs a yes).
+    // Whether any run contains entered text.
     bool have_data() const;
     // What the runs differ in (levelName_) and each run's value of it: shown
     // once it has a name or a run has a value. The heading is its name, or
@@ -219,13 +246,18 @@ private:
     // results, the level name, the imported file and the Calculate box go.
     // The analysis file (analysisPath_) is left to the caller.
     void replace_runs(std::vector<Run> runs);
-    // Replacing every run cannot be undone, so ask first when there is
-    // data; otherwise just do it. `action` runs later, from the dialog, so it
-    // must own what it uses.
-    void confirm_replace(const std::string& what, std::function<void()> action);
-    // File > New analysis: one empty run; the equation and settings stay.
+    // Changes to the analysis are independent of stale fits and preferences.
+    void remember_analysis();
+    bool fitted_for_save(int k) const;
+    // The action must own what it uses. It may run after an asynchronous save.
+    void confirm_replace(const std::string& what, std::function<void()> action, std::string details = {});
+    enum class Decision { Cancel, Discard, Save };
+    void resolve_replace(Decision decision);
+    void finish_save(const std::filesystem::path& path);
+    // File > New analysis: a new experiment with the selected equation.
+    void reset_assay();
     void new_analysis();
-    void save_analysis(const std::filesystem::path& path);
+    bool save_analysis(const std::filesystem::path& path);
     // File > Save analysis: to its file, or asking for one the first time.
     void save_analysis_or_ask();
     void ask_analysis_file();
@@ -233,11 +265,16 @@ private:
     void export_runs(const std::filesystem::path& path);
     // The runs just imported, read again from the file with other options
     // (runs in rows; negative values missing), until they are edited.
-    void reread_runs_file();
+    void reread_runs_file(bool inRows, kin::MissingValues missing);
+    // One checked reader for files and pasted tables. An empty path means paste.
+    void import_text(std::string text, const std::filesystem::path& path, bool ask, bool intoCurrent,
+                     std::optional<kin::ModelId> model = std::nullopt);
+    void open_analysis_text(std::string_view text, const std::filesystem::path& path, bool ask);
 
     // Write report (Alt+P): every result, appended to the report file; the
     // file is asked for first when there is none (pendingReport_).
     void write_report();
+    std::string report_problem() const;
     // One report onto report_.file; `first` is the first of this write, which
     // carries the file's heading when it starts the file. False on failure.
     bool append_report(const kin::Analysis& a, std::optional<int> runNumber, bool first);
@@ -253,8 +290,7 @@ private:
     // web, the clipboard's text, queued by platform.cpp.
     void handle_file_results();
     void paste_table_from_clipboard();
-    // The pasted text's two columns in place of the run's table (Undo in the
-    // status bar).
+    // Two pasted columns replace the current table. More columns import runs.
     void apply_pasted_text(const std::string& text);
     // Messages go to the status bar, which shows them until they are closed
     // or the next change; modal dialogs are kept for decisions.
@@ -263,7 +299,9 @@ private:
     void info(const std::string& message, const std::string& detail = {});
     // Empties the table; the status bar offers Undo.
     void clear_table();
-    // The results shown as tab-separated tables, every digit, for a spreadsheet.
+    // Current fit, with round-trip numbers, as tab-separated tables or CSV.
+    std::string current_results_text(char separator = '\t') const;
+    bool export_results(const std::filesystem::path& path);
     void copy_results();
     // File > Report options (Alt+O): on the Report tab once there are
     // results, otherwise in a dialog.
@@ -281,16 +319,11 @@ private:
     // keep a reference to it.
     void open_example(const kin::Example& e);
     void load_example(const kin::Example& e);  // open_example's work, once agreed
-    // Whether the runs are those of the example last opened, unedited: going
-    // on to another then loses nothing. Names, levels and rows are compared.
-    bool showing_unchanged_example() const;
     void draw_example_menu();  // ui_frame.cpp
     // Edit > Equation: the equations in the Equation list's groups (ui_data.cpp).
     void draw_equation_menu();
     // Whether all the fit settings (Fitting options) are at their defaults.
     bool fit_settings_are_default() const;
-    // v0 is fixed and the table has a point at zero concentration: that velocity is used.
-    bool v0_measured() const;
     // The results shown were fitted with an equation or settings that have
     // changed since.
     bool results_stale() const { return analysis_ && stale_; }
@@ -348,19 +381,21 @@ private:
     void draw_data_table();
 
     // ---- UI: right panel (ui_results.cpp, ui_plot.cpp, ui_runs.cpp) ------
-    void draw_right_panel();
+    void draw_right_panel(bool singlePanel = false);
     void draw_getting_started();
     void draw_results_tab();
+    std::optional<std::pair<int, int>> point_source(int point) const;  // zero-based run and grid row
+    std::vector<VerdictLine> current_verdict() const;
+    void show_point(int point, bool graph);
     void draw_results_summary(const kin::Analysis& a, bool twoColumns);
     void draw_result_notes(const kin::Analysis& a);
     void draw_parameter_values(const kin::Analysis& a);
     void draw_residuals_section(const kin::Analysis& a);
     // The rival equations fitted to the same data (the kinds of inhibition,
     // say), best first, each with a button to use it.
-    void draw_comparison_section(const kin::Analysis& a);
-    // The comparison of `a`, made the first time it is asked for.
-    const kin::EquationComparison& comparison_of(const kin::Analysis& a);
-    void use_compared(const kin::EquationComparison::Row& row);
+    std::optional<size_t> draw_comparison_section(const kin::Analysis& a);
+    const kin::EquationComparison& comparison();
+    void use_compared(size_t index);
     void draw_history_section(const kin::Analysis& a);
     void draw_plot_controls();
     // The height the graph needs at this width: at least a third of its
@@ -375,6 +410,9 @@ private:
     // The Calculate box's point on the curve, (X, Y) in the data's units: the
     // value typed and the one read off for it. None until one is typed.
     std::optional<std::pair<double, double>> calculated_point(const kin::Analysis& a) const;
+    struct RunComparison;
+    RunComparison run_comparison() const;
+    std::string all_runs_text() const;
     void draw_runs_tab();
     void draw_report_tab();
 
@@ -425,7 +463,27 @@ private:
     bool firstFrame_ = true;
 
     // The runs; the one shown is worked on in the members below.
-    std::vector<Run> exampleRuns_;  // as the example last opened had them (never cleared)
+    // A baseline for New, Open, Save and examples. Keep the entered text,
+    // including incomplete edits, but never duplicate the numerical results.
+    struct AnalysisSettings {
+        kin::ModelId model;
+        std::vector<kin::ParamSetting> params;
+        kin::Method method;
+        kin::GuessMode guess;
+        int maxIterations;
+        kin::Weighting weighting;
+        kin::TimeUnit rateTime;
+        std::string enzyme, substrate, km, levelName, xUnit, yUnit;
+        bool operator==(const AnalysisSettings&) const = default;
+    };
+    AnalysisSettings analysis_settings() const;
+    struct SavedRun {
+        std::string name, level;
+        std::vector<DataRow> rows;
+        bool fitted;
+    };
+    AnalysisSettings savedSettings_{};
+    std::vector<SavedRun> savedRuns_;
     std::vector<Run> runs_ = std::vector<Run>(1, Run{"Run 1", {}, "Entered by hand", {}, false, {}, {}});
     int current_ = 0;  // the run shown; always a valid index into runs_
     std::filesystem::path analysisPath_;  // the analysis file, once saved or opened
@@ -437,6 +495,7 @@ private:
     std::string runsText_;
     bool runsTable_ = false;  // a table of runs, rather than v3.51's format
     bool runsInRows_ = false;
+    kin::MissingValues runsMissing_ = kin::MissingValues::Blanks;
     // The runs are as read from runsFile_: the Runs tab offers to read it
     // again. Cleared by table edits and by adding or deleting a run.
     bool runsAsImported_ = false;
@@ -448,7 +507,7 @@ private:
     // The two-column file last read into or saved from a table: Save data's
     // suggestion. One for all the runs; kept across runs and analyses.
     std::filesystem::path tablePath_;
-    std::string xUnit_, yUnit_;  // shared by every run, and saved in the settings
+    std::string xUnit_, yUnit_;  // shared by every run and saved with the analysis
 
     std::optional<kin::Analysis> analysis_;  // the results shown
     std::optional<int> analysisRun_;  // the classic interface's file run, when it fitted one
@@ -456,17 +515,15 @@ private:
     // The results shown are of all the runs fitted together, and are shown
     // for every run; no run then has results of its own.
     bool joint_ = false;
-    // The rival equations fitted to the results' data, and what they were
-    // fitted for (the equation, the number of points, the SSE and the
-    // constants), made again when that changes.
+    // Made lazily and discarded whenever the current analysis changes.
     std::optional<kin::EquationComparison> comparison_;
-    std::vector<double> comparisonKey_;
     bool reportWritten_ = false;  // a report of the results was written
 
-    // Replacing all the runs, once the user agrees (draw_replace_dialog).
-    // One at a time: a second request replaces the first.
+    // A pending close or replacement proceeds only on Discard or a successful save.
     std::function<void()> pendingReplace_;
+    std::function<void()> afterSave_;
     std::string replaceWhat_;
+    std::string replaceDetails_;
     bool openReplace_ = false;
     int renameRun_ = -1;  // not used: the Runs tab renames a run in its context menu
 
@@ -490,15 +547,12 @@ private:
     // The data point under the mouse on the graph (an index into the
     // results' data), highlighted in the table on the next frame.
     int hoveredPoint_ = -1;
+    int markedPoint_ = -1;  // zero-based index in the fit, independent of mouse hover
     int hoverNext_ = -1;
 
     std::optional<Tab> requestedTab_;
     // The Getting started tab, until it is closed (kept in the settings).
     bool showGettingStarted_ = true;
-    // Where to go when there is nothing to show: Getting started, or the
-    // runs once it is closed.
-    Tab home_tab() const { return showGettingStarted_ ? Tab::GettingStarted : Tab::Runs; }
-    Tab results_or_home() const { return any_results() ? Tab::Results : home_tab(); }
     // The table, data source and results before a change that can be undone.
     // Rows are kept without the blank rows at the end.
     struct TableSnapshot {
@@ -566,6 +620,7 @@ struct VerdictLine {
     VerdictLevel level = VerdictLevel::Good;
     std::string headline;
     std::string advice;  // may be empty
+    int point = -1;  // index in the fitted data, if the advice concerns a single observation
 };
 std::vector<VerdictLine> fit_verdict(const kin::Analysis& a);
 VerdictLevel worst_level(const std::vector<VerdictLine>& lines);

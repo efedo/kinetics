@@ -21,13 +21,13 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <optional>
 #include <string>
 #include <string_view>
 
 #include "classic/file/direct.hpp"
 #include "classic/file/fs_util.hpp"
-#include "classic/file/get_date.hpp"
 #include "classic/kinetics.hpp"
 #include "core/import.hpp"
 #include "core/report.hpp"
@@ -53,9 +53,6 @@ std::string g_import_dir;
 // Browser only: the file of an automatic analysis, downloaded when it ends
 // (when import_data finds no next run) or at the next File function.
 std::optional<fs::path> g_pending_download;
-
-// Into the fixed-size fields of `output` and `import`, truncated to fit.
-void copy_string(char* dest, size_t size, const std::string& s) { std::snprintf(dest, size, "%s", s.c_str()); }
 
 // v3.51's delay(). It ignored the keyboard; here a key typed meanwhile ends
 // the pause early (the key is still read afterwards), so typing ahead, and
@@ -173,15 +170,8 @@ size_t count_lines(std::string_view t) {
 
 // After a run or dataset is in val[][]: share it.
 void loaded(const std::string& source) {
-    // v3.51 left Y_min and Y_max to sort(), which Calculate > Single never
-    // called (defect 2); keep them up to date.
-    if (num_vals > 0) {
-        Y_min = Y_max = val[2][1];
-        for (int i = 2; i <= num_vals; i++) {
-            Y_min = std::min(Y_min, val[2][i]);
-            Y_max = std::max(Y_max, val[2][i]);
-        }
-    }
+    // (v3.51 left Y_min and Y_max to sort(), which Calculate > Single never
+    // called: defect 2. The data's range is now the result's.)
     session().import_state().selectedRun = FILENUM;
     store_data(source, FILENUM);
 }
@@ -259,8 +249,8 @@ Task<int> import_spreadsheet_data(int ASK) {
     int ns = 0;
     for (const auto& pt : sheet.points(*run, im.negativeIsMissing)) {
         ns++;
-        val[1][ns] = static_cast<float>(pt.x);
-        val[2][ns] = static_cast<float>(pt.y);
+        val[1][ns] = pt.x;
+        val[2][ns] = pt.y;
     }
     num_vals = num_per_column[1] = num_per_column[2] = ns;
     loaded("Run #" + std::to_string(run->number) + " of " + fsu::to_utf8(im.path.filename()));
@@ -317,7 +307,7 @@ Task<int> import_MPA_data(int ASK) {
     }
     // v3.51 replaced only the velocities: the X values stay as they were.
     const int testnvel = static_cast<int>(ds.y.size());
-    for (int i = 1; i <= testnvel; i++) val[2][i] = static_cast<float>(ds.y[static_cast<size_t>(i - 1)]);
+    for (int i = 1; i <= testnvel; i++) val[2][i] = ds.y[static_cast<size_t>(i - 1)];
     num_vals = num_per_column[1] = num_per_column[2] = nvel = testnvel;
     loaded("Dataset #" + std::to_string(FILENUM) + " of " + fsu::to_utf8(im.path.filename()) + " (velocities)");
     co_return 1;
@@ -412,14 +402,12 @@ Task<std::string> report_text(const kin::Analysis& a, const fs::path& target) {
     if (!ctx.runNumber && session().import_state().type != app::ImportType::None) ctx.runNumber = FILENUM;
     // SHORT and MEDIUM put column headings at the top of the file.
     ctx.firstInFile = output.newfile == YES || fsu::is_empty_or_missing(target);
-    if (output.format == LONG) {
-        // display = 0: no box; this only reads the system date.
-        int day, month, year;
-        char s[80];
-        get_date GD;
-        co_await GD.get_current_date(20, 10, day, month, year, RED, 0);
-        GD.date_to_lstring(s, day, month, year);
-        ctx.today = s;
+    // v3.51 read the date through GET_DATE.CPP (get_current_date without its
+    // box, then date_to_lstring); the core's today_string() is the same text.
+    if (output.format == LONG) ctx.today = kin::today_string();
+    if (output.location == TO_FILE && !ctx.firstInFile) {
+        std::ifstream file(target, std::ios::binary);
+        if (!kin::compatible_report(file, a, opt, ctx)) co_return std::string{};
     }
     co_return kin::format_report(a, opt, ctx);
 }
@@ -630,6 +618,10 @@ Task<void> print_results(int ASK) {
     // "Printing" for 1 s) and then wrote; here the writing comes first, as it
     // is also the test that the file opens.
     const std::string text = co_await report_text(*a, target);
+    if (text.empty()) {
+        co_await print_error("Report headings differ. Choose a new file.");
+        co_return;
+    }
     if (target.empty() || !write_output(target, text, append, !ASK)) {
         if (output.location == TO_PRINTER) {
             co_await print_error("Can't write the printer file PRINTOUT.PRN");

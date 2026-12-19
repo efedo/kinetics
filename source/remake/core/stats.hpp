@@ -40,10 +40,16 @@ struct LinearRegression {
 
     double intercept = 0.0, sdIntercept = 0.0;  // sdIntercept 0 when fixed
     double slope = 0.0, sdSlope = 0.0;
+    // Work relative to a nearby point, keeping the small mean offsets
+    // separate so residuals retain their precision even for large X or Y.
+    Point origin, meanOffset;
+    double residual(Point p) const {
+        return ((p.y - origin.y) - meanOffset.y) - slope * ((p.x - origin.x) - meanOffset.x);
+    }
     // Correlation coefficient (through a point: uncentred, of X with Y - intercept),
     // and v3.51's SD for it, sqrt((1 - r^2)/(n - 2)) in both cases.
     double r = 0.0, sdR = 0.0;
-    double msError = 0.0;        // residual mean square, used for the SDs and tests
+    double ssResidual = 0.0, msError = 0.0;  // residual sum and mean square
     int df = 0;                  // its degrees of freedom, n - 2 (n - 1 through a point)
 
     // t statistics (absolute values) and two-tailed probabilities.

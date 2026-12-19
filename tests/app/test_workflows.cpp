@@ -1,0 +1,1072 @@
+// Exercise the same state transitions as the modern interface, without a window.
+#include <imgui.h>
+#include <imgui_internal.h>
+#include <implot.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <filesystem>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+
+#include "app/app.hpp"
+#include "app/theme.hpp"
+#include "app/ui_common.hpp"
+#include "check.hpp"
+#include "classic/kinetics.hpp"
+#include "classic/view/plot.hpp"
+#include "core/project.hpp"
+
+namespace app {
+using M = kin::ModelId;
+namespace fs = std::filesystem;
+
+struct AppTest {
+    App a;
+    fs::path dir = fs::temp_directory_path() /
+                   ("kinetics-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+
+    AppTest() {
+        ImGui::CreateContext();
+        if (!fs::create_directory(dir)) throw std::runtime_error("Cannot create test directory");
+        a.init({}, fs::path(KINETICS_EXAMPLES_DIR).parent_path());
+    }
+    ~AppTest() {
+        if (ImPlot::GetCurrentContext()) ImPlot::DestroyContext();
+        ImGui::DestroyContext();
+        fs::remove_all(dir);
+    }
+
+    bool failed() const { return a.has_error(); }
+
+    void display(float width, float height, float scale = 1.0f) {
+        ImPlot::CreateContext();
+        init_style(1.0f);
+        auto& io = ImGui::GetIO();
+        io.IniFilename = nullptr;
+        io.DisplaySize = ImVec2(width, height);
+        io.Fonts->AddFontDefault();
+        io.Fonts->Build();
+        ImGui::GetStyle().FontSizeBase = 17;
+        ImGui::GetStyle().FontScaleMain = scale;
+    }
+
+    void advice() {
+        display(1024, 640);
+        ImGui::GetIO().ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        auto render = [&] {
+            for (int i = 0; i < 5; ++i) {
+                ImGui::NewFrame();
+                a.frame();
+                ImGui::Render();
+            }
+        };
+        a.open_example_named("outlier");
+        CHECK(a.request_fit());
+        const auto lines = a.current_verdict();
+        CHECK(!lines.empty() && lines[0].headline == "Check point 8 against the original record.");
+        CHECK(lines.size() > 1 && lines[0].point == 7 && lines[1].headline.find("poorly determined") != std::string::npos);
+        if (lines.empty() || !a.analysis_) return;
+        render();
+        a.show_point(lines[0].point, true);
+        CHECK(a.markedPoint_ == 7 && a.scrollToPlot_ && a.plotType_ == kin::PlotType::Normal);
+        render();
+        CHECK(!a.scrollToPlot_ && a.markedPoint_ == 7);
+        a.show_point(lines[0].point, false);
+        CHECK(a.nextCell_ && a.nextCell_->first == 7 && a.nextCell_->second == 1);
+        render();
+        const auto* cell = ImGui::GetInputTextState(ImGui::GetActiveID());
+        CHECK(cell && std::string(cell->TextA.Data) == "7.2");
+        CHECK(a.analysis_ && a.analysis_->data.size() == 11 && a.analysis_->data[7].y == 7.2 && a.run_point_count(0) == 11);
+
+        CHECK(a.open_example_named("wrong-equation"));
+        if (a.pendingReplace_) a.resolve_replace(App::Decision::Discard);
+        CHECK(a.request_fit());
+        const auto pattern = a.current_verdict();
+        CHECK(!pattern.empty() && pattern[0].point < 0 && pattern[0].headline.find("pattern") != std::string::npos);
+        CHECK(a.markedPoint_ == -1);
+
+        CHECK(a.open_example_named("low-substrate"));
+        if (a.pendingReplace_) a.resolve_replace(App::Decision::Discard);
+        CHECK(a.request_fit());
+        const auto range = a.current_verdict();
+        CHECK(!range.empty() && range[0].point < 0 && range[0].advice.find("at higher") != std::string::npos);
+    }
+
+    void joint_point() {
+        a.open_example_named("competitive");
+        CHECK(a.runs_.size() >= 2);
+        if (a.runs_.size() < 2) return;
+        a.set_model(M::Competitive);
+        a.select_run(1);
+        // Make the suspect observation the second row in this run, after a gap.
+        std::swap(a.rows_[0], a.rows_[3]);
+        a.rows_.insert(a.rows_.begin(), {"0.123", ""});
+        a.rows_[1].y = "6.8";
+        a.mark_table_changed();
+        a.select_run(0);
+        CHECK(a.request_fit() && a.joint_ && a.analysis_);
+        if (!a.analysis_) return;
+        constexpr int index = 9;  // fourth complete pair of the second six-point run
+        CHECK(a.analysis_->data.size() == 24 && a.analysis_->data[index].y == 6.8);
+        const auto source = a.point_source(index);
+        CHECK(source && source->first == 1 && source->second == 1);
+        const auto lines = a.current_verdict();
+        CHECK(std::any_of(lines.begin(), lines.end(), [&](const auto& v) {
+            return v.point == index && v.advice.find(a.run_label(1) + ", row 2.") != std::string::npos;
+        }));
+        a.show_point(index, false);
+        CHECK(a.current_ == 1 && a.nextCell_ && a.nextCell_->first == 1 && a.rows_[1].y == "6.8");
+        CHECK(a.joint_ && a.analysis_ && a.markedPoint_ == index);
+        a.mark_stale();
+        CHECK(a.markedPoint_ < 0);
+    }
+
+    void contrast() {
+        ImPlot::CreateContext();
+        init_style(1.0f);
+        const auto oldStyle = style_choice();
+        const auto oldTheme = theme_choice();
+        const auto luminance = [](ImVec4 c) {
+            auto linear = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+            return 0.2126 * linear(c.x) + 0.7152 * linear(c.y) + 0.0722 * linear(c.z);
+        };
+        auto ratio = [&](ImVec4 fg, ImVec4 bg) {
+            const double x = luminance(fg), y = luminance(bg);
+            return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+        };
+        for (auto style : kStyles) {
+            set_style(style);
+            for (auto theme : {ThemeChoice::Light, ThemeChoice::Dark}) {
+                set_theme(theme);
+                auto* c = ImGui::GetStyle().Colors;
+                const auto panel = style_cards() ? card_colour() : c[ImGuiCol_WindowBg];
+                for (auto fg : {palette().good, palette().warning, palette().bad, c[ImGuiCol_TextLink]})
+                    CHECK(ratio(fg, panel) >= 4.5);
+                for (auto field : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive})
+                    CHECK(ratio(prediction_text_colour(), c[field]) >= 4.5);
+                CHECK(ImGui::GetColorU32(prediction_text_colour()) != ImGui::GetColorU32(prediction_marker_colour()));
+            }
+        }
+        set_style(oldStyle);
+        set_theme(oldTheme);
+    }
+
+    void keyboard_links() {
+        auto& io = ImGui::GetIO();
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        io.IniFilename = nullptr;
+        io.DisplaySize = {600, 400};
+        io.Fonts->AddFontDefault();
+        io.Fonts->Build();
+        int presses = 0;
+        auto frame = [&] {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowSize({400, 250});
+            ImGui::Begin("Keyboard navigation");
+            if (text_link("Show data row")) ++presses;
+            const bool focused = ImGui::IsItemFocused();
+            ImGui::End();
+            ImGui::Render();
+            return focused;
+        };
+        frame();
+        frame();
+        io.AddKeyEvent(ImGuiKey_Tab, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Tab, false);
+        CHECK(frame() && presses == 0);
+        io.AddKeyEvent(ImGuiKey_Enter, true);
+        frame();
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        frame();
+        CHECK(presses == 1);
+    }
+
+    void worked_example() {
+        a.import_data_file(fs::path(KINETICS_EXAMPLES_DIR) / "substrate" / "michaelis_menten.csv", false);
+        CHECK(!failed() && a.run_point_count(0) == 10);
+        a.xUnit_ = "uM";
+        a.yUnit_ = "uM/min";
+        CHECK(a.request_fit());
+        CHECK(a.analysis_ && std::abs(a.analysis_->fit.p[0] - 2.71376106597407) < 1e-6);
+        const auto path = dir / "example.kinetics";
+        CHECK(a.save_analysis(path));
+        a.open_analysis_file(path, false);
+        CHECK(!failed() && a.run_point_count(0) == 10 && a.xUnit_ == "uM" && a.yUnit_ == "uM/min");
+        CHECK(a.analysis_ && a.analysis_->fit.n == 10 && std::abs(a.analysis_->fit.p[0] - 2.71376106597407) < 1e-6);
+    }
+
+    void compare_runs() {
+        display(1600, 800);
+        auto visible = [&] {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({1560, 740});
+            ImGui::Begin("Run comparison");
+            ImGui::LogToBuffer(0);
+            a.draw_runs_tab();
+            const std::string labels = ImGui::GetCurrentContext()->LogBuffer.c_str();
+            ImGui::LogFinish();
+            ImGui::End();
+            ImGui::Render();
+            return labels;
+        };
+        CHECK(a.open_example_named("kcat") && a.fit_all_runs());
+        CHECK(a.runs_.size() == 3);
+        if (a.runs_.size() != 3) return;
+        visible();  // allow the table to measure its columns
+        const auto labels = visible();
+        CHECK(labels.find("Copy all runs") != std::string::npos);
+        CHECK(labels.find("kcat/Km (1/s per µM)") != std::string::npos);
+        CHECK(labels.find("Residual SD (µM/min)") != std::string::npos);
+        const auto text = a.all_runs_text();
+        CHECK(text.starts_with("Run number\tRun name\tPoints\tStatus\tkcat (1/s)\tkcat (1/s) SD\t"
+                               "kcat/Km (1/s per µM)\tkcat/Km (1/s per µM) SD\tKm (µM)\tKm (µM) SD\t"
+                               "Vmax (µM/min)\tVmax (µM/min) SD\tResidual SD (µM/min)\tNote\n"));
+        const double turnover[] = {50.8587, 46.5339, 2.53317};
+        const double efficiency[] = {2.46221, 0.276015, 0.111285};
+        const std::string names[] = {"Wild type", "Mutant A", "Mutant B"};
+        std::istringstream data(text);
+        std::string line;
+        std::getline(data, line);
+        for (int i = 0; i < 3; ++i) {
+            CHECK(bool(std::getline(data, line)));
+            CHECK(line.starts_with(std::to_string(i + 1) + "\t" + names[i] + "\t"));
+            const auto* fit = a.run_analysis(i);
+            CHECK(fit);
+            if (!fit) return;
+            const auto derived = fit->derived_quantities();
+            CHECK(derived.size() == 2);
+            if (derived.size() != 2) return;
+            CHECK(std::abs(derived[0].value - turnover[i]) < 0.0001);
+            CHECK(std::abs(derived[1].value - efficiency[i]) < 0.00001);
+            CHECK(derived[0].sd > 0 && derived[1].sd > 0);
+            for (const auto& r : derived) {
+                CHECK(labels.find(format_value_pm(r.value, r.sd)) != std::string::npos);
+                CHECK(line.find("\t" + number_text(r.value) + "\t" + number_text(r.sd) + "\t") != std::string::npos);
+            }
+        }
+        a.runs_[1].name = "A\t\"quoted\"";
+        CHECK(a.all_runs_text().find("2\t\"A\t\"\"quoted\"\"\"\t") != std::string::npos);
+        a.set_enzyme("", kin::TimeUnit::Minute);
+        const auto missing = a.all_runs_text();
+        CHECK(visible().find("positive enzyme concentration [E]t") != std::string::npos);
+        CHECK(missing.find("kcat/Km (1/s per µM)") != std::string::npos);
+        CHECK(missing.find("positive enzyme concentration [E]t") != std::string::npos);
+        CHECK(missing.find("\t\t\t\t\t" + number_text(a.analysis_->fit.p[0])) != std::string::npos);
+        a.runs_[1].stale = true;
+        CHECK(a.all_runs_text().find("\tout of date\t\t\t\t\t\t\t\t\t\t") != std::string::npos);
+        a.mark_stale();
+        CHECK(a.all_runs_text().empty());
+    }
+
+    void adopted_enzyme() {
+        a.open_example_named("tight-binding");
+        a.set_model(M::InhibitionLinear);
+        CHECK(a.request_fit());
+        if (!a.analysis_) return;
+        const auto& rivals = a.comparison().rows;
+        const auto it = std::find_if(rivals.begin(), rivals.end(), [](const auto& r) {
+            return r.model == M::TightBinding && r.converged();
+        });
+        CHECK(it != rivals.end());
+        if (it == rivals.end()) return;
+        a.use_compared(static_cast<size_t>(it - rivals.begin()));
+        CHECK(a.params_[2].fixed && a.params_[2].value == 0 && a.analysis_->fit.p[2] == 40);
+        const auto saved = dir / "enzyme.kinetics";
+        CHECK(a.save_analysis(saved));
+        a.open_analysis_file(saved, false);
+        a.set_enzyme("2", kin::TimeUnit::Minute);
+        CHECK(a.request_fit());
+        CHECK(a.analysis_ && a.analysis_->fit.p[2] == 2 && std::abs(a.analysis_->fit.p[0] - 13.73984) < 0.001);
+        // An explicit override from Fitting options still wins.
+        a.params_[2].value = 40;
+        a.mark_stale();
+        CHECK(a.request_fit() && a.analysis_->fit.p[2] == 40);
+        CHECK(a.save_analysis(saved));
+        a.open_analysis_file(saved, false);
+        CHECK(a.analysis_ && a.analysis_->fit.p[2] == 40 && a.params_[2].value == 40);
+    }
+
+    void replacement_assay() {
+        a.open_example_named("kcat");
+        const auto data = fs::path(KINETICS_EXAMPLES_DIR) / "substrate";
+        a.params_[1].max = 25;
+        a.assaySubstrateText_ = "1";
+        a.assayKmText_ = "3";
+        a.set_enzyme("0.01", kin::TimeUnit::Hour);
+        a.import_data_file(data / "michaelis_menten.csv", false);
+        CHECK(a.enzyme() == 0.01 && a.params_[1].max == 25 && !a.xUnit_.empty());
+        a.import_data_file(data / "hill_runs.csv", true);
+        CHECK(static_cast<bool>(a.pendingReplace_));
+        a.resolve_replace(App::Decision::Cancel);
+        CHECK(a.enzyme() == 0.01 && a.params_[1].max == 25 && a.runs_.size() == 3);
+        a.import_data_file(data / "hill_runs.csv", true);
+        a.resolve_replace(App::Decision::Discard);
+        CHECK(a.runs_.size() == 4 && a.enzyme() == 0 && a.assay_substrate() == 0 && a.assay_km() == 0);
+        CHECK(a.xUnit_.empty() && a.yUnit_.empty() && a.rateTime_ == kin::TimeUnit::Minute);
+        CHECK(a.params_ == kin::default_param_settings(a.model_) && a.guess_ == kin::GuessMode::Automatic);
+        CHECK(a.fit_all_runs());
+        CHECK(a.analysis_ && a.analysis_->derived_quantities().empty());
+        a.set_enzyme("0.01", kin::TimeUnit::Minute);
+        CHECK(a.analysis_ && a.analysis_->derived_quantities().size() == 2);
+        a.reread_runs_file(false, kin::MissingValues::MinusOne);
+        a.resolve_replace(App::Decision::Discard);
+        CHECK(a.enzyme() == 0.01);
+    }
+
+    void classic_pairs() {
+        a.set_model(M::Linear);
+        a.set_table({{1.00000002, 5}, {1.00000001, 4}, {2, 1.00000003}, {3, 7}, {4, NAN}});
+        a.rows_.insert(a.rows_.begin() + 2, {"?", "6"});
+        auto session = make_classic_session(a);
+        classic::set_session(session.get());
+        CHECK(a.prepare_for_classic());
+        classic::load_from_session();
+        CHECK(classic::num_vals == 4);
+        classic::val[2][4] = 10;
+        classic::sort();
+        classic::store_data("Entered by hand", std::nullopt, classic::TableChange::EditPairs);
+        CHECK(a.rows_.size() == 7);
+        if (a.rows_.size() == 7) {
+            CHECK(a.rows_[2].x == "?" && a.rows_[2].y == "6");
+            CHECK(a.rows_[5].x == "4" && a.rows_[5].y.empty());
+        }
+        const auto pts = session->table();
+        CHECK(pts.size() == 4);
+        if (pts.size() == 4) {
+            CHECK(pts[0].x == 1.00000001 && pts[0].y == 4);
+            CHECK(pts[1].x == 1.00000002 && pts[1].y == 5);
+            CHECK(pts[2].x == 2 && pts[2].y == 1.00000003);
+            CHECK(pts[3].x == 3 && pts[3].y == 10);
+        }
+        classic::store_data("Imported");
+        CHECK(a.rows_.size() == 5);
+        classic::set_session(nullptr);
+    }
+
+    void report_columns() {
+        a.open_example_named("kcat");
+        a.set_enzyme("", kin::TimeUnit::Minute);
+        CHECK(a.fit_all_runs());
+        a.report_.options.format = kin::ReportFormat::Short;
+        a.report_.options.layout = kin::ReportLayout::Csv;
+        const auto path = dir / "params.csv";
+        a.set_report_file(path);
+        a.write_report();
+        const auto first = kin::read_text_file(path);
+        CHECK(first && first->find("Km") != std::string::npos);
+        a.write_report();
+        const auto twice = kin::read_text_file(path);
+        CHECK(first && twice && twice->size() > first->size());
+        const auto next = a.report_.nextNumber;
+        const auto unit = a.yUnit_;
+        a.yUnit_ = "nmol/s";
+        a.write_report();
+        CHECK(failed() && kin::read_text_file(path) == twice && a.report_.nextNumber == next);
+        a.yUnit_ = unit;
+        a.set_model(M::Linear);  // also two parameters
+        CHECK(a.fit_all_runs());
+        a.write_report();
+        CHECK(failed() && kin::read_text_file(path) == twice && a.report_.nextNumber == next);
+        a.set_report_file(dir / "linear.csv");
+        a.write_report();
+        CHECK(!failed() && fs::exists(dir / "linear.csv"));
+    }
+
+    void derived_limits() {
+        a.open_example_named("kcat");
+        const auto defaults = a.params_;
+        a.params_[1].max = 25;
+        a.mark_stale();
+        CHECK(a.fit_all_runs());
+        if (!a.analysis_) return;
+        const auto rows = a.analysis_->derived_quantities();
+        CHECK(rows.size() == 2);
+        for (const auto& r : rows) CHECK(r.atBound && std::isnan(r.lo) && std::isnan(r.hi));
+        const auto text = a.current_results_text();
+        CHECK(text.find("1/s\t\t\t\t\tDerived (input at limit)") != std::string::npos);
+        CHECK(a.current_report_text(false).find("(input at limit)") != std::string::npos);
+        a.params_ = defaults;
+        a.mark_stale();
+        CHECK(a.request_fit());
+        if (!a.analysis_) return;
+        for (const auto& r : a.analysis_->derived_quantities())
+            CHECK(!r.atBound && std::isfinite(r.lo) && std::isfinite(r.hi));
+    }
+
+    void centred_line() {
+        a.set_model(M::Linear);
+        for (double start : {0.0, 1e12, 1e15}) {
+            a.set_table({{start, 0.1}, {start + 1, 1.4}, {start + 2, 2.7}, {start + 3, 4}, {start + 4, 5.3}});
+            CHECK(a.request_fit());
+            if (!a.analysis_) return;
+            const auto& fit = *a.analysis_;
+            for (size_t i = 0; i < fit.data.size(); ++i) {
+                const auto& p = fit.data[i];
+                a.set_calculation(number_text(p.x), true);
+                const auto xy = a.calculated_point(fit);
+                CHECK(xy && xy->second == fit.yhat[i] && std::abs(xy->second - p.y) < 1e-12);
+                a.set_calculation(number_text(p.y), false);
+                const auto inverse = a.calculated_point(fit);
+                CHECK(inverse && std::abs(inverse->first - p.x) < 1e-12);
+            }
+            const classic::LinearPlotData vga(fit);
+            CHECK(vga.xOffset == start && vga.yOffset == 0);
+            for (size_t i = 0; i < fit.data.size(); ++i) {
+                CHECK(vga.x[i + 1] == static_cast<float>(i));
+                CHECK_NEAR(vga.fitted_y(vga.x[i + 1]), fit.yhat[i], 1e-6);
+            }
+            const auto graph = kin::make_plot(fit, kin::PlotType::Normal, {false, false, false});
+            CHECK(!graph.cx.empty());
+            for (size_t i = 0; i < graph.cx.size(); ++i)
+                CHECK_NEAR(graph.cy[i], 0.1 + 1.3 * (graph.cx[i] - start), 1e-12);
+        }
+    }
+
+    void weighted_residuals() {
+        a.open_example_named("weights");
+        CHECK(a.request_fit());
+        if (!a.analysis_) return;
+        const auto& fit = *a.analysis_;
+        CHECK(fit.data.size() >= 21 && !fit.weights.empty());
+        if (fit.data.size() < 21 || fit.weights.empty()) return;
+        CHECK_NEAR(2 * fit.fit.stdDev, 2.05365, 1e-5);
+        CHECK_NEAR(fit.resid[3], 1.27977, 1e-5);
+        CHECK_NEAR(fit.weighted_residual(3), 2.27755, 1e-5);
+        CHECK_NEAR(fit.resid[20], -3.52638, 1e-5);
+        CHECK_NEAR(fit.weighted_residual(20), -1.08027, 1e-5);
+        CHECK(fit.largeResidual[3] && !fit.largeResidual[20]);
+        const auto verdict = a.current_verdict();
+        CHECK(std::any_of(verdict.begin(), verdict.end(), [](const auto& line) {
+            return line.point == 3 && line.advice.find("weighted residual") != std::string::npos;
+        }));
+        const auto report = a.current_report_text(false);
+        CHECK(report.find("Weighted residual") != std::string::npos && report.find("2.05365") != std::string::npos);
+        for (size_t i : {3u, 20u}) {
+            const auto pos = report.find(i == 3 ? "+2.27755e+00" : "-1.08027e+00");
+            CHECK(pos != std::string::npos);
+            if (pos != std::string::npos)
+                CHECK((report.substr(pos, report.find('\n', pos) - pos).find('*') != std::string::npos) == (i == 3));
+        }
+        const auto text = a.current_results_text();
+        CHECK(text.find("Weight\tWeighted residual\tFlagged") != std::string::npos);
+        CHECK(text.find(number_text(fit.weighted_residual(3)) + "\tYes") != std::string::npos);
+        CHECK(text.find(number_text(fit.weighted_residual(20)) + "\tNo") != std::string::npos);
+        a.set_weighting(kin::Weighting::None);
+        CHECK(a.request_fit());
+        CHECK(a.analysis_ && a.analysis_->weighted_residual(3) == a.analysis_->resid[3]);
+        CHECK(a.current_report_text(false).find("Weighted residual") == std::string::npos);
+        CHECK(a.current_results_text().find("Weighted residual") == std::string::npos);
+    }
+
+    void bounded() {
+        a.open_example_named("competitive");
+        CHECK(a.model_ == M::MixedInhibition);
+        if (a.model_ != M::MixedInhibition) return;
+        // The default upper bound is enormous compared with the largest [I] (10).
+        for (double limit : {5.0, 1e6}) {
+            a.params_[2].max = limit;
+            a.mark_stale();
+            CHECK(a.request_fit());
+            CHECK(a.analysis_ && a.analysis_->fit.p[2] == limit);
+            if (!a.analysis_) return;
+            const auto rows = a.analysis_->parameter_rows();
+            CHECK(rows[2].atBound && !std::isfinite(rows[2].lo) && !std::isfinite(rows[2].hi));
+            const auto text = a.current_results_text();
+            CHECK(text.find("\t\t\t" + number_text(a.params_[2].min) + "\t" + number_text(limit) +
+                            "\tAt limit\n") != std::string::npos);
+            CHECK(!rows[0].atBound && std::isfinite(rows[0].lo) && std::isfinite(rows[0].hi));
+            bool explained = false;
+            for (const auto& v : fit_verdict(*a.analysis_)) {
+                if (v.headline.find("Kiu") == std::string::npos) continue;
+                CHECK(v.headline == "Kiu reached its upper limit of " + number_text(limit) + ".");
+                CHECK(v.advice.find("compare with Competitive inhibition") != std::string::npos);
+                CHECK(v.advice.find("interval") != std::string::npos);
+                explained = true;
+            }
+            CHECK(explained);
+        }
+    }
+
+    void activity() {
+        a.open_example_named("inactivation");
+        CHECK(a.model_ == M::Inactivation);
+        if (a.model_ != M::Inactivation) return;
+        a.params_[2].fixed = true;
+        a.params_[2].value = 95;
+        CHECK(a.request_fit());
+        CHECK(a.analysis_ && a.analysis_->fit.fixed[2] && a.analysis_->fit.p[2] == 95);
+        const auto path = dir / "activity.kinetics";
+        CHECK(a.save_analysis(path));
+        a.open_analysis_file(path, false);
+        CHECK(!failed() && a.analysis_ && a.analysis_->fit.p[2] == 95);
+        a.params_[2].meanAtZero = true;
+        a.mark_stale();
+        CHECK(a.request_fit());
+        const auto mean = kin::mean_at_zero(a.joint_request().data);
+        CHECK(mean && std::fabs(*mean - 99.7631) < 0.001);
+        CHECK(mean && a.analysis_ && std::fabs(a.analysis_->fit.p[2] - *mean) < 1e-10);
+        CHECK(a.analysis_ && !a.analysis_->notes.empty() && a.analysis_->notes[0].find("A0") != std::string::npos);
+        CHECK(a.save_analysis(path));
+        a.open_analysis_file(path, false);
+        CHECK(!failed() && a.params_[2].meanAtZero && a.params_[2].value == 95);
+        CHECK(mean && a.analysis_ && std::fabs(a.analysis_->fit.p[2] - *mean) < 1e-10);
+    }
+
+    void fresh_assay() {
+        a.open_example_named("kcat");
+        CHECK(a.enzyme() > 0 && !a.xUnit_.empty());
+        a.textScale_ = 125;
+        a.new_analysis();
+        CHECK(!a.pendingReplace_ && !a.has_unsaved_changes() && a.textScale_ == 125);
+        CHECK(a.enzymeText_.empty() && a.xUnit_.empty() && a.yUnit_.empty());
+        a.apply_pasted_text("X,Y\n1,2\n2,4\n4,6\n8,8\n16,9\n");
+        CHECK(a.request_fit());
+        CHECK(a.analysis_ && a.analysis_->derived_quantities().empty());
+        a.set_enzyme("0.01", kin::TimeUnit::Hour);
+        CHECK(a.request_fit() && a.analysis_ && !a.analysis_->derived_quantities().empty());
+        a.assaySubstrateText_ = "10";
+        a.assayKmText_ = "2";
+        a.params_[0].fixed = true;
+        a.params_[0].value = 2;
+        a.new_analysis();
+        a.resolve_replace(App::Decision::Discard);
+        CHECK(a.assaySubstrateText_.empty() && a.assayKmText_.empty() && a.enzymeText_.empty());
+        CHECK(a.rateTime_ == kin::TimeUnit::Minute && !a.params_[0].fixed && a.textScale_ == 125);
+    }
+
+    void rejected_project() {
+        a.open_example_named("michaelis-menten");
+        CHECK(a.request_fit());
+        const auto path = dir / "bad.kinetics";
+        for (const auto* setting : {"format = 3", "weights = 1/y2", "parameter = Wrong"}) {
+            CHECK(kin::write_text_file(path, std::string("Kinetics analysis\nequation = k\n") + setting +
+                                       "\nrun = new\n1,2\n2,4\n3,6\n4,8\n", false));
+            a.import_runs_file(path, false);
+            CHECK(failed() && a.model_ == M::MichaelisMenten && a.analysis_ && a.analysis_->fit.n == 10);
+            CHECK(failed() && a.notice_->text.find("Line 3") != std::string::npos);
+            a.open_analysis_file(path, false);
+            CHECK(failed() && a.run_point_count(0) == 10);
+        }
+        const auto renamed = dir / "other.csv";
+        CHECK(kin::write_text_file(renamed, "\xEF\xBB\xBF\nKinetics analysis\nformat = 3\nrun = R\n1,2\n2,4\n", false));
+        a.import_data_file(renamed, false);
+        CHECK(failed() && a.notice_->text.find("newer version") != std::string::npos);
+        a.apply_pasted_text("Kinetics analysis\nweights = 1/y2\nrun = R\n1,2\n2,4\n");
+        CHECK(failed() && a.notice_->text.find("Line 2") != std::string::npos && !a.pendingReplace_);
+        CHECK(a.analysis_ && a.analysis_->fit.n == 10 && a.run_point_count(0) == 10);
+        a.apply_pasted_text("Kinetics analysis\nequation = k\nrun = R\n1,2\n2,4\n");
+        CHECK(a.openReplace_ && a.pendingReplace_);
+        a.resolve_replace(App::Decision::Discard);
+        CHECK(!failed() && a.model_ == M::Linear && a.run_point_count(0) == 2);
+        CHECK(a.analysisPath_.empty() && a.has_unsaved_changes());
+    }
+
+    void changed_example() {
+        a.open_example_named("kcat");
+        a.select_run(2);
+        CHECK(!a.has_unsaved_changes());
+        a.set_enzyme("0.03", kin::TimeUnit::Hour);
+        a.new_analysis();
+        CHECK(a.pendingReplace_ && a.runs_.size() == 3);
+        a.resolve_replace(App::Decision::Cancel);
+        CHECK(a.has_unsaved_changes() && a.enzymeText_ == "0.03");
+        a.set_enzyme("0.01", kin::TimeUnit::Minute);
+        CHECK(!a.has_unsaved_changes());
+        a.params_[0].max = 100;
+        a.request_quit();
+        CHECK(!a.quit_ && a.pendingReplace_);
+        a.resolve_replace(App::Decision::Discard);
+        CHECK(a.quit_);
+    }
+
+    void close_sheet() {
+        a.rows_.push_back({});
+        a.textScale_ = 150;
+        CHECK(!a.has_unsaved_changes());
+        a.rows_[0].x = "2?";
+        CHECK(a.has_unsaved_changes());
+        a.request_quit();
+        CHECK(!a.quit_ && a.pendingReplace_);
+        a.resolve_replace(App::Decision::Cancel);
+        CHECK(!a.quit_ && !a.pendingReplace_ && a.rows_[0].x == "2?");
+        a.rows_[0] = {};
+        CHECK(!a.has_unsaved_changes());
+        a.apply_pasted_text("X,Y\n1,2\n2,3\n");
+        a.request_quit();
+        CHECK(!a.quit_ && a.pendingReplace_);
+        // Stand in for an asynchronous native Save As picker returning Cancel.
+        a.afterSave_ = std::exchange(a.pendingReplace_, {});
+        a.finish_save({});
+        CHECK(!a.quit_ && !a.afterSave_ && a.has_unsaved_changes());
+        const auto path = dir / "saved.kinetics";
+        a.finish_save(path);
+        CHECK(!a.quit_ && !a.has_unsaved_changes() && fs::exists(path));
+        a.request_quit();
+        CHECK(a.quit_ && !a.pendingReplace_);
+    }
+
+    void save_on_close() {
+        a.open_example_named("kcat");
+        const auto path = dir / "assay.kinetics";
+        CHECK(a.save_analysis(path));
+        const auto original = kin::read_text_file(path);
+        a.set_enzyme("invalid", kin::TimeUnit::Hour);
+        a.request_quit();
+        a.resolve_replace(App::Decision::Save);
+        CHECK(failed() && !a.quit_ && a.has_unsaved_changes() && kin::read_text_file(path) == original);
+        a.set_enzyme("0.03", kin::TimeUnit::Hour);
+        a.analysisPath_ = dir / "missing" / "assay.kinetics";
+        a.request_quit();
+        a.resolve_replace(App::Decision::Save);
+        CHECK(failed() && !a.quit_ && !a.afterSave_ && a.has_unsaved_changes());
+        a.analysisPath_ = path;
+        a.request_quit();
+        CHECK(!a.quit_ && a.pendingReplace_);
+        a.resolve_replace(App::Decision::Save);
+        CHECK(a.quit_ && !a.has_unsaved_changes());
+        const auto saved = kin::read_text_file(path);
+        const auto p = kin::parse_project(saved.value_or("")).project;
+        CHECK(p && p->enzyme == 0.03 && p->rateTime == kin::TimeUnit::Hour && p->runs.size() == 3);
+    }
+
+    void reread() {
+        using Missing = kin::MissingValues;
+        a.set_model(M::Linear);
+        a.apply_pasted_text("X,A,B\n0,-2,-3\n1,-1,-1\n2,0,1\n3,1,3\n4,2,5\n5,3,7\n");
+        if (a.pendingReplace_) a.resolve_replace(App::Decision::Discard);
+        CHECK(a.request_fit());
+        a.reread_runs_file(false, Missing::Negative);
+        CHECK(a.pendingReplace_ && a.runsMissing_ == Missing::Blanks && a.run_point_count(0) == 6);
+        a.resolve_replace(App::Decision::Cancel);
+        CHECK(a.analysis_ && a.analysis_->fit.n == 6 && a.runsMissing_ == Missing::Blanks);
+        a.reread_runs_file(false, Missing::Negative);
+        a.resolve_replace(App::Decision::Discard);
+        CHECK(!a.any_results() && a.runsMissing_ == Missing::Negative && a.run_point_count(0) == 4);
+        a.runs_[0].level = "25";
+        a.level_changed();
+        a.reread_runs_file(false, Missing::Blanks);
+        CHECK(a.runs_[0].level == "25" && a.run_point_count(0) == 4);
+    }
+
+    void rival() {
+        a.set_model(M::MichaelisMenten);
+        a.guess_ = kin::GuessMode::Manual;
+        a.params_[0].fixed = a.params_[1].fixed = true;
+        a.params_[0].value = 1;
+        a.params_[1].value = 120;
+        a.read_into_run("A", {{1,80}, {2,80}, {3,90}, {4,96}, {5,100}, {7,105}});
+        a.add_run();
+        a.read_into_run("B", {{1,60}, {2,80}, {3,90}, {4,96}, {5,100}, {7,125}});
+        a.fit_all_runs();
+        for (int run : {0, 1, 0, 1}) {
+            a.select_run(run);
+            CHECK(a.analysis_ && a.analysis_->fit.sse == 400);
+            if (!a.analysis_) return;
+            CHECK(!a.comparison_);
+            const auto& rows = a.comparison().rows;
+            const auto it = std::find_if(rows.begin(), rows.end(), [](const auto& r) { return r.model == M::HillGt0; });
+            CHECK(it != rows.end() && it->analysis);
+            if (it == rows.end() || !it->analysis) return;
+            CHECK(it->analysis->data.front().y == a.table_points().front().y);
+            CHECK(it->analysis->data.back().y == a.table_points().back().y);
+        }
+        auto snapshot = a.snapshot_table();
+        a.clear_table();
+        CHECK(!a.comparison_);
+        a.restore_table(std::move(snapshot));
+        CHECK(!a.comparison_ && a.analysis_);
+        if (!a.analysis_) return;
+        a.comparison();
+        a.params_[0].max = 100;
+        a.mark_stale();
+        CHECK(!a.comparison_ && a.results_stale());
+        a.use_compared(1);
+        CHECK(a.model_ == M::MichaelisMenten);
+        CHECK(a.request_fit());
+        if (!a.analysis_) return;
+        const auto& rows = a.comparison().rows;
+        const auto hill = std::find_if(rows.begin(), rows.end(), [](const auto& r) { return r.model == M::HillGt0; });
+        CHECK(hill != rows.end());
+        if (hill == rows.end()) return;
+        a.use_compared(static_cast<size_t>(hill - rows.begin()));
+        CHECK(a.analysis_ && a.analysis_->model() == M::HillGt0);
+        CHECK(a.analysis_ && a.analysis_->data.front().y == 60 && a.analysis_->data.back().y == 125);
+        CHECK(a.guess_ == kin::GuessMode::Automatic);
+        CHECK(!a.results_stale());
+        CHECK(!a.comparison_);
+    }
+
+    void adopt_and_save() {
+        a.open_example_named("competitive");
+        CHECK(a.request_fit());
+        if (!a.analysis_) return;
+        const auto& rows = a.comparison().rows;
+        CHECK(!rows.empty() && rows.front().model == M::Competitive);
+        if (rows.empty()) return;
+        a.use_compared(0);
+        a.select_run(1);
+        CHECK(a.joint_ && !a.results_stale() && a.table_points().front().y == 1.4045);
+        const auto copy = a.current_results_text();
+        const auto point = copy.find("\n7\t0.5\t2\t1.4045\t");
+        CHECK(point != std::string::npos);
+        if (point != std::string::npos) {
+            const auto row = copy.substr(point + 1, copy.find('\n', point + 1) - point - 1);
+            CHECK(row.find("\t2\t" + a.runs_[1].name + "\t1") != std::string::npos);
+        }
+        const auto path = dir / "rival.kinetics";
+        CHECK(a.save_analysis(path));
+        const auto p = kin::parse_project(kin::read_text_file(path).value_or("")).project;
+        CHECK(p && p->model == M::Competitive && p->guess == a.guess_ && p->weighting == a.weighting_);
+        CHECK(p && p->runs.size() == 4 && p->runs[1].fitted && p->runs[1].level == 2);
+        CHECK(p && p->params.size() == 3 && !p->params[0].fixed && !p->params[1].fixed);
+        a.open_analysis_file(path, false);
+        a.select_run(1);
+        CHECK(!failed() && !a.results_stale() && a.current_results_text() == copy);
+        CHECK(a.analysis_ && a.analysis_->data.size() == 24 && a.analysis_->data[6].y == a.table_points().front().y);
+    }
+
+    // Drive the real controls without SDL or a GPU. Use the same pointer
+    // press and release as a mouse click or a tap on the web canvas.
+    void layout(float width, float height, float scale, bool derived = false) {
+        display(width, height, scale);
+        auto& io = ImGui::GetIO();
+        a.open_example_named("michaelis-menten");
+        if (derived) {
+            a.xUnit_ = "uM";
+            a.yUnit_ = "uM/min";
+            a.set_enzyme("0.01", kin::TimeUnit::Minute);
+        }
+        auto frame = [&] {
+            ImGui::NewFrame();
+            a.frame();
+            ImGui::Render();
+        };
+        auto active = [](std::string_view name) -> ImGuiWindow* {
+            for (auto* w : ImGui::GetCurrentContext()->Windows)
+                if (w->Active && std::string_view(w->Name).find(name) != std::string_view::npos) return w;
+            return nullptr;
+        };
+        for (int i = 0; i < 4; ++i) frame();
+        auto* footer = active("##fitFooter");
+        CHECK(footer && footer->Pos.y > 0 && footer->Pos.y + footer->Size.y <= height);
+        if (!footer) return;
+        CHECK(!a.analysis_);
+        io.AddMousePosEvent(footer->Pos.x + footer->Size.x / 2, footer->Pos.y + footer->Size.y / 2);
+        frame();
+        io.AddMouseButtonEvent(0, true);
+        frame();
+        io.AddMouseButtonEvent(0, false);
+        for (int i = 0; i < 5; ++i) frame();
+        CHECK(a.analysis_ && !a.results_stale());
+        const auto* box = active("##predict");
+        CHECK(box && box->Size.x >= 200 && box->Pos.x + box->Size.x <= width);
+        if (!a.analysis_) return;
+
+        // Capture the visible labels, with no tooltip or horizontal scrolling.
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize({std::min(width, 390.0f), height});
+        ImGui::Begin("Details");
+        ImGui::LogToBuffer(0);
+        a.draw_parameter_values(*a.analysis_);
+        a.draw_comparison_section(*a.analysis_);
+        const std::string labels = ImGui::GetCurrentContext()->LogBuffer.c_str();
+        ImGui::LogFinish();
+        ImGui::End();
+        ImGui::Render();
+        CHECK(labels.find("95% interval") != std::string::npos);
+        if (derived) CHECK(labels.find("derived") != std::string::npos && labels.find("uM/min") != std::string::npos);
+        CHECK(labels.find("Use") != std::string::npos);
+        CHECK(labels.find("F = ") != std::string::npos);
+    }
+
+    void missing_level() {
+        a.open_example_named("competitive");
+        a.set_model(M::Competitive);
+        a.request_fit();
+        CHECK(a.joint_ && a.analysis_ && a.analysis_->fit.n == 24);
+        const auto path = dir / "joint.kinetics";
+        a.save_analysis(path);
+        const auto saved = kin::read_text_file(path);
+        CHECK(saved.has_value());
+        if (!saved) return;
+        auto project = kin::parse_project(*saved).project;
+        CHECK(project && project->runs.size() == 4);
+        if (!project || project->runs.size() != 4) return;
+        project->runs[2].level.reset();  // simulate a file saved with stale fitted flags
+        CHECK(kin::write_text_file(path, kin::format_project(*project), false));
+        a.open_analysis_file(path, false);
+        CHECK(failed());
+        CHECK(!a.any_results() && !a.joint_);
+        a.request_fit();
+        CHECK(failed());
+        const auto output = dir / "results.txt";
+        a.set_report_file(output);
+        a.write_current_report();
+        CHECK(!fs::exists(output));
+        a.runs_[2].level = "5";
+        a.level_changed();
+        a.request_fit();
+        CHECK(a.joint_ && a.analysis_ && a.analysis_->fit.n == 24);
+        a.write_current_report();
+        CHECK(!failed() && fs::exists(output));
+    }
+
+    void stale() {
+        a.open_example_named("kcat");
+        a.fit_all_runs();
+        a.set_model(M::HillGt0);
+        a.request_fit();
+        CHECK(!a.results_stale() && a.run_stale(1) && a.run_stale(2));
+        const auto path = dir / "changed.kinetics";
+        a.save_analysis(path);
+        CHECK(a.current_report_text(false).empty());
+        a.open_analysis_file(path, false);
+        CHECK(a.run_analysis(0) && !a.run_analysis(1) && !a.run_analysis(2));
+        CHECK(a.run_analysis(0) && a.run_analysis(0)->model() == M::HillGt0);
+    }
+
+    void failed_fit() {
+        a.open_example_named("michaelis-menten");
+        a.request_fit();
+        const auto path = dir / "report.txt";
+        a.set_report_file(path);
+        a.write_current_report();
+        const auto before = kin::read_text_file(path);
+        CHECK(before && !before->empty());
+        a.set_weighting(kin::Weighting::ReplicateSd);
+        a.request_fit();
+        CHECK(failed() && a.current_results_text().empty());
+        a.write_current_report();
+        CHECK(failed() && kin::read_text_file(path) == before);
+    }
+
+    void precision() {
+        a.open_example_named("michaelis-menten");
+        a.xUnit_ = "uM";
+        a.yUnit_ = "uM/min";
+        a.params_[0].max = 123.456789012345;
+        a.set_weighting(kin::Weighting::InverseY);
+        CHECK(a.request_fit());
+        if (!a.analysis_) return;
+        const auto text = a.current_results_text();
+        CHECK(text.find("Fit status\tConverged") != std::string::npos);
+        CHECK(text.find("Weighting\t1/Y\n") != std::string::npos);
+        CHECK(text.find("95% lower\t95% upper\tLower bound\tUpper bound") != std::string::npos);
+        const auto pos = text.find("\nKm\t");
+        CHECK(pos != std::string::npos);
+        if (pos == std::string::npos) return;
+        auto end = text.find('\n', pos + 1);
+        std::istringstream row(text.substr(pos + 1, end - pos - 1));
+        std::vector<std::string> fields;
+        for (std::string cell; std::getline(row, cell, '\t');) fields.push_back(cell);
+        CHECK(fields.size() == 10);
+        if (fields.size() != 10) return;
+        const auto km = a.analysis_->parameter_rows().front();
+        CHECK(std::stod(fields[1]) == km.value && std::stod(fields[2]) == km.sd && fields[4] == "uM");
+        CHECK(std::stod(fields[5]) == km.lo && std::stod(fields[6]) == km.hi);
+        CHECK(std::stod(fields[7]) == a.params_[0].min && std::stod(fields[8]) == a.params_[0].max);
+        a.runs_[0].name = "Control, \"A\"";
+        const auto path = dir / "precision.csv";
+        CHECK(a.export_results(path));
+        const auto csv = kin::read_text_file(path);
+        CHECK(csv && csv->find("Km," + fields[1] + "," + fields[2]) != std::string::npos);
+        CHECK(csv && csv->find(",1,\"Control, \"\"A\"\"\",") != std::string::npos);
+        a.mark_stale();
+        CHECK(!a.export_results(path) && kin::read_text_file(path) == csv);
+    }
+
+    void close_observations() {
+        a.set_model(M::Linear);
+        const double x = std::nextafter(0.1, 1.0);
+        const double y = std::nextafter(1.23456, 2.0);
+        a.read_into_run("control", {{0.1, 1.23456}, {x, y}, {1, 2}, {2, 3}, {3, 4}});
+        CHECK(a.request_fit());
+        const auto path = dir / "observations.csv";
+        CHECK(a.export_results(path));
+        std::istringstream input(kin::read_text_file(path).value_or(""));
+        std::string line;
+        while (std::getline(input, line) && !line.starts_with("Point,")) {}
+        for (const auto& point : a.table_points()) {
+            CHECK(static_cast<bool>(std::getline(input, line)));
+            std::istringstream row(line);
+            std::string cell;
+            std::getline(row, cell, ',');
+            std::getline(row, cell, ',');
+            CHECK(std::stod(cell) == point.x);
+            std::getline(row, cell, ',');
+            CHECK(std::stod(cell) == point.y);
+        }
+    }
+
+    void exact_line() {
+        a.set_model(M::Linear);
+        a.apply_pasted_text("X,Y\n100000000,1\n100000001,3\n100000002,5\n100000003,7\n100000004,9\n100000005,11\n");
+        CHECK(a.request_fit());
+        const auto copy = a.current_results_text();
+        CHECK(copy.find("Intercept\t-199999999\t0") != std::string::npos);
+        CHECK(copy.find("6\t100000005\t11\t11\t0") != std::string::npos);
+        a.mark_stale();
+        CHECK(a.current_results_text().empty());
+    }
+
+    void unfinished() {
+        a.open_example_named("michaelis-menten");
+        a.maxIterations_ = 1;
+        a.mark_stale();
+        CHECK(!a.request_fit());
+        CHECK(a.analysis_ && a.analysis_->fit.status != kin::FitStatus::Converged);
+        CHECK(a.current_report_text(false).empty());
+        CHECK(!a.fit_all_runs() && failed());
+        const auto output = dir / "unfinished.txt";
+        a.set_report_file(output);
+        a.write_current_report();
+        CHECK(failed() && !fs::exists(output));
+        const auto draft = dir / "unfinished.kinetics";
+        a.save_analysis(draft);
+        a.open_analysis_file(draft, false);
+        CHECK(!failed() && !a.any_results() && a.run_point_count(0) == 10);
+    }
+
+    void import() {
+        const auto path = dir / "runs.csv";
+        CHECK(kin::write_text_file(path, "X,A,B\n0,-2,-3\n1,-1,-1\n2,0,1\n3,1,3\n4,2,5\n5,3,7\n6,4,9\n", false));
+        a.import_data_file(path, false);
+        CHECK(a.runs_.size() == 2);
+        if (a.runs_.size() != 2) return;
+        CHECK(a.run_point_count(0) == 7 && a.run_point_count(1) == 7);
+        a.export_runs(path);
+        a.import_runs_file(path, false);
+        CHECK(a.runs_.size() == 2);
+        if (a.runs_.size() != 2) return;
+        CHECK(a.run_point_count(0) == 7 && a.run_point_count(1) == 7);
+        CHECK(a.table_points().size() == 7 && a.table_points()[1].y == -1);
+        for (auto missing : {kin::MissingValues::MinusOne, kin::MissingValues::Negative, kin::MissingValues::Blanks}) {
+            a.reread_runs_file(false, missing);
+            const int n = missing == kin::MissingValues::Negative ? 5 : missing == kin::MissingValues::MinusOne ? 6 : 7;
+            CHECK(a.runs_.size() == 2 && a.run_point_count(0) == n && a.run_point_count(1) == n);
+        }
+        CHECK(kin::write_text_file(path, "X,Y\n1,1\n2,4.4805?\n3,4\n", false));
+        a.import_data_file(path, false);
+        CHECK(failed() && a.notice_->text.find("row 3, column 2") != std::string::npos);
+        CHECK(a.run_point_count(0) == 7);
+        a.import_runs_file(path, false);
+        CHECK(failed() && a.run_point_count(0) == 7);
+    }
+
+    void paste() {
+        a.apply_pasted_text("X\tY\n1\t-1\n2\t0\n");
+        CHECK(a.table_points().size() == 2 && a.table_points().front().y == -1);
+        a.apply_pasted_text("X,A,B\n1,2,3\n2,4,6?\n");
+        CHECK(failed() && a.notice_->text.find("row 3, column 3") != std::string::npos);
+        CHECK(!a.pendingReplace_ && a.runs_.size() == 1 && a.run_point_count(0) == 2);
+        a.apply_pasted_text("X\tA\tB\n1\t-1\t-3\n2\t0\tNA\n3\t1\t2\n");
+        CHECK(a.openReplace_ && a.pendingReplace_);
+        CHECK(a.runs_.size() == 1 && a.run_point_count(0) == 2);
+        CHECK(a.replaceDetails_.find("B   2 complete, 1 missing") != std::string::npos);
+        if (!a.pendingReplace_) return;
+        a.resolve_replace(App::Decision::Discard);
+        CHECK(a.runs_.size() == 2 && a.run_point_count(0) == 3 && a.run_point_count(1) == 2);
+        CHECK(a.runs_.size() == 2 && a.runs_[1].name == "B" && a.runs_[1].rows.front().y == "-3");
+    }
+
+    void invalid_cell() {
+        a.open_example_named("michaelis-menten");
+        a.rows_[0].y = "2.8?";
+        a.mark_table_changed();
+        const auto path = dir / "draft.kinetics";
+        CHECK(kin::write_text_file(path, "previous", false));
+        a.save_analysis(path);
+        CHECK(failed() && kin::read_text_file(path) == "previous");
+        a.request_fit();
+        CHECK(failed() && !a.any_results());
+        a.export_runs(path);
+        CHECK(failed() && kin::read_text_file(path) == "previous");
+        a.save_table(path);
+        CHECK(failed() && kin::read_text_file(path) == "previous");
+        CHECK(a.nextCell_.has_value());
+        a.apply_pasted_text("X,Y\n1,1\n2,2\n3,3\n4,4\n5,5\n");
+        a.set_model(M::Linear);
+        CHECK(a.request_fit());
+        a.add_run();
+        a.rows_[0].x = "1?";
+        a.mark_table_changed();
+        CHECK(!a.fit_all_runs());
+        CHECK(a.current_report_text(false).empty());
+        a.set_report_file(path);
+        a.write_current_report();
+        CHECK(failed() && kin::read_text_file(path) == "previous");
+    }
+};
+
+TEST_CASE(app_advice, "app: a single large residual, a pattern and limited range give different advice") {
+    AppTest{}.advice();
+}
+TEST_CASE(app_point_source, "app: a joint residual leads to the local row, including gaps") { AppTest{}.joint_point(); }
+TEST_CASE(app_contrast, "app: answer, verdict and link contrast in every theme and style") { AppTest{}.contrast(); }
+TEST_CASE(app_keyboard, "app: a focused text link activates once on Enter") { AppTest{}.keyboard_links(); }
+TEST_CASE(app_worked_example, "app: the documented CSV example refits on reopening") { AppTest{}.worked_example(); }
+TEST_CASE(app_compare_runs, "app: compare and copy turnover, SDs, units and missing results across runs") {
+    AppTest{}.compare_runs();
+}
+TEST_CASE(app_adopted_enzyme, "app: tight binding follows the enzyme field after adoption and reopen") {
+    AppTest{}.adopted_enzyme();
+}
+TEST_CASE(app_replace_assay, "app: only whole-table replacement starts a fresh assay") { AppTest{}.replacement_assay(); }
+TEST_CASE(app_classic_pairs, "app: edits in the classic grid preserve doubles and partial rows") {
+    AppTest{}.classic_pairs();
+}
+TEST_CASE(app_report_columns, "app: mismatched short reports leave the file and counter unchanged") {
+    AppTest{}.report_columns();
+}
+TEST_CASE(app_derived_limits, "app: a Vmax cap suppresses kcat intervals in results and reports") {
+    AppTest{}.derived_limits();
+}
+TEST_CASE(app_centred_line, "app: Calculate, inverse, fitted points and graph agree for translated X") {
+    AppTest{}.centred_line();
+}
+TEST_CASE(app_weighted_residuals, "app: weighted residual flags agree with verdict, report and export") {
+    AppTest{}.weighted_residuals();
+}
+TEST_CASE(app_limit, "app: a user limit cannot establish a mechanism") { AppTest{}.bounded(); }
+TEST_CASE(app_activity, "app: a fixed initial activity survives fitting and reopening") { AppTest{}.activity(); }
+TEST_CASE(app_fresh, "app: new analyses cannot inherit turnover from another experiment") { AppTest{}.fresh_assay(); }
+TEST_CASE(app_project, "app: invalid settings leave the open analysis intact") { AppTest{}.rejected_project(); }
+TEST_CASE(app_edits, "app: settings alone protect an otherwise unchanged example") { AppTest{}.changed_example(); }
+TEST_CASE(app_close, "app: cancellation protects a new sheet and a clean close is immediate") { AppTest{}.close_sheet(); }
+TEST_CASE(app_save_close, "app: closing after a save requires a successful write") { AppTest{}.save_on_close(); }
+TEST_CASE(app_reread, "app: rereading a table protects fits, entered levels and import options") { AppTest{}.reread(); }
+TEST_CASE(app_rival, "app: equal fit summaries still compare the selected run") { AppTest{}.rival(); }
+TEST_CASE(app_adopt_save, "app: chosen rival, levels and copied results survive reopening") {
+    AppTest{}.adopt_and_save();
+}
+TEST_CASE(app_layout, "app: fit, interval, Calculate and rival actions on short and narrow screens") {
+    AppTest{}.layout(1024, 640, 1.0f);
+    AppTest{}.layout(1024, 640, 1.5f);
+    AppTest{}.layout(390, 844, 1.0f);
+    AppTest{}.layout(1280, 720, 1.0f, true);
+}
+TEST_CASE(app_joint, "app: reopening and fitting both reject a missing level") { AppTest{}.missing_level(); }
+TEST_CASE(app_stale, "app: stale fits are neither reported nor recreated on open") { AppTest{}.stale(); }
+TEST_CASE(app_failed, "app: a failed refit leaves the report untouched") { AppTest{}.failed_fit(); }
+TEST_CASE(app_unfinished, "app: unfinished fits cannot be reported or saved as fitted") { AppTest{}.unfinished(); }
+TEST_CASE(app_precision, "app: copied estimates preserve intervals, bounds and settings") { AppTest{}.precision(); }
+TEST_CASE(app_close_observations, "app: CSV keeps observations one floating-point step apart") {
+    AppTest{}.close_observations();
+}
+TEST_CASE(app_exact_line, "app: an exact fitted coefficient has a numeric zero SD") {
+    AppTest{}.exact_line();
+    const auto text = format_value_sd(-199999999.0, 0.0);
+    CHECK(text.value == "-199999999" && text.sd == "0");
+    CHECK(format_value_sd(2.0, NAN).sd.empty());
+}
+TEST_CASE(app_import, "app: signed CSV round trip and malformed input") { AppTest{}.import(); }
+TEST_CASE(app_paste, "app: a wide paste offers all columns before replacing existing data") { AppTest{}.paste(); }
+TEST_CASE(app_invalid, "app: invalid cells cannot be silently fitted or saved") { AppTest{}.invalid_cell(); }
+}  // namespace app

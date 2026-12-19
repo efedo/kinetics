@@ -200,6 +200,19 @@ TEST_CASE(fit_fixed_parameters, "fit: fixed parameters keep their value, even ou
     }
 }
 
+TEST_CASE(fit_invalid_fixed, "fit: fixed equations still need finite predictions and objective") {
+    const auto model = ModelId::MichaelisMenten;
+    auto settings = default_param_settings(model);
+    settings[0].fixed = settings[1].fixed = true;
+    const std::vector<Point> data{{0, 0}, {1, 3}, {2, 5}, {4, 7}, {8, 8}};
+    for (Method method : {Method::Marquardt, Method::GaussNewton}) {
+        const auto bad = run(model, data, {0, 10}, settings, method);
+        CHECK(bad.status == FitStatus::Failed && contains(bad.message, "undefined prediction"));
+        CHECK(run(model, data, {1, 1e200}, settings, method).status == FitStatus::Failed);
+        CHECK(run(model, data, {1, 10}, settings, method).status == FitStatus::Converged);
+    }
+}
+
 TEST_CASE(fit_all_fixed, "fit: with every parameter fixed nothing is fitted and SSE is taken at the given values") {
     const auto d = points(kMmX, kMmY);
     auto s = default_param_settings(ModelId::MichaelisMenten);
@@ -506,4 +519,31 @@ TEST_CASE(fit_nonfinite_derivative, "fit: Marquardt stops where the derivatives 
     const auto r = run(ModelId::SubstrateInhibition, d, {1e74, 1.0, 1e75}, settings, Method::Marquardt);
     CHECK(r.status == FitStatus::Failed);
     CHECK(r.message == "The equation's derivatives cannot be evaluated at these estimates.");
+}
+
+// The classic interface's progress screens show the SDs at each iteration.
+TEST_CASE(fit_statistics_at, "fit: fit_statistics at the solution repeats the fit's SDs, with weights and fixed parameters") {
+    const auto d = points(kMmX, kMmY);
+    auto s = default_param_settings(ModelId::MichaelisMenten);
+    SolverOptions o;
+    const auto r = fit_nonlinear(ModelId::MichaelisMenten, d, {6, 10}, s, o);
+    const auto st = fit_statistics(ModelId::MichaelisMenten, d, r.p, r.fixed, o);
+    CHECK(st.p == r.p && st.sse == r.sse && st.stdDev == r.stdDev && st.sd == r.sd);
+    CHECK(st.n == 6 && st.nFree == 2 && st.dof == 4 && st.fixed == r.fixed);
+    // Missing entries of `fixed` are free.
+    const auto unlisted = fit_statistics(ModelId::MichaelisMenten, d, r.p, {}, o);
+    CHECK(unlisted.nFree == 2 && unlisted.sd == r.sd);
+    // At the start: the SSE of the history's first record (numpy, as above).
+    CHECK_REL(fit_statistics(ModelId::MichaelisMenten, d, {6, 10}, r.fixed, o).sse, 15.377446220113548, 1e-13);
+
+    // Weighted, with Km fixed: the weights count, and the fixed SD is 0.
+    o.weights = {4, 2, 1, 0.5, 0.25, 0.125};
+    s[0].fixed = true;
+    s[0].value = 2.0;
+    const auto w = fit_nonlinear(ModelId::MichaelisMenten, d, {2.0, 10}, s, o);
+    const auto wst = fit_statistics(ModelId::MichaelisMenten, d, w.p, w.fixed, o);
+    CHECK(wst.sse == w.sse && wst.stdDev == w.stdDev && wst.sd == w.sd);
+    CHECK(wst.sd[0] == 0.0 && wst.nFree == 1 && wst.dof == 5);
+    const auto unweighted = fit_statistics(ModelId::MichaelisMenten, d, w.p, w.fixed, SolverOptions{});
+    CHECK(unweighted.sse != wst.sse && unweighted.sd[1] != wst.sd[1]);
 }

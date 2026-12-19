@@ -14,6 +14,8 @@
 
 namespace classic {
 
+enum class TableChange { Replace, EditPairs };
+
 class Session {
 public:
     virtual ~Session() = default;
@@ -33,11 +35,12 @@ public:
     // ---- data table -------------------------------------------------------------
     // The rows that hold two numbers, in table order.
     virtual std::vector<kin::Point> table() const = 0;
-    // Replaces the table. `source` is shown in the modern interface's header
+    // EditPairs only changes the complete rows visible in the classic grid.
+    // `source` is shown in the modern interface's header
     // ("Entered by hand", "Run #3 of file.txt", ...); `run` is the imported
     // file's run or dataset number when the data came from one.
     virtual void set_table(const std::vector<kin::Point>& pts, const std::string& source,
-                           std::optional<int> run = std::nullopt) = 0;
+                           std::optional<int> run, TableChange change) = 0;
     // Where the table's data came from, as set_table() last recorded it.
     virtual std::string table_source() const = 0;
     virtual std::optional<int> table_run() const = 0;

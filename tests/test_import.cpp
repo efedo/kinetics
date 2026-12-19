@@ -2,7 +2,10 @@
 // the two-column data table, and the file helpers. Every file is written by
 // hand here, including malformed ones, so the expected values are known.
 
+#include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <filesystem>
 #include <limits>
 #include <string>
@@ -220,13 +223,7 @@ TEST_CASE(import_xy_table, "import: two-column table separators, headings and bl
         ",\n"                 // both missing: skipped
         "\"\",15\n"           // quoted blank [S]
         "  ;15.5\n"            // blank (spaces) [S]
-        " x ;15.75\n"          // text: skipped
-        "16\n"                // one cell: skipped
-        "abc,17\n"            // text: skipped
-        "18,xyz\n"            // text: skipped
-        "1e400,19\n"          // not finite: skipped
-        "20.5abc,21\n"        // trailing junk: skipped
-        "22,23,24\n"          // third column ignored
+        "22,23\n"
         "2.5e-1,-0.5\n"
         "\n"
         "   \n";
@@ -236,6 +233,30 @@ TEST_CASE(import_xy_table, "import: two-column table separators, headings and bl
     CHECK(same_points(rows, want));
     CHECK(parse_xy_table("").empty());
     CHECK(parse_xy_table("x y\nnone here\n").empty());
+}
+
+TEST_CASE(import_checked, "import: invalid cells reject the table with the original row and column") {
+    for (const auto* bad : {"2,4.4805?", "2,xyz", "1e400,19", "20.5abc,21", "abc,17", "oops,text"}) {
+        const std::string text = std::string("X,Y\n1,1\n\n") + bad + "\n3,6\n";
+        const auto result = parse_run_table(text);
+        CHECK(!result.file && !result.tryRows && result.error.find("row 4, column") != std::string::npos);
+        CHECK(parse_xy_table(text).empty());
+    }
+    const auto first = parse_run_table("X,Y\noops,5\n2,6\n");
+    CHECK(!first.file && !first.tryRows && first.error.find("row 2, column 1") != std::string::npos);
+    const auto across = parse_run_table(",1,2,3\nA,4,5,6\nB,7,8,9\n");
+    CHECK(!across.file && across.tryRows);
+    CHECK(!parse_run_table("Run,1,2,3\n").file);
+    const auto rows = parse_run_table("Run,1,2,3\n\nA,3,4?,5\nB,1,2,3\n", true);
+    CHECK(!rows.file && rows.error.find("row 3, column 3") != std::string::npos);
+    CHECK(parse_xy_table("X,A,B\n1,2,3\n").empty());
+    const auto data = parse_run_table("X,A,B\n0,-2,3\n1,-1,4\n2,0,\n");
+    CHECK(data.file.has_value());
+    if (!data.file) return;
+    const auto& f = *data.file;
+    CHECK(same_points(f.points(f.runs[0]), {{0,-2}, {1,-1}, {2,0}}));
+    CHECK(same_points(f.points(f.runs[0], MissingValues::MinusOne), {{0,-2}, {2,0}}));
+    CHECK(same_points(f.points(f.runs[0], MissingValues::Negative), {{2,0}}));
 }
 
 TEST_CASE(import_xy_format, "import: format_xy_table writes quoted headings, every digit and blank cells") {
@@ -249,6 +270,40 @@ TEST_CASE(import_xy_format, "import: format_xy_table writes quoted headings, eve
 
 // ---------------------------------------------------------------------------
 // File helpers
+
+TEST_CASE(import_temp_collision, "import: exclusive creation retries a busy name without touching it") {
+    clean_tmp();
+    std::filesystem::create_directories(kTmp);
+    const auto busy = kTmp / ".kinetics-42-0.tmp";
+    const auto target = kTmp / "analysis.kinetics";
+    CHECK(write_text_file(busy, "in progress", false));
+    CHECK(detail::replace_text_file(target, "saved", 42));
+    CHECK(read_text_file(busy) == "in progress");
+    CHECK(read_text_file(target) == "saved");
+    CHECK(!std::filesystem::exists(kTmp / ".kinetics-42-1.tmp"));
+    clean_tmp();
+}
+
+TEST_CASE(import_save_sibling, "import: replacement and failure preserve unrelated temporary files") {
+    clean_tmp();
+    std::filesystem::create_directories(kTmp);
+    const auto file = kTmp / "results.txt";
+    const auto other = kTmp / "results.txt.tmp";
+    CHECK(write_text_file(other, "unrelated", false));
+    CHECK(write_text_file(file, "first", false));
+    CHECK(write_text_file(file, "second", false));
+    CHECK(read_text_file(file) == "second");
+    CHECK(read_text_file(other) == "unrelated");
+
+    // Renaming a regular file over a directory must fail and only clean
+    // up the file created by this invocation.
+    std::filesystem::create_directory(kTmp / "folder");
+    CHECK(write_text_file(kTmp / "folder.tmp", "keep", false));
+    CHECK(!write_text_file(kTmp / "folder", "data", false));
+    CHECK(read_text_file(kTmp / "folder.tmp") == "keep");
+    CHECK(std::distance(std::filesystem::directory_iterator(kTmp), std::filesystem::directory_iterator()) == 4);
+    clean_tmp();
+}
 
 TEST_CASE(import_file_helpers, "import: reading, writing and appending text files") {
     clean_tmp();
@@ -301,7 +356,7 @@ TEST_CASE(import_run_table_columns, "import: table of runs, one per column, with
     CHECK(p.file->runs[0].number == 1 && p.file->runs[0].name == "WT");
     CHECK(p.file->runs[1].number == 2 && p.file->runs[1].name == "Mutant");
     CHECK(p.file->runs[0].y == std::vector<double>({1.0, 1.5, 1.8}));
-    // Empty and non-numeric cells are missing.
+    // Blank cells and explicit N/A markers are missing.
     const auto mutant = p.file->points(p.file->runs[1], true);
     CHECK(mutant.size() == 1 && mutant[0].x == 0.5 && mutant[0].y == 0.5);
     CHECK(p.file->points(p.file->runs[1], false).size() == 1);
@@ -330,8 +385,7 @@ TEST_CASE(import_run_table_errors, "import: table of runs without concentrations
           "No concentrations found: the first column should hold the concentrations, and each further column a run.");
     CHECK(parse_run_table("[S]\n1\n2\n").error ==
           "No runs found: the first column should hold the concentrations, and each further column a run.");
-    CHECK(parse_run_table("x,y\n1,a\n2,b\n").error ==
-          "No runs found: the first column should hold the concentrations, and each further column a run.");
+    CHECK(parse_run_table("x,y\n1,a\n2,b\n").error.find("row 2, column 2") != std::string::npos);
     CHECK(parse_run_table("0.5,1\n", true).error ==
           "No runs found: the first row should hold the concentrations, and each further row a run.");
 }
@@ -398,4 +452,44 @@ TEST_CASE(import_run_table_exact, "import: a table of runs is written with every
     const auto text = format_run_table({{"Run 1", {{1.0 / 3.0, v}}}}, "[S]");
     const auto back = parse_run_table(text);
     CHECK(back.file && back.file->x[0] == 1.0 / 3.0 && back.file->runs[0].y[0] == v);
+}
+
+TEST_CASE(import_run_replicates, "export: sparse runs keep blank cells and the input order of replicates") {
+    const std::vector<NamedPoints> runs{
+        {"A,B", {{3, 9}, {1, 4}, {3, 7}, {2, kNaN}}},
+        {"Empty", {}},
+        {"C", {{2, 8}, {3, 6}, {1, 5}, {2, 1}, {kInf, 2}}},
+        {"D", {{3, 2}, {4, kInf}, {3, 1}, {3, 0}}}};
+    CHECK(format_run_table(runs, "X") ==
+          "X,A B,Empty,C,D\n1,4,,5,\n2,,,8,\n2,,,1,\n3,9,,6,2\n3,7,,,1\n3,,,,0\n");
+    CHECK(format_run_table({}, "X") == "X\n");
+}
+
+TEST_CASE(import_run_many_x, "export: large tables with distinct X values scale with the output") {
+    auto measure = [](int n) {
+        std::vector<NamedPoints> runs{{"Y", {}}};
+        std::string expected = "X,Y\n";
+        for (int i = n; i > 0; --i) {
+            runs[0].points.push_back({double(i), double(i + 1)});
+            expected += std::to_string(n + 1 - i) + "," + std::to_string(n + 2 - i) + "\n";
+        }
+        using Clock = std::chrono::steady_clock;
+        double best = kInf;
+        for (int trial = 0; trial < 3; ++trial) {
+            const auto start = Clock::now();
+            const auto csv = format_run_table(runs, "X");
+            best = std::min(best, std::chrono::duration<double>(Clock::now() - start).count());
+            CHECK(csv == expected);
+        }
+        return best;
+    };
+    const double small = measure(4000), large = measure(32000);
+#if defined(NDEBUG) && !defined(__EMSCRIPTEN__)
+    // Allow ample scheduling noise. Rescanning each point for every X grows 64-fold.
+    std::printf("CSV export (4000 and 32000 distinct X): %.3f and %.3f ms\n", small * 1000, large * 1000);
+    CHECK(large < 32 * small + 0.1);
+#else
+    (void)small;
+    (void)large;
+#endif
 }

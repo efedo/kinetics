@@ -72,7 +72,7 @@ inline int DF[5];
 inline float p[MAX_PARMS + 1], p_max[MAX_PARMS + 1], p_min[MAX_PARMS + 1], sd[MAX_PARMS + 1], T[5];
 // v3.51 allocated float **val with val[1][i] = X and val[2][i] = Y, i from 1.
 // Most of the arrays here are 1-based, as in v3.51.
-inline float val[3][MAX_VALUES + 1];
+inline double val[3][MAX_VALUES + 1];
 inline int num_per_column[3];
 inline char HEADER[80];
 inline char p_name[MAX_PARMS + 1][30];
@@ -81,7 +81,8 @@ inline char p_name[MAX_PARMS + 1][30];
 inline int num_vals, eqn_type, v0, Vmax, vmin, num_parameters, tot_num_parameters, reverse, GUESS_TYPE,
     MINIMIZATION_TYPE, HILL, ACTIVATION, INHIBITION, N_ITERS, INTERCEPT, FILENUM, EQN_CHOSEN, DATA_ENTERED,
     PARMS_CALCULATED;
-inline float corr, std_dev, Y_min, Y_max;
+inline float corr, std_dev;
+// (v3.51's Y_min and Y_max, the data's range, are the result's yMin and yMax.)
 
 // The shared session, set by the host while the program runs. Only the
 // program changes it meanwhile: the modern interface is idle, and leaving
@@ -90,6 +91,8 @@ Session& session();
 void set_session(Session* s);
 
 // ---- sync.cpp: between these globals and the session --------------------------
+// Into the fixed-size fields of `output` and `import`, truncated to fit.
+void copy_string(char* dest, size_t size, const std::string& s);
 kin::ModelId model_of(int eqnType);
 int eqn_type_of(kin::ModelId id);
 // Fills the globals from the session (equation, fixed flags and values,
@@ -104,7 +107,8 @@ void select_parameters();
 // parameter settings, as the modern interface does.
 void store_equation();
 // Writes val[1..2][1..num_vals] to the session's data table.
-void store_data(const std::string& source = "Entered by hand", std::optional<int> run = std::nullopt);
+void store_data(const std::string& source = "Entered by hand", std::optional<int> run = std::nullopt,
+                TableChange change = TableChange::Replace);
 // Stores a fit in the session and copies its values into p, sd, std_dev,
 // N_ITERS, and for a regression corr and DF[1] (the caller sets T). Sets
 // PARMS_CALCULATED.
@@ -139,7 +143,7 @@ Task<void> print_linear_results();
 Task<void> print_mrq_results();
 Task<void> print_gn_results();
 
-// ---- KIN_FILE (kin_file.cpp; DIRECT.CPP, GET_DATE.CPP, D_DATA) --------------------------
+// ---- KIN_FILE (kin_file.cpp; DIRECT.CPP, D_DATA; GET_DATE.CPP's date is the core's) ------
 Task<int> file_option(int& ch);
 Task<void> printer_options();
 Task<void> print_results(int ASK);

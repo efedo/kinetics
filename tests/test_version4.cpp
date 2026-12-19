@@ -24,6 +24,75 @@
 using namespace kin;
 using namespace test;
 
+TEST_CASE(linear_offset, "linear: translating X and Y preserves the slope, residuals and correlation") {
+    std::vector<Point> line;
+    for (int i = 0; i < 6; ++i) line.push_back({1e8 + i, 1.0 + 2 * i});
+    const auto a = must_analyse(request(ModelId::Linear, line));
+    CHECK(a.fit.p[1] == 2.0 && a.fit.p[0] == -199999999.0);
+    CHECK(a.linear->r == 1.0 && a.r2 == 1.0);
+    CHECK(a.fit.sse == 0 && a.fit.stdDev == 0 && a.linear->msError == 0);
+    CHECK(a.residualTests.sequence == "000000");
+    for (const auto r : a.resid) CHECK(r == 0.0);
+    const auto report = format_report(a, {}, {});
+    CHECK(report.find("Intercept: -199999999") != std::string::npos);
+    CHECK(report.find("The line fits exactly") != std::string::npos);
+    for (int i = 0; i < 6; ++i)
+        CHECK(report.find(std::to_string(100000000 + i)) != std::string::npos);
+
+    std::vector<Point> replicate = {{0, 1}, {1, 3}, {1, 4}, {2, 6}, {4, 10}, {5, 11}};
+    const auto original = must_analyse(request(ModelId::Linear, replicate));
+    for (auto& p : replicate) {
+        p.x = 1e8 + p.x / 1024;
+        p.y -= 1e12;
+    }
+    const auto shifted = must_analyse(request(ModelId::Linear, replicate));
+    CHECK_NEAR(shifted.linear->slope / 1024, original.linear->slope, 1e-12);
+    CHECK_NEAR(shifted.linear->r, original.linear->r, 1e-12);
+    CHECK_NEAR(shifted.fit.sse, original.fit.sse, 1e-12);
+    CHECK_NEAR(shifted.linear->msError * shifted.fit.dof, shifted.fit.sse, 1e-12);
+    CHECK_NEAR(shifted.linear->ssPureError, original.linear->ssPureError, 1e-12);
+    CHECK_NEAR(shifted.r2, original.r2, 1e-12);
+    const auto shiftedReport = format_report(shifted, {}, {});
+    CHECK(shiftedReport.find("-999999999999") != std::string::npos);
+    CHECK(shiftedReport.find("-999999999989") != std::string::npos);
+    const auto horizontal = must_analyse(request(ModelId::Linear, {{1, 2}, {2, 2}, {3, 2}}));
+    CHECK(format_report(horizontal, {}, {}).find("Slope: 0") != std::string::npos);
+    CHECK(!horizontal.predict_x(2));
+    CHECK_NEAR(shifted.predict(1e8), original.predict(0) - 1e12, 0.0002);
+    CHECK_NEAR(shifted.predict_x(-1e12 + 1).value(), 1e8 + original.predict_x(1).value() / 1024, 1e-7);
+    for (size_t i = 0; i < original.resid.size(); ++i) CHECK_NEAR(shifted.resid[i], original.resid[i], 1e-12);
+    CHECK(!analyse(request(ModelId::Linear, {{-1e300, 1}, {0, 2}, {1e300, 3}})).analysis);
+    // The sums are finite, but the uncertainty on this scale overflows.
+    CHECK(!analyse(request(ModelId::Linear, {{0, 1e100}, {1e-150, 0}, {2e-150, 1e100}})).analysis);
+}
+
+TEST_CASE(compare_eligibility, "comparison: no weights for insufficient data or unfinished fits") {
+    auto req = request(ModelId::MichaelisMenten, {{1, 1}, {2, 3}, {3, 6}, {4, 7}});
+    using Ranking = EquationComparison::Ranking;
+    CHECK(compare_equations(req).ranking() == Ranking::Insufficient);
+    for (const auto& row : compare_equations(req).rows) {
+        CHECK(std::isnan(row.deltaAicc) && std::isnan(row.akaikeWeight));
+    }
+    req.data.push_back({5, 8});  // only Michaelis-Menten has enough points for AICc
+    CHECK(compare_equations(req).ranking() == Ranking::Insufficient);
+    for (const auto& row : compare_equations(req).rows)
+        CHECK(std::isnan(row.deltaAicc) && std::isnan(row.akaikeWeight));
+    req.data = {{0.5, 1.6583}, {1, 2.7949}, {1.5, 3.5981}, {2, 4.4805}, {3, 5.5706},
+                {4, 5.8148}, {6, 6.8661}, {8, 7.6587}, {12, 8.4348}, {16, 8.8326}};
+    auto comparison = compare_equations(req);
+    CHECK(comparison.ranking() == Ranking::Clear);
+    comparison.rows[1].deltaAicc = 0.0;
+    CHECK(comparison.ranking() == Ranking::Unclear);
+    comparison.rows[1].deltaAicc = 1.999;
+    CHECK(comparison.ranking() == Ranking::Unclear);
+    req.maxIterations = 1;
+    CHECK(compare_equations(req).ranking() == Ranking::Insufficient);
+    for (const auto& row : compare_equations(req).rows) {
+        CHECK(std::isnan(row.deltaAicc) && std::isnan(row.akaikeWeight));
+        CHECK(row.tests.empty());
+    }
+}
+
 namespace {
 
 std::vector<Point> points_of(const reference::Case& c) {
@@ -151,6 +220,24 @@ TEST_CASE(v4_weights, "version 4: weights for the points") {
     CHECK(std::string(weighting_name(Weighting::ReplicateSd)) == "1/SD^2");
 }
 
+TEST_CASE(v4_triplicates, "weights: zero scatter is independent of the decimal representation") {
+    std::string why;
+    for (double y : {3.0, 3.10, 3.14}) {
+        std::vector<Point> d{{1, y}, {1, y}, {1, y}, {2, 4.6}, {2, 4.8}, {2, 4.7}};
+        CHECK(point_weights(d, Weighting::ReplicateSd, &why).empty());
+        CHECK(why.find("identical") != std::string::npos);
+        d[1].y = std::nextafter(y, 4.0);
+        const auto w = point_weights(d, Weighting::ReplicateSd);
+        CHECK(w.size() == d.size());
+        for (double v : w) CHECK(std::isfinite(v) && v > 0);
+    }
+    CHECK(point_weights(std::vector<Point>{{1, 1e200}}, Weighting::InverseY2).empty());
+    CHECK(point_weights(std::vector<Point>{{1, 1e-200}}, Weighting::InverseY2).empty());
+    CHECK(point_weights(std::vector<Point>{{1, 1e200}, {2, 1e-200}}, Weighting::InverseY).empty());
+    const auto w = point_weights(std::vector<Point>{{1, 1e-308}, {2, 1e-308}}, Weighting::InverseY);
+    CHECK(w == std::vector<double>(2, 1.0));
+}
+
 TEST_CASE(v4_weighted_fits, "version 4: weighted fits match numpy's") {
     for (Weighting w : {Weighting::InverseY2, Weighting::InverseY, Weighting::ReplicateSd}) {
         const auto& c = reference_case(ModelId::MichaelisMenten, w);
@@ -241,6 +328,24 @@ TEST_CASE(v4_t_critical, "version 4: Student's t critical values") {
 
 // ---------------------------------------------------------------------------
 // kcat and activation parameters
+
+TEST_CASE(v4_derived_limits, "intervals: only quantities using a parameter at a bound lose their interval") {
+    auto req = request(ModelId::MichaelisMenten, puromycin());
+    req.enzyme = 0.5;
+    auto a = must_analyse(req);
+    a.request.params[0].max = a.fit.p[0];
+    const auto rows = a.derived_quantities();
+    CHECK(!rows[0].atBound && std::isfinite(rows[0].lo) && std::isfinite(rows[0].hi));
+    CHECK(rows[1].atBound && std::isnan(rows[1].lo) && std::isnan(rows[1].hi));
+    a = must_analyse(request(ModelId::Arrhenius, {{10, 0.1}, {15, 0.3}, {20, 0.4}, {25, 0.5}}));
+    a.request.enzyme = 1;
+    a.request.params[1].min = a.fit.p[1];
+    const auto ea = a.parameter_rows().back();
+    CHECK(ea.atBound && std::isnan(ea.hi));
+    const auto activation = a.derived_quantities();
+    CHECK(activation[0].atBound && activation[1].atBound && activation[3].atBound);
+    CHECK(!activation[2].atBound && std::isfinite(activation[2].hi));
+}
 
 TEST_CASE(v4_turnover, "version 4: kcat and kcat/Km from the enzyme's concentration") {
     auto req = request(ModelId::MichaelisMenten, puromycin());
@@ -356,10 +461,9 @@ TEST_CASE(v4_project, "version 4: saved analyses keep the new settings, and say 
     back = parse_project(text);
     CHECK(back.project && back.project->model == ModelId::SubstrateInhibition);
     if (back.project) CHECK(back.project->params[1].fixed && back.project->params[1].value == 40.0);
-    // Values it doesn't know are left at their defaults.
+    // A malformed setting must not silently select the default fit.
     back = parse_project("Kinetics analysis\nweights = heavy\nenzyme = -1\nrate time = week\n");
-    CHECK(back.project && back.project->weighting == Weighting::None && back.project->enzyme == 0.0 &&
-          back.project->rateTime == TimeUnit::Minute);
+    CHECK(!back.project && back.error.starts_with("Line 2:"));
 }
 
 TEST_CASE(v4_reports, "version 4: reports add kcat once the enzyme's concentration is given") {
@@ -423,7 +527,7 @@ TEST_CASE(v4_project_levels, "version 4: saved analyses keep each run's second c
     CHECK(q.levelName == "[I]");
     CHECK(q.runs.size() == 3 && q.runs[0].level == 0.0 && q.runs[1].level == 2.5 && !q.runs[2].level);
     CHECK(format_project(q) == text);
-    // A level that isn't a number is no level.
+    // A malformed level is distinct from an omitted level.
     const auto odd = parse_project("Kinetics analysis\nrun = A\nlevel = lots\n1, 2\n");
-    CHECK(odd.project && !odd.project->runs[0].level && odd.project->runs[0].points.size() == 1);
+    CHECK(!odd.project && odd.error.starts_with("Line 3:"));
 }

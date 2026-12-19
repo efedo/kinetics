@@ -19,6 +19,8 @@ struct ParamSetting {
     double value = 0.0;  // fixed value, or the manual initial estimate
     double min = 0.0;    // bounds on a free parameter (std::clamp: min must not exceed max);
     double max = 0.0;    // a fixed value is not clamped
+    bool meanAtZero = false;  // fixed v0 or A0: use the mean response at X = 0 when available
+    bool operator==(const ParamSetting&) const = default;
 };
 
 // The model's default bounds, all free except tight binding's [E]t; h starts
@@ -92,5 +94,12 @@ struct FitResult {
 FitResult fit_nonlinear(ModelId model, const std::vector<Point>& data,
                         const std::vector<double>& start,
                         const std::vector<ParamSetting>& settings, const SolverOptions& options);
+
+// The statistics fit_nonlinear gives at its solution (sse, sd, stdDev, cov,
+// n, nFree and dof), at p instead: for an intermediate estimate, such as one
+// in a fit's history. `fixed` marks the fixed parameters (missing entries
+// are free); options give the weights and z.
+FitResult fit_statistics(ModelId model, const std::vector<Point>& data, const std::vector<double>& p,
+                         const std::vector<bool>& fixed, const SolverOptions& options);
 
 }  // namespace kin

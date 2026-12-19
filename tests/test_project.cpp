@@ -71,21 +71,56 @@ TEST_CASE(project_defaults_and_errors, "project: missing settings, other paramet
     const auto bare = parse_project("\xEF\xBB\xBFKinetics analysis\r\n");
     CHECK(bare.project && bare.project->model == ModelId::MichaelisMenten && bare.project->runs.size() == 1 &&
           bare.project->runs[0].points.empty());
-    // Parameters of another equation are replaced by this one's defaults.
+    // A supplied parameter list belongs to this equation.
     const auto other = parse_project("Kinetics analysis\nequation = a\nparameter = h; fixed = 1; value = 2\n");
-    CHECK(other.project && other.project->params.size() == 2 && !other.project->params[0].fixed &&
-          !other.project->params[1].fixed);
+    CHECK(!other.project && other.error.find("Line 3") != std::string::npos);
     CHECK(parse_project("x,y\n1,2\n").error ==
           "Not a Kinetics analysis file: it should start with the line 'Kinetics analysis'.");
-    CHECK(parse_project("Kinetics analysis\nequation = z\n").error == "Unknown equation 'z' (line 2).");
+    CHECK(parse_project("Kinetics analysis\nequation = z\n").error == "Line 2: unknown equation 'z'.");
     CHECK(parse_project("Kinetics analysis\nformat = 3\n").error ==
-          "This analysis was saved by a newer version of Kinetics (format 3).");
+          "Line 2: this analysis was saved by a newer version of Kinetics (format 3).");
     CHECK(parse_project("Kinetics analysis\nrun = A\n1, 2\none, two\n").error ==
           "Line 4 is not a point (x, y): 'one, two'.");
     // Unknown settings and points before any run are ignored.
     const auto loose = parse_project("Kinetics analysis\ncolour = blue\n1, 2\nrun = A\n3, 4\n");
     CHECK(loose.project && loose.project->runs.size() == 1 &&
           same_points(loose.project->runs[0].points, {{3, 4}}));
+}
+
+TEST_CASE(project_invalid_settings, "project: malformed settings stop loading at their physical line") {
+    CHECK(has_project_signature("\xEF\xBB\xBF \r\n Kinetics analysis \r\nformat = 3"));
+    CHECK(has_project_signature("Kinetics analysis"));
+    CHECK(!has_project_signature("Kinetics analysis,Run A\n1,2\n"));
+    for (const auto* setting : {"equation = abc", "format = 2.5", "format = 0", "method = 3", "estimates = two",
+                                "iteration limit = -1", "iteration limit = 3.5", "weights = 1/y2", "enzyme = nan",
+                                "assay km = -1", "assay substrate = inf", "rate time = week", "parameter = Km",
+                                "parameter = Km; min = 10; max = 5", "parameter = Km; value = junk",
+                                "parameter = Km; fixed = 3", "parameter = Km; max = 7; max = 9",
+                                "parameter = Km; fixed = 0; fixed = 1", "parameter = Km; max = inf",
+                                "parameter = Km; min = 3?", "parameter = Km; mean at zero = 1",
+                                "parameter = Km; min", "parameter = Km; valu = 2"}) {
+        const auto result = parse_project(std::string("Kinetics analysis\n\n# note\n") + setting + "\nrun = R\n1,2\n");
+        CHECK(!result.project && result.error.starts_with("Line 4:"));
+    }
+    for (const auto* setting : {"level = ???", "fitted = 2", "method = 2", "weights = none", "nan, 3", "2, inf",
+                                "assay substrate = 5", "x unit = mM", "parameter = Km"}) {
+        const auto result = parse_project(std::string("Kinetics analysis\nrun = R\n") + setting);
+        CHECK(!result.project && result.error.starts_with("Line 3"));
+    }
+    const auto slope = parse_project("Kinetics analysis\nequation = k\nparameter = Intercept\nparameter = Slope; fixed = 1");
+    CHECK(!slope.project && slope.error.starts_with("Line 4:"));
+    const auto oldActivity = parse_project("Kinetics analysis\nformat = 2\nequation = w\nparameter = kinact\n"
+                                           "parameter = KI\nparameter = A0; fixed = 1; value = 95\n");
+    CHECK(oldActivity.project && oldActivity.project->params[2].value == 95 &&
+          !oldActivity.project->params[2].meanAtZero);
+    const auto legacy = parse_project("Kinetics analysis\nequation = g\nparameter = I50\nparameter = v0; fixed = 1");
+    CHECK(legacy.project && legacy.project->params[1].meanAtZero);
+    if (!legacy.project) return;
+    auto current = *legacy.project;
+    current.params[1].meanAtZero = false;
+    current.rateTime = TimeUnit::Hour;
+    const auto back = parse_project(format_project(current));
+    CHECK(back.project && !back.project->params[1].meanAtZero && back.project->rateTime == TimeUnit::Hour);
 }
 
 TEST_CASE(run_table_round_trip, "import: runs saved as a spreadsheet read back, replicates and gaps included") {

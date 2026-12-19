@@ -24,6 +24,17 @@ namespace classic {
 // A coordinate from the core as v3.51 held it: a float, 1e10 where undefined.
 float plot_value(double v);
 
+// Translate tightly spaced measurements before the VGA plot converts them
+// to float. An offset axis is labelled with its reference value.
+struct LinearPlotData {
+    explicit LinearPlotData(const kin::Analysis& fit);
+    float fitted_y(float plottedX) const;
+
+    const kin::Analysis& analysis;
+    double xOffset, yOffset;
+    std::vector<float> x, y;  // 1-based
+};
+
 inline constexpr int LINEAR_PLOT = 0;
 inline constexpr int NON_LINEAR_PLOT = 1;
 
@@ -62,7 +73,6 @@ class plot {
     void draw_axes();
     void draw_curve(const std::vector<float>& x_line, const std::vector<float>& y_line);
     void draw_straight_line(float x1, float y1, float x2, float y2);
-    void get_linear_min_max_line(float slope, float intercept);
     static float MAX(float a, float b) { return (a > b ? a : b); }
     static float MIN(float a, float b) { return (a > b ? b : a); }
     void get_min_max_plot();
@@ -86,8 +96,7 @@ class plot {
 public:
     // Each plot loops until ESC: SPACE changes the display mode, and every
     // key redraws.
-    // x[1..num], y[1..num]: the data; the line is intercept + slope*x.
-    Task<void> linear_plot(const float* x, const float* y, int num, float intercept, float slope);
+    Task<void> linear_plot(const kin::Analysis& a);
     // pt is the plot type (P_NORMAL ... P_ARRHENIUS); xl and yl are the axis
     // labels (UTF-8); origin, txal and tyal the starting display mode.
     Task<void> non_linear_plot(const kin::Analysis& a, int pt, const char* xl, const char* yl, int origin, int txal,

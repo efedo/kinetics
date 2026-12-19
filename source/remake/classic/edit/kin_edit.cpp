@@ -4,9 +4,6 @@
 // original's behaviour is kept on purpose although it looks odd.
 
 #include <algorithm>
-#include <charconv>
-#include <cstdlib>
-#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -66,7 +63,7 @@ void bounds_from_session() {
     }
 }
 
-using Pairs = std::vector<std::pair<float, float>>;
+using Pairs = std::vector<std::pair<double, double>>;
 
 // The first n (X, Y) pairs of the grid.
 Pairs grid_pairs(int n) {
@@ -75,10 +72,10 @@ Pairs grid_pairs(int n) {
     return out;
 }
 
-// The session's table as the grid's floats (all of it, even past MAX_VALUES).
+// The session's complete pairs (all of it, even past MAX_VALUES).
 Pairs session_pairs() {
     Pairs out;
-    for (const auto& pt : session().table()) out.emplace_back(static_cast<float>(pt.x), static_cast<float>(pt.y));
+    for (const auto& pt : session().table()) out.emplace_back(pt.x, pt.y);
     return out;
 }
 
@@ -93,30 +90,6 @@ std::string imported_source(bool edited) {
     if (import.type == MPA) s = "Dataset #" + std::to_string(FILENUM) + " of " + import.name + " (velocities)";
     if (edited) s += " (edited)";
     return s;
-}
-
-// store_data() with the grid's floats turned back into the numbers they
-// stand for. store_data() widens them as they are, so 0.1 typed here would
-// reach the modern table as 0.1000000015 and every untouched value would
-// change too. Here a value keeps the session's own number when that rounds
-// to the same float, and otherwise becomes the shortest decimal that does.
-void store_grid_data(const std::string& source, std::optional<int> run) {
-    // X and Y share one map: it only maps a float to the double it came from.
-    std::map<float, double> known;
-    for (const auto& pt : session().table()) {
-        known.emplace(static_cast<float>(pt.x), pt.x);
-        known.emplace(static_cast<float>(pt.y), pt.y);
-    }
-    const auto widen = [&known](float f) {
-        if (const auto it = known.find(f); it != known.end()) return it->second;
-        char buf[32] = {};
-        if (std::to_chars(buf, buf + sizeof buf - 1, f).ec != std::errc()) return static_cast<double>(f);
-        return std::strtod(buf, nullptr);
-    };
-    std::vector<kin::Point> pts;
-    for (int i = 1; i <= num_vals; ++i) pts.push_back({widen(val[1][i]), widen(val[2][i])});
-    session().set_table(pts, source, run);
-    DATA_ENTERED = num_vals > 0 ? YES : NO;
 }
 
 // ---- equation menu ------------------------------------------------------------------
@@ -353,7 +326,7 @@ Task<int> edit_data(int& ch, int what) {
     // The grid as opened, to tell whether an imported run was edited.
     const Pairs before = sorted(grid_pairs(num_per_column[1]));
     // Columns 1 and 2 are X and Y; val[0] is unused (1-based, as in v3.51).
-    float* const columns[3] = {val[0], val[1], val[2]};
+    double* const columns[3] = {val[0], val[1], val[2]};
     for (;;) {
         // v3.51: an Alt key that is not a menu key comes back here, and with
         // data already entered the KEEP/START window is shown again.
@@ -373,8 +346,8 @@ Task<int> edit_data(int& ch, int what) {
     // so that looking at the data leaves the session's results current.
     const Pairs after = grid_pairs(num_vals);
     if (sorted(after) != sorted(session_pairs())) {
-        if (what == 3) store_grid_data(imported_source(sorted(after) != before), FILENUM);
-        else store_grid_data("Entered by hand", std::nullopt);
+        if (what == 3) store_data(imported_source(sorted(after) != before), FILENUM);
+        else store_data("Entered by hand", std::nullopt, TableChange::EditPairs);
     }
 
     if (is_altkey(ch)) co_return -1;

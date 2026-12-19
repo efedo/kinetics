@@ -60,8 +60,10 @@ if(KINETICS_BUILD_APP)
     # It is a port of C-style code (strcpy, sprintf into fixed buffers).
     set_source_files_properties(${KINETICS_CLASSIC_SOURCES} PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
 
-    add_executable(kinetics WIN32
-        source/remake/app/main.cpp
+    # Share both interfaces with the windowless workflow tests.
+    add_library(kinetics_app STATIC
+        source/remake/app/classic_session.cpp
+        ${KINETICS_CLASSIC_SOURCES}
         source/remake/app/app.cpp
         source/remake/app/ui_data.cpp
         source/remake/app/ui_results.cpp
@@ -72,17 +74,24 @@ if(KINETICS_BUILD_APP)
         source/remake/app/help_text.cpp
         source/remake/app/platform.cpp
         source/remake/app/theme.cpp
-        source/remake/app/classic_session.cpp
-        ${KINETICS_CLASSIC_SOURCES}
     )
-    target_link_libraries(kinetics PRIVATE kinetics_core kinetics_imgui)
+    target_link_libraries(kinetics_app PUBLIC kinetics_core kinetics_imgui)
+    target_compile_options(kinetics_app PRIVATE ${KINETICS_WARNINGS})
+    if(WIN32)
+        target_link_libraries(kinetics_app PRIVATE dwmapi)
+    endif()
+    add_executable(kinetics WIN32 source/remake/app/main.cpp)
+    target_link_libraries(kinetics PRIVATE kinetics_app)
     target_compile_options(kinetics PRIVATE ${KINETICS_WARNINGS})
 
     if(EMSCRIPTEN)
-        # Browser build: index.html + index.js + index.wasm, with the example
+        # Browser build: index.html, index.js, index.wasm and editor.js, with example
         # data and the fonts embedded in the module's virtual file system.
+        target_sources(kinetics PRIVATE source/remake/app/web_editor.cpp)
+        configure_file(web/editor.js editor.js COPYONLY)
         set_target_properties(kinetics PROPERTIES OUTPUT_NAME "index" SUFFIX ".html")
         target_link_options(kinetics PRIVATE
+            "-lembind"
             "--shell-file=${CMAKE_SOURCE_DIR}/web/shell.html"
             "--embed-file=${CMAKE_SOURCE_DIR}/examples@/examples"
             "--embed-file=${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf@/fonts/Roboto-Medium.ttf"
@@ -97,7 +106,6 @@ if(KINETICS_BUILD_APP)
         set_target_properties(kinetics PROPERTIES OUTPUT_NAME "Kinetics")
         if(WIN32)
             target_sources(kinetics PRIVATE source/remake/app/kinetics.rc)  # the program icon
-            target_link_libraries(kinetics PRIVATE dwmapi)  # the title bar in the app's theme
         endif()
         # Example data next to the executable, for File > Open example,
         # copied each time the program is linked.
@@ -135,6 +143,17 @@ if(KINETICS_BUILD_TESTS)
         target_link_options(kinetics_tests PRIVATE "-sNODERAWFS=1" "-sENVIRONMENT=node")
     endif()
     add_test(NAME kinetics_core COMMAND kinetics_tests)
+    if(KINETICS_BUILD_APP AND NOT EMSCRIPTEN)
+        add_executable(kinetics_app_tests tests/main.cpp tests/app/test_workflows.cpp)
+        target_link_libraries(kinetics_app_tests PRIVATE kinetics_app)
+        target_compile_options(kinetics_app_tests PRIVATE ${KINETICS_WARNINGS})
+        target_include_directories(kinetics_app_tests PRIVATE tests)
+        target_compile_definitions(kinetics_app_tests PRIVATE KINETICS_EXAMPLES_DIR="${CMAKE_SOURCE_DIR}/examples")
+        add_test(NAME kinetics_app COMMAND kinetics_app_tests)
+        add_test(NAME kinetics_batch COMMAND ${CMAKE_COMMAND}
+            "-Dprogram=$<TARGET_FILE:kinetics>" "-Dexamples=${CMAKE_SOURCE_DIR}/examples"
+            -P "${CMAKE_SOURCE_DIR}/tests/app/batch.cmake")
+    endif()
 endif()
 
 # ---------------------------------------------------------------------------

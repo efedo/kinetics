@@ -1,8 +1,11 @@
 // Port of KINETICS.CPP: the title screen, the main menu loop and the Alt-key
 // dispatcher, the header and message lines, error boxes, and sorting.
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <utility>
+#include <vector>
 
 #include "classic/kinetics.hpp"
 
@@ -226,33 +229,17 @@ Task<void> print_error(const char* s) {
     scr.restore_previous_screen();
 }
 
-// Sorting routine for xy data pairs (a Shell sort, as in v3.51): by x, then
-// y, in val[1..2][1..num_vals]; then Y_min and Y_max.
+// Sorts the xy data pairs in val[1..2][1..num_vals] by x, then y, the order
+// of v3.51's Shell sort (and kin::clean_data's). The values are finite: the
+// grid, the imports and the session's table hold no others. v3.51 also set
+// Y_min and Y_max here; the data's range is now the result's.
 void sort() {
-    if (num_vals < 1) return;
-    int gap = num_vals / 2;
-    do {
-        int flag;
-        do {
-            flag = 1;
-            for (int i = 1; i <= num_vals - gap; i++) {
-                if ((val[1][i] > val[1][i + gap]) || ((val[1][i] == val[1][i + gap]) && (val[2][i] > val[2][i + gap]))) {
-                    flag = 0;
-                    const float tempx = val[1][i], tempy = val[2][i];
-                    val[1][i] = val[1][i + gap];
-                    val[2][i] = val[2][i + gap];
-                    val[1][i + gap] = tempx;
-                    val[2][i + gap] = tempy;
-                }
-            }
-        } while (flag == 0);
-        gap = gap / 2;
-    } while (gap > 0);
-
-    Y_max = Y_min = val[2][1];
-    for (int i = 2; i <= num_vals; i++) {
-        if (val[2][i] > Y_max) Y_max = val[2][i];
-        if (val[2][i] < Y_min) Y_min = val[2][i];
+    std::vector<std::pair<double, double>> pairs;
+    for (int i = 1; i <= num_vals; i++) pairs.emplace_back(val[1][i], val[2][i]);
+    std::sort(pairs.begin(), pairs.end());
+    for (int i = 1; i <= num_vals; i++) {
+        val[1][i] = pairs[static_cast<size_t>(i - 1)].first;
+        val[2][i] = pairs[static_cast<size_t>(i - 1)].second;
     }
 }
 

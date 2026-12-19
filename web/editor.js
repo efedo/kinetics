@@ -1,0 +1,147 @@
+// SDL's fill-document window hides earlier body children. Add the HTML
+// controls after SDL has attached the canvas. All analysis stays in App.
+Module.installTableView = function (models) {
+  const byId = id => document.getElementById(id);
+  document.body.append(byId("sheet-template").content.cloneNode(true));
+  const entry = byId("table-view"), dialog = byId("sheet");
+  // SDL normally consumes Tab. Let it keep Tab within the grid and offer
+  // a first keyboard stop on the native form before entering the canvas.
+  let firstTab = true;
+  Module.canvas.addEventListener("pointerdown", () => { firstTab = false; });
+  Module.canvas.addEventListener("keydown", e => {
+    if (entry.hidden) return;
+    if ((firstTab && e.key === "Tab") || (e.altKey && e.shiftKey && e.code === "KeyT")) {
+      e.preventDefault();
+      e.stopPropagation();
+      entry.focus();
+    }
+    firstTab = false;
+  });
+  const data = byId("pairs"), equation = byId("equation");
+  const fit = byId("fit-sheet"), copy = byId("copy-sheet"), report = byId("write-sheet");
+  const results = byId("sheet-results"), back = byId("close-sheet"), saveCSV = byId("export-sheet");
+  const announce = text => { byId("sheet-status").textContent = text; };
+  for (const m of models) equation.add(new Option(m.name, m.letter));
+  let original, current, allowFew = false;
+
+  function table(id, columns, rows) {
+    const t = byId(id);
+    t.replaceChildren(t.caption);
+    const header = t.createTHead().insertRow();
+    for (const column of columns) {
+      const th = document.createElement("th");
+      th.scope = "col";
+      th.textContent = column;
+      header.append(th);
+    }
+    const body = t.createTBody();
+    for (const values of rows) {
+      const tr = body.insertRow();
+      values.forEach((value, i) => {
+        const cell = document.createElement(i ? "td" : "th");
+        if (!i) cell.scope = "row";
+        cell.textContent = value;
+        tr.append(cell);
+      });
+    }
+  }
+
+  // Jump to the last (interval or residual) column with End on a phone.
+  for (const region of dialog.querySelectorAll(".scroll")) {
+    region.addEventListener("keydown", e => {
+      if (e.ctrlKey || e.altKey || e.shiftKey || region.scrollWidth <= region.clientWidth) return;
+      if (e.key !== "Home" && e.key !== "End") return;
+      e.preventDefault();
+      region.scrollLeft = e.key === "Home" ? 0 : region.scrollWidth;
+    });
+  }
+
+  function render(sheet) {
+    current = sheet;
+    allowFew = !!sheet.few;
+    fit.textContent = allowFew ? "Fit anyway" : "Fit";
+    const model = models[equation.selectedIndex];
+    byId("axes").textContent = "Columns for " + model.name + " are " + model.axes;
+    back.textContent = Module.tableDraft ? "Discard edits and return" : "Return to graph";
+    copy.disabled = saveCSV.disabled = results.hidden = !sheet.tsv;
+    report.disabled = !sheet.tsv || !!sheet.reportProblem;
+    if (!sheet.tsv) {
+      announce(sheet.message || "Enter data and choose Fit.");
+      return;
+    }
+    const verdict = byId("verdict");
+    verdict.replaceChildren();
+    for (const line of sheet.verdict) {
+      const li = document.createElement("li");
+      li.textContent = line;
+      verdict.append(li);
+    }
+    table("parameters", ["Parameter", "Value", "SD", "Unit", "95% interval"], sheet.parameters);
+    table("observations", sheet.headings, sheet.points);
+    announce([sheet.summary, sheet.verdict[0], sheet.reportProblem, sheet.unsaved ? "Unsaved analysis." : ""]
+      .filter(Boolean).join(" "));
+  }
+
+  function load(sheet) {
+    original = sheet;
+    Module.tableDraft = false;
+    byId("sheet-run").textContent = sheet.run;
+    data.value = sheet.data;
+    equation.value = sheet.model;
+    render(sheet);
+  }
+
+  function edit() {
+    Module.tableDraft = data.value !== original.data || equation.value !== original.model;
+    render(Module.tableDraft ? {message: "Data or equation changed. Fit to update results."} : original);
+  }
+  data.addEventListener("input", edit);
+  equation.addEventListener("change", edit);
+  dialog.querySelector("form").addEventListener("submit", e => {
+    e.preventDefault();
+    const sheet = Module.fitSheet(data.value, equation.value, allowFew);
+    if (sheet.tsv || sheet.applied) load(sheet);
+    else render(sheet);
+  });
+
+  copy.onclick = async () => {
+    const sheet = current;
+    try {
+      await navigator.clipboard.writeText(sheet.tsv);
+      if (current === sheet) announce("Results copied to the clipboard.");
+    } catch {
+      announce("Could not copy results. Select the table text to copy it, or choose Write report.");
+    }
+  };
+  report.onclick = () => announce(Module.writeSheetReport());
+  saveCSV.onclick = () => announce(Module.exportSheetResults());
+  entry.onclick = () => {
+    Module.cancelTablePaste();
+    dialog.showModal();
+    load(Module.readSheet());
+    dialog.scrollTop = 0;
+    data.focus();
+  };
+  back.onclick = () => dialog.close();
+  dialog.oncancel = e => {
+    if (Module.tableDraft) {
+      e.preventDefault();
+      announce("Choose Fit to use your edits or Discard edits and return to leave them out.");
+    }
+  };
+  dialog.onclose = () => {
+    Module.tableDraft = false;
+    firstTab = true;
+    Module.canvas.focus();
+  };
+  // Keep native typing, paste, keyboard navigation and scrolling out of SDL.
+  for (const element of [dialog, entry]) {
+    for (const name of ["keydown", "keypress", "wheel", "paste"])
+      element.addEventListener(name, e => e.stopPropagation());
+    // The shortcut started in SDL. Release its modifiers there too or
+    // scrolling the canvas afterwards can be interpreted as Shift+wheel.
+    element.addEventListener("keyup", e => {
+      if (!["Alt", "Shift", "Control", "Meta"].includes(e.key)) e.stopPropagation();
+    });
+  }
+};

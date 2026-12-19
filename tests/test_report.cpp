@@ -11,6 +11,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <sstream>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -249,6 +250,27 @@ TEST_CASE(report_today, "report: today_string is a consistent 'Weekday, Month D,
 
 // ---------------------------------------------------------------------------
 // SHORT
+
+TEST_CASE(report_compatible, "report: appends require matching columns, units and complete lines") {
+    const auto a = make_mm();
+    auto ctx = context(1, 1);
+    for (auto format : {ReportFormat::Short, ReportFormat::Medium, ReportFormat::Long}) {
+        const auto opt = options(format, ReportLayout::Csv);
+        auto text = format_report(a, opt, ctx);
+        text.insert(text.find('\n'), "\r");
+        std::istringstream file("\xEF\xBB\xBF" + text);
+        CHECK(compatible_report(file, a, opt, ctx));
+        text.erase(text.find_last_not_of('\n') + 1);
+        std::istringstream partial(text);
+        CHECK(!compatible_report(partial, a, opt, ctx));
+        if (format == ReportFormat::Long) continue;
+        auto changed = ctx;
+        changed.xUnit = "mM";
+        CHECK(!compatible_report(file, a, opt, changed));
+        CHECK(!compatible_report(file, a, options(format, ReportLayout::Text), ctx));
+        CHECK(!compatible_report(file, a, options(ReportFormat::Long, ReportLayout::Csv), ctx));
+    }
+}
 
 TEST_CASE(report_short_csv, "report: SHORT comma-separated, with headings and numbering") {
     const auto a = make_mm();

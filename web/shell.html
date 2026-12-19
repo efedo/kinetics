@@ -41,11 +41,74 @@
   #status { position: fixed; inset: 0; display: flex; flex-direction: column; gap: 0.5rem;
             align-items: center; justify-content: center; text-align: center; padding: 1rem; }
   canvas { display: block; outline: none; }
+  #table-view, #sheet button, #sheet select, #sheet textarea {
+    font: inherit; padding: .55em .8em; border: 1px solid currentColor; border-radius: .4em;
+  }
+  #table-view { position: fixed; top: 2px; right: 6px; font-size: 14px;
+                padding: 3px 9px; background: var(--bg); color: var(--fg); cursor: pointer; }
+  #sheet { box-sizing: border-box; max-width: min(62rem, 97vw); width: 100%; max-height: 94vh;
+           background: var(--bg); color: var(--fg); padding: clamp(.75rem, 3vw, 2rem); line-height: 1.5;
+           border: 1px solid currentColor; border-radius: .7rem; overflow: auto; }
+  #sheet::backdrop { background: rgb(0 0 0 / 65%); }
+  #sheet h1 { margin: 0; font-size: 1.35rem; }
+  #sheet h2, #sheet caption { margin: 1rem 0 .4rem; font-size: 1.08rem; font-weight: bold; text-align: left; }
+  #sheet p { margin: .5rem 0; }
+  #sheet textarea { width: 100%; box-sizing: border-box; font-family: monospace; }
+  #sheet label { display: block; font-weight: bold; }
+  #sheet select { max-width: 100%; }
+  #sheet .actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .7rem; align-items: end; }
+  #sheet .actions div { min-width: 0; }
+  #sheet button:enabled { cursor: pointer; }
+  #sheet button[type=submit] { background: #2454bd; border-color: #719eff; color: white; font-weight: bold; }
+  #sheet [role=status] { margin: .8rem 0; font-weight: 600; }
+  #sheet .scroll { overflow: auto; }
+  #sheet td { white-space: nowrap; }
+  #sheet th:first-child { position: sticky; left: 0; background: var(--bg); min-width: 5rem; }
+  #sheet table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  #sheet th, #sheet td { padding: .5rem; text-align: left; border-bottom: 1px solid #858b96;
+                         overflow-wrap: anywhere; }
+  #sheet :focus-visible, #table-view:focus-visible { outline: 3px solid #679afa; outline-offset: -3px; }
+  @media (max-width: 360px) {
+    #table-view { font-size: 12px; right: 2px; padding-inline: 4px; }
+  }
 </style>
 </head>
 <body>
 <div id="status"><span id="status-text">Loading Kinetics&hellip;</span></div>
-<canvas id="canvas" tabindex="-1" oncontextmenu="event.preventDefault()"></canvas>
+<canvas id="canvas" tabindex="-1" aria-label="Kinetics graph and visual editor. Use Table view for text controls." oncontextmenu="event.preventDefault()"></canvas>
+<template id="sheet-template">
+  <button id="table-view" type="button" aria-haspopup="dialog" aria-controls="sheet" aria-keyshortcuts="Alt+Shift+T" title="Table view (Alt+Shift+T)">Table view</button>
+  <dialog id="sheet" aria-labelledby="sheet-title">
+    <h1 id="sheet-title">Kinetics table view</h1>
+    <p id="sheet-run"></p>
+    <form>
+      <label for="pairs">Data pairs</label>
+      <p id="pairs-hint">Paste two columns separated by commas or tabs, one pair per line. Fit updates this run in the graph too.</p>
+      <textarea id="pairs" rows="6" wrap="off" spellcheck="false" autofocus aria-describedby="pairs-hint axes"></textarea>
+      <div class="actions">
+        <div><label for="equation">Equation</label><select id="equation" aria-describedby="axes"></select></div>
+        <button type="submit" id="fit-sheet">Fit</button>
+        <button type="button" id="copy-sheet" disabled>Copy results</button>
+        <button type="button" id="write-sheet" disabled>Write report</button>
+        <button type="button" id="export-sheet" disabled>Export CSV</button>
+        <button type="button" id="close-sheet">Return to graph</button>
+      </div>
+      <p id="axes"></p>
+    </form>
+    <div id="sheet-status" role="status" aria-atomic="true"></div>
+    <div id="sheet-results" hidden>
+      <h2>Fit verdict</h2>
+      <ul id="verdict"></ul>
+      <div class="scroll" tabindex="0" role="region" aria-label="Estimates and intervals">
+        <table id="parameters"><caption>Parameter estimates</caption></table>
+      </div>
+      <div class="scroll" tabindex="0" role="region" aria-label="Observations and fitted values">
+        <table id="observations"><caption>Plot data</caption></table>
+      </div>
+    </div>
+    <p>Copy results and Export CSV keep the selected fit’s full precision and intervals. Write report downloads the fitted runs, including reports appended since this page opened. Reloading starts a new report file.</p>
+  </dialog>
+</template>
 <script>
   var statusText = document.getElementById('status-text');
   // URL parameters become command-line options, e.g.
@@ -79,6 +142,7 @@
     statusText.textContent = 'Kinetics could not start; see the browser console for details.';
   });
 </script>
+<script src="editor.js?v=@BUILD_ID@"></script>
 <!-- Emscripten replaces this with the script tag that loads index.js. -->
 {{{ SCRIPT }}}
 </body>
