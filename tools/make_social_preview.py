@@ -107,18 +107,31 @@ def card(img, picture, x, y, width, radius=14):
     return h
 
 
-def pill(d, x, y, text, f, check=False):
-    """A rounded label; returns its width. check adds a tick in a teal disc."""
-    pad, hgt = 18, 44
-    lead = 30 if check else 0
+def wasm_mark(d, x, y, s):
+    """WebAssembly's mark, s pixels square at (x, y): a purple square with a
+    notch in the top edge and "WA" in white."""
+    d.rounded_rectangle([x, y, x + s, y + s], s // 8, fill=(101, 79, 240, 255))
+    r = s * 0.2
+    d.ellipse([x + s / 2 - r, y - r, x + s / 2 + r, y + r], fill=(0, 0, 0, 0))
+    d.text((x + s / 2, y + s * 0.92), "WA", font=font(True, round(s * 0.42)), fill=(255, 255, 255, 255), anchor="ms")
+
+
+def pill(d, x, y, text, f, mark=None):
+    """A rounded label; returns its width. mark(d, x, y, size) draws an icon
+    before the text."""
+    pad, hgt, size = 18, 44, 22
+    lead = size + 10 if mark else 0
     w = round(d.textlength(text, font=f)) + 2 * pad + lead
     d.rounded_rectangle([x, y, x + w, y + hgt], hgt // 2, fill=(255, 255, 255, 16), outline=TEAL + (110,), width=2)
-    if check:
-        cx, cy = x + pad + 10, y + hgt // 2
-        d.ellipse([cx - 11, cy - 11, cx + 11, cy + 11], fill=(13, 148, 136, 255))
-        d.line([(cx - 5, cy), (cx - 1, cy + 4), (cx + 6, cy - 5)], fill=(255, 255, 255, 255), width=3)
+    if mark:
+        mark(d, x + pad, y + (hgt - size) // 2, size)
     d.text((x + pad + lead, y + hgt // 2), text, font=f, fill=TEXT, anchor="lm")
     return w
+
+
+# What the 24 equations cover (core/models.cpp), under the labels.
+MODELS = ["Michaelis–Menten, Hill, 8 inhibition and 3 activation",
+          "models, two substrates, progress curves, pH, Arrhenius"]
 
 
 def fitting_font(lines, bold, size, width):
@@ -132,6 +145,11 @@ def fitting_font(lines, bold, size, width):
 def compose(shots):
     img = background()
 
+    # Text and labels go on a layer of their own: drawn straight onto the
+    # picture, translucent colours would replace what is under them.
+    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    d = ImageDraw.Draw(layer)
+
     # Right: a fit to four runs, with its estimates over the corner.
     def crop(spec):
         name, box = spec
@@ -140,24 +158,21 @@ def compose(shots):
     card(img, crop(PLOT_CROP), 640, SAFE_TOP + 4, 600)
     card(img, crop(TABLE_CROP), 616, SAFE_TOP + 236, 340)  # covering the residual strip's label
 
-    # Text and labels go on a layer of their own: drawn straight onto the
-    # picture, translucent colours would replace what is under them.
-    layer = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    d = ImageDraw.Draw(layer)
-
-    # Left, inside the band: the icon and name, what it does, and that it
-    # needs nothing installed.
-    img.alpha_composite(raster(96), (64, SAFE_TOP + 10))
-    d.text((180, SAFE_TOP + 58), "Kinetics", font=font(True, 88), fill=TEXT, anchor="lm")
+    # Left, inside the band: the icon and name, what it does, that it needs
+    # nothing installed, and what it fits.
+    img.alpha_composite(raster(88), (64, SAFE_TOP + 4))
+    d.text((170, SAFE_TOP + 48), "Kinetics", font=font(True, 84), fill=TEXT, anchor="lm")
     tagline = ["Fit enzyme kinetics data", "right in your browser."]
-    tag = fitting_font(tagline, True, 38, 540)
-    d.text((64, SAFE_TOP + 152), tagline[0], font=tag, fill=TEXT, anchor="ls")
-    d.text((64, SAFE_TOP + 198), tagline[1], font=tag, fill=TEXT, anchor="ls")
-    d.text((64, SAFE_TOP + 248), "Simple to use. Nothing to install.", font=font(True, 30), fill=TEAL, anchor="ls")
-    small = fitting_font(["24 equations 95% intervals Model comparison" + " " * 16], False, 21, 500)
+    tag = fitting_font(tagline, True, 36, 540)
+    d.text((64, SAFE_TOP + 138), tagline[0], font=tag, fill=TEXT, anchor="ls")
+    d.text((64, SAFE_TOP + 181), tagline[1], font=tag, fill=TEXT, anchor="ls")
+    d.text((64, SAFE_TOP + 226), "Simple to use. Nothing to install.", font=font(True, 28), fill=TEAL, anchor="ls")
     x = 64
-    for text in ["24 equations", "95% intervals", "Model comparison"]:
-        x += pill(d, x, SAFE_TOP + 276, text, small) + 12
+    for text, mark in [("24 models", None), ("Simple GUI", None), ("WebAssembly", wasm_mark)]:
+        x += pill(d, x, SAFE_TOP + 248, text, font(False, 21), mark) + 12
+    body = fitting_font(MODELS, False, 20, 540)
+    for i, line in enumerate(MODELS):
+        d.text((64, SAFE_TOP + 332 + 27 * i), line, font=body, fill=(203, 213, 225), anchor="ls")
     # Nothing is written outside the band: narrower cards crop less, and
     # would show it cut through.
     img.alpha_composite(layer)
