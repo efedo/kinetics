@@ -275,11 +275,13 @@ web/shell.html          the page that hosts the WebAssembly build
 
 ## AI assistance
 
-This re-implementation was built with substantial help from an AI model, **Claude Opus 5.5** by Anthropic, working in Claude Code. Eric Fedosejevs directed the work and made the decisions on scope, design and the interface. Claude read the original source and listed its defects; ported it to C++20 with SDL3, Dear ImGui and ImPlot, fixing them; built the modern and classic interfaces and the WebAssembly build; wrote the tests and validated the fits against published analyses; did the testing, natively, under Node.js and in a headless browser; and reviewed every line of the code for defects.
+Eric Fedosejevs directed the re-implementation and made the decisions on scope, design and the interface. He worked with **Claude Opus 5.5** by Anthropic in Claude Code on the original port. Claude read the original source, listed its defects and fixed them while porting it to C++20 with SDL3, Dear ImGui and ImPlot. It built the modern and classic interfaces and the WebAssembly build, wrote the tests and validated the fits against published analyses. It ran the tests natively, under Node.js and in a headless browser, and reviewed every line of the code for defects.
 
-From 6 November to 15 December 2026, Eric directed the work in **119 prompts on 19 days, 2,396 words in all**, with 14 screenshots attached to show what needed changing. The median prompt is 7 words, and 50 were five words or fewer, such as "Commit and publish"; the longest, lists of changes, ran to about 250 words. These counts come from the Claude Code session logs, and leave out pasted text and the messages the app adds by itself.
+From 6 November to 15 December 2026, Eric directed the work in **119 prompts on 19 days, 2,396 words in all**, with 14 screenshots attached to show what needed changing. These counts come from the Claude Code session logs, and leave out pasted text and the messages the app adds by itself.
 
-The tests check the fitting code against known values, but AI-written code can contain mistakes the tests miss: check results that matter against another method.
+Eric later worked with **Astra 6.3** in Codex to review the code, usability and documentation. Astra found and fixed a case where both fitting methods could report convergence even though moving a parameter away from its bound improved the fit. It also excluded unidentifiable fits from AICc rankings, prevented the program from reopening an outdated copy of a newly saved analysis and added multi-run fitting to the browser’s Table view. Astra updated the in-app Help and this README, and wrote regression tests for the fitting code, desktop interface, batch mode and browser.
+
+The tests check the fitting code against known values, but AI-written code can contain mistakes the tests miss. Check results that matter against another method.
 
 ## License
 
