@@ -4,7 +4,7 @@ dashed Vmax line, with a few measured points, on a rounded blue-to-teal tile.
 Writes, from one set of shapes:
   web/icon.svg                     the README logo, and the favicon:
   web/shell.html                   its <link rel="icon">, the SVG inlined
-  source/remake/app/kinetics.ico   the Windows program icon (16 to 256 pixels)
+  source/app/kinetics.ico          the Windows program icon (16 to 256 pixels)
 
 tools/make_social_preview.py puts the icon in the repository's social preview.
 
@@ -138,7 +138,7 @@ def main():
     shell.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     sizes = [16, 24, 32, 48, 64, 128, 256]
     images = [raster(s) for s in sizes]
-    images[-1].save(root / "source" / "remake" / "app" / "kinetics.ico", sizes=[(s, s) for s in sizes],
+    images[-1].save(root / "source" / "app" / "kinetics.ico", sizes=[(s, s) for s in sizes],
                     append_images=images[:-1])
     if args.preview:
         out = pathlib.Path(args.preview)
@@ -146,7 +146,7 @@ def main():
         for s, im in zip(sizes, images):
             im.save(out / f"icon-{s}.png")
         raster(512).save(out / "icon-512.png")
-    print("Wrote web/icon.svg, the favicon in web/shell.html and source/remake/app/kinetics.ico")
+    print("Wrote web/icon.svg, the favicon in web/shell.html and source/app/kinetics.ico")
 
 
 if __name__ == "__main__":

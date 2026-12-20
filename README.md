@@ -67,8 +67,8 @@ A new file selection supersedes an outstanding file read. Switching runs, editin
 View > Classic interface (Ctrl+F12) shows the original v3.51 program as it was: its text-mode screens, menus, keys and VGA plots, on the desktop and in the browser. Both interfaces share the same data, settings and results, and use the same corrected calculations, so their numbers agree. The classic interface has v3.51's 11 equations only.
 
 - **Differences:** the grid holds 500 complete pairs in double precision. Editing those pairs preserves incomplete rows in the modern table. For closely spaced values far from zero, the classic straight-line plot shows differences from a labelled reference value (dX or dY). Printer output goes to `PRINTOUT.PRN` (or a download), and behaviour that crashed or lost data is fixed. Harmless oddities are kept.
-- **How it works:** `source/remake/classic` emulates the PC that v3.51 ran on (80×25 text video, Borland's console functions and BGI graphics) and runs the original program, ported file by file, on it. C++20 coroutines stand in for its blocking keyboard reads. The screens were compared with the original running in DOSBox; the plots match it pixel for pixel.
-- **Fonts:** VileR's [Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/), under CC BY-SA 4.0 ([notice](source/remake/classic/fonts/LICENSE.md)); plot text uses the glyphs of Borland's `CGA.BGI` driver.
+- **How it works:** `source/classic` emulates the PC that v3.51 ran on (80×25 text video, Borland's console functions and BGI graphics) and runs the original program, ported file by file, on it. C++20 coroutines stand in for its blocking keyboard reads. The screens were compared with the original running in DOSBox; the plots match it pixel for pixel.
+- **Fonts:** VileR's [Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/), under CC BY-SA 4.0 ([notice](source/classic/fonts/LICENSE.md)); plot text uses the glyphs of Borland's `CGA.BGI` driver.
 
 ## Examples
 
@@ -224,7 +224,7 @@ python tools/coverage.py --run --details
 ## Project layout
 
 ```
-source/remake/core/     fitting library, no GUI dependencies
+source/core/            fitting library, no GUI dependencies
   models                the 24 equations: values, derivatives, inverses, bounds
   fit, linalg           Marquardt-Levenberg and Gauss-Newton with bounds, fixed parameters and weights
   guess, lsq            automatic initial estimates
@@ -232,8 +232,8 @@ source/remake/core/     fitting library, no GUI dependencies
   analysis              one complete analysis: fit, statistics, derived values, verdict, rival equations
   plots, report         plot transforms; SHORT, MEDIUM and LONG reports
   import, project       data files; saved analyses
-source/remake/app/      the modern interface (SDL3, Dear ImGui, ImPlot)
-source/remake/classic/  the classic interface: an emulated PC and the original program ported onto it
+source/app/             the modern interface (SDL3, Dear ImGui, ImPlot)
+source/classic/         the classic interface: an emulated PC and the original program ported onto it
 tests/                  core library tests, one file per module
 examples/               example data, in the groups of File > Open example
 tools/                  coverage summary, example and icon generators
@@ -285,4 +285,4 @@ The tests check the fitting code against known values, but AI-written code can c
 
 ## License
 
-Kinetics is released under the [MIT License](LICENSE). The original *SB's Kinetics Program* 3.51 is copyright Steve Brooks. The font data in [`source/remake/classic/fonts/`](source/remake/classic/fonts/) is VileR's, under CC BY-SA 4.0.
+Kinetics is released under the [MIT License](LICENSE). The original *SB's Kinetics Program* 3.51 is copyright Steve Brooks. The font data in [`source/classic/fonts/`](source/classic/fonts/) is VileR's, under CC BY-SA 4.0.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Line and branch coverage of the core library (source/remake/core).
+"""Line and branch coverage of the core library (source/core).
 
 Build and run the instrumented tests, then summarise:
 
@@ -30,7 +30,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-CORE = (ROOT / "source" / "remake" / "core").resolve()
+CORE = (ROOT / "source" / "core").resolve()
 
 
 def find_llvm_cov(explicit):

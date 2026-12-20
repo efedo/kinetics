@@ -4,7 +4,7 @@ published tables, so that where each number comes from is on record.
     python tools/make_examples.py
 
 The random seed is fixed, so running it again writes the same files. The
-constants behind each simulated file are in source/remake/core/examples.cpp,
+constants behind each simulated file are in source/core/examples.cpp,
 whose tests check that fitting the file gives them back. Files this script
 does not write (listed in KEPT) were made before it.
 """

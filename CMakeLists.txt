@@ -25,22 +25,22 @@ endif()
 # No GUI dependencies, so it can be tested (and reused) on its own.
 # ---------------------------------------------------------------------------
 add_library(kinetics_core STATIC
-    source/remake/core/models.cpp
-    source/remake/core/linalg.cpp
-    source/remake/core/fit.cpp
-    source/remake/core/lsq.cpp
-    source/remake/core/stats.cpp
-    source/remake/core/guess.cpp
-    source/remake/core/analysis.cpp
-    source/remake/core/batch.cpp
-    source/remake/core/plots.cpp
-    source/remake/core/import.cpp
-    source/remake/core/report.cpp
-    source/remake/core/settings.cpp
-    source/remake/core/project.cpp
-    source/remake/core/examples.cpp
+    source/core/models.cpp
+    source/core/linalg.cpp
+    source/core/fit.cpp
+    source/core/lsq.cpp
+    source/core/stats.cpp
+    source/core/guess.cpp
+    source/core/analysis.cpp
+    source/core/batch.cpp
+    source/core/plots.cpp
+    source/core/import.cpp
+    source/core/report.cpp
+    source/core/settings.cpp
+    source/core/project.cpp
+    source/core/examples.cpp
 )
-target_include_directories(kinetics_core PUBLIC source/remake)
+target_include_directories(kinetics_core PUBLIC source)
 target_compile_options(kinetics_core PRIVATE ${KINETICS_WARNINGS})
 target_compile_definitions(kinetics_core PUBLIC
     KINETICS_VERSION="${PROJECT_VERSION}")
@@ -52,42 +52,42 @@ if(KINETICS_BUILD_APP)
     include(cmake/Dependencies.cmake)
 
     # The classic (v3.51) interface: an emulated text-mode PC drawn with SDL,
-    # no ImGui. The foundation is in source/remake/classic, the program's
+    # no ImGui. The foundation is in source/classic, the program's
     # modules in its edit, cd, file and view subfolders.
     file(GLOB KINETICS_CLASSIC_SOURCES CONFIGURE_DEPENDS
-        ${CMAKE_SOURCE_DIR}/source/remake/classic/*.cpp
-        ${CMAKE_SOURCE_DIR}/source/remake/classic/*/*.cpp)
+        ${CMAKE_SOURCE_DIR}/source/classic/*.cpp
+        ${CMAKE_SOURCE_DIR}/source/classic/*/*.cpp)
     # It is a port of C-style code (strcpy, sprintf into fixed buffers).
     set_source_files_properties(${KINETICS_CLASSIC_SOURCES} PROPERTIES COMPILE_DEFINITIONS _CRT_SECURE_NO_WARNINGS)
 
     # Share both interfaces with the windowless workflow tests.
     add_library(kinetics_app STATIC
-        source/remake/app/classic_session.cpp
+        source/app/classic_session.cpp
         ${KINETICS_CLASSIC_SOURCES}
-        source/remake/app/app.cpp
-        source/remake/app/ui_data.cpp
-        source/remake/app/ui_results.cpp
-        source/remake/app/ui_plot.cpp
-        source/remake/app/ui_runs.cpp
-        source/remake/app/ui_dialogs.cpp
-        source/remake/app/ui_frame.cpp
-        source/remake/app/help_text.cpp
-        source/remake/app/platform.cpp
-        source/remake/app/theme.cpp
+        source/app/app.cpp
+        source/app/ui_data.cpp
+        source/app/ui_results.cpp
+        source/app/ui_plot.cpp
+        source/app/ui_runs.cpp
+        source/app/ui_dialogs.cpp
+        source/app/ui_frame.cpp
+        source/app/help_text.cpp
+        source/app/platform.cpp
+        source/app/theme.cpp
     )
     target_link_libraries(kinetics_app PUBLIC kinetics_core kinetics_imgui)
     target_compile_options(kinetics_app PRIVATE ${KINETICS_WARNINGS})
     if(WIN32)
         target_link_libraries(kinetics_app PRIVATE dwmapi)
     endif()
-    add_executable(kinetics WIN32 source/remake/app/main.cpp)
+    add_executable(kinetics WIN32 source/app/main.cpp)
     target_link_libraries(kinetics PRIVATE kinetics_app)
     target_compile_options(kinetics PRIVATE ${KINETICS_WARNINGS})
 
     if(EMSCRIPTEN)
         # Browser build: index.html, index.js, index.wasm and editor.js, with example
         # data and the fonts embedded in the module's virtual file system.
-        target_sources(kinetics PRIVATE source/remake/app/web_editor.cpp)
+        target_sources(kinetics PRIVATE source/app/web_editor.cpp)
         configure_file(web/editor.js editor.js COPYONLY)
         set_target_properties(kinetics PROPERTIES OUTPUT_NAME "index" SUFFIX ".html")
         target_link_options(kinetics PRIVATE
@@ -105,7 +105,7 @@ if(KINETICS_BUILD_APP)
     else()
         set_target_properties(kinetics PROPERTIES OUTPUT_NAME "Kinetics")
         if(WIN32)
-            target_sources(kinetics PRIVATE source/remake/app/kinetics.rc)  # the program icon
+            target_sources(kinetics PRIVATE source/app/kinetics.rc)  # the program icon
         endif()
         # Example data next to the executable, for File > Open example,
         # copied each time the program is linked.
