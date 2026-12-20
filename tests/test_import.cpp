@@ -78,7 +78,7 @@ TEST_CASE(import_spreadsheet_layout, "import: spreadsheet with quotes, commas, t
         "\"S=3\"\r\n"
         "\"#\",0.5,\t1,2\r\n"
         "RN7\t.5, 0.8 ,9e-1\r\n"
-        "\"run 8\",-1,x1.25,-0.5\r\n"
+        "\"run 8\",-1,1.25,-0.5\r\n"
         "#\r\n"
         "99 1 2 3\r\n";  // after the closing '#': ignored
     const auto p = parse_spreadsheet(text);
@@ -290,7 +290,9 @@ TEST_CASE(import_save_sibling, "import: replacement and failure preserve unrelat
     const auto file = kTmp / "results.txt";
     const auto other = kTmp / "results.txt.tmp";
     CHECK(write_text_file(other, "unrelated", false));
-    CHECK(write_text_file(file, "first", false));
+    CHECK(create_text_file(file, "first"));
+    CHECK(!create_text_file(file, "unexpected replacement"));
+    CHECK(read_text_file(file) == "first");
     CHECK(write_text_file(file, "second", false));
     CHECK(read_text_file(file) == "second");
     CHECK(read_text_file(other) == "unrelated");
@@ -461,7 +463,7 @@ TEST_CASE(import_run_replicates, "export: sparse runs keep blank cells and the i
         {"C", {{2, 8}, {3, 6}, {1, 5}, {2, 1}, {kInf, 2}}},
         {"D", {{3, 2}, {4, kInf}, {3, 1}, {3, 0}}}};
     CHECK(format_run_table(runs, "X") ==
-          "X,A B,Empty,C,D\n1,4,,5,\n2,,,8,\n2,,,1,\n3,9,,6,2\n3,7,,,1\n3,,,,0\n");
+          "X,\"A,B\",Empty,C,D\n1,4,,5,\n2,,,8,\n2,,,1,\n3,9,,6,2\n3,7,,,1\n3,,,,0\n");
     CHECK(format_run_table({}, "X") == "X\n");
 }
 

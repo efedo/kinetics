@@ -96,6 +96,126 @@ class BrowserTests(unittest.TestCase):
         self.assertIn("report.file = results.txt", prefs)
         self.assertNotIn("/downloads/", prefs)
 
+    def test_file_reads_are_bound_to_the_latest_open(self):
+        page = self.page
+        page.add_init_script("""window.fileReads = [];
+          const original = File.prototype.arrayBuffer;
+          File.prototype.arrayBuffer = function() {
+            return new Promise((resolve, reject) => fileReads.push(ok =>
+              ok ? original.call(this).then(resolve, reject) : reject(new Error('read failed'))));
+          };""")
+        page.goto(self.base)
+        self.ready()
+
+        def choose(i):
+            with page.expect_file_chooser() as chooser:
+                page.keyboard.press("Control+o")
+            text = f"Kinetics analysis\nequation=k\nrun=chosen-{i}\n1,1\n2,{i}\n3,5\n4,7\n"
+            chooser.value.set_files({"name": "sample.kinetics", "mimeType": "text/plain", "buffer": text.encode()})
+            page.wait_for_function("n => fileReads.length === n", arg=i)
+            self.frames()
+
+        choose(1)
+        choose(2)
+        page.evaluate("fileReads[1](true)")
+        page.wait_for_function("() => Module.readSheet().run.includes('chosen-2')")
+        page.evaluate("fileReads[0](true)")
+        for _ in range(4):
+            self.frames()
+        self.assertIn("chosen-2", page.evaluate("Module.readSheet().run"))
+        choose(3)
+        page.evaluate("fileReads[2](false)")
+        page.wait_for_function("() => Module.readSheet().message.includes('Could not read')")
+        self.assertIn("chosen-2", page.evaluate("Module.readSheet().run"))
+        with page.expect_file_chooser() as chooser:
+            page.keyboard.press("Control+o")
+        chooser.value.element.dispatch_event("cancel")
+        expect(page.locator('input[type=file]')).to_have_count(0)
+        self.frames()
+        choose(4)
+        page.get_by_role("button", name="Table view").click()
+        page.evaluate("fileReads[3](true)")
+        self.frames()
+        self.assertIn("chosen-2", page.evaluate("Module.readSheet().run"))
+        expect(page.locator('input[type=file]')).to_have_count(0)
+
+    def test_multi_run_table_view(self):
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.goto(self.base + "?example=kcat&analyse-all")
+        self.ready()
+        page.get_by_role("button", name="Table view").click()
+        run = page.get_by_role("combobox", name="Run", exact=True)
+        run.select_option("1")
+        expect(page.locator("#sheet-run")).to_contain_text("Run 2")
+        page.get_by_role("combobox", name="Equation").select_option("k")
+        page.get_by_role("button", name="Fit", exact=True).click()
+        report = page.get_by_role("button", name="Write report")
+        expect(report).to_be_disabled()
+        page.get_by_role("button", name="Fit all", exact=True).focus()
+        page.keyboard.press("Enter")
+        expect(report).to_be_enabled()
+        with page.expect_download() as download:
+            report.click()
+        self.assertGreaterEqual(download.value.path().read_text().count("RESULTS of"), 2)
+        page.get_by_text("Levels and assay settings").click()
+        page.get_by_label("Enzyme [E]t").fill("0.002")
+        page.get_by_label("Rate per").select_option("1")
+        page.get_by_role("button", name="Apply edits").click()
+        with page.expect_download() as download:
+            page.get_by_role("button", name="Save analysis").click()
+        saved = download.value.path().read_text()
+        self.assertIn("enzyme = 0.002", saved)
+        self.assertIn("rate time = second", saved)
+        self.assertGreaterEqual(saved.count("run = "), 2)
+        self.assertTrue(page.locator("#sheet").evaluate("el => el.scrollWidth === el.clientWidth"))
+
+    def test_table_joint_levels(self):
+        page = self.page
+        page.goto(self.base + "?example=competitive&fit")
+        self.ready()
+        page.get_by_role("button", name="Table view").click()
+        page.get_by_text("Levels and assay settings").click()
+        level = page.locator("#level-1")
+        level.fill("-1")
+        page.get_by_role("button", name="Fit all", exact=True).click()
+        expect(page.get_by_role("status")).to_contain_text("nonnegative")
+        level.fill("2")
+        page.get_by_role("button", name="Fit all", exact=True).click()
+        expect(page.get_by_role("status")).to_contain_text("24 points")
+        expect(page.get_by_role("button", name="Write report")).to_be_enabled()
+
+    def test_fit_confirmation_does_not_commit_draft(self):
+        page = self.page
+        page.goto(self.base + "?example=kcat&analyse-all")
+        self.ready()
+        page.get_by_role("button", name="Table view").click()
+        before = page.evaluate("Module.readSheet()")
+        pairs = page.get_by_role("textbox", name="Data pairs")
+        page.get_by_role("combobox", name="Equation").select_option("k")
+        pairs.fill("oops\t1000\n1\t2\n2\t4\n3\t6\n4\t8")
+        page.get_by_role("button", name="Fit", exact=True).click()
+        expect(page.get_by_role("status")).to_contain_text("row 1")
+        self.assertEqual(before, page.evaluate("Module.readSheet()"))
+        # A valid table with a singular regression must also leave the fit untouched.
+        pairs.fill("1\t2\n1\t4\n1\t6\n1\t8")
+        page.get_by_role("button", name="Fit", exact=True).click()
+        self.assertEqual(before, page.evaluate("Module.readSheet()"))
+        pairs.fill("1\t2\n2\t4\n3\t6")
+        page.get_by_role("button", name="Fit", exact=True).click()
+        expect(page.get_by_role("button", name="Fit anyway")).to_be_visible()
+        self.assertTrue(page.evaluate("Module.tableDraft"))
+        self.assertEqual(before, page.evaluate("Module.readSheet()"))
+        page.get_by_role("button", name="Discard edits and return").click()
+        self.assertEqual(before, page.evaluate("Module.readSheet()"))
+        page.get_by_role("button", name="Table view").click()
+        page.get_by_role("combobox", name="Equation").select_option("k")
+        pairs.fill("1\t2\n2\t4\n3\t6")
+        page.get_by_role("button", name="Fit", exact=True).click()
+        page.get_by_role("button", name="Fit anyway").click()
+        expect(page.get_by_role("status")).to_contain_text("3 points")
+        self.assertFalse(page.evaluate("Module.tableDraft"))
+
     def test_phone_view_shares_canvas_results(self):
         page = self.page
         page.set_viewport_size({"width": 390, "height": 844})

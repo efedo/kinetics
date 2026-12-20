@@ -69,6 +69,35 @@ fitted = 0
 8,8
 ]=])
 check_batch(1 "requested=1 fitted=0 written=0" --open fixed.kinetics --fit --report rejected.txt)
+# Explicit assay inputs cannot be silently ignored by a fixed model parameter.
+file(WRITE "${work}/enzyme.kinetics" [=[Kinetics analysis
+equation=s
+enzyme=40
+parameter=Ki,app
+parameter=v0
+parameter=[E]t; fixed=1; value=40
+run=R
+0,100
+10,80
+20,60
+40,25
+80,8
+]=])
+check_batch(1 "conflicts with" --open enzyme.kinetics --enzyme 2 --fit --report rejected.txt)
+check_batch(0 "requested=1 fitted=1" --open enzyme.kinetics --enzyme 40 --fit)
+
+# Validate the requested model, even if a saved joint fit needs missing levels.
+file(WRITE "${work}/joint.kinetics" "Kinetics analysis\nequation=m\nrun=A\nfitted=1\n1,2\n2,4\n3,6\n4,8\nrun=B\n1,3\n2,5\n3,7\n4,9\n")
+check_batch(0 "requested=1 fitted=1" --model k --open joint.kinetics --fit)
+check_batch(1 "needs its" --open joint.kinetics --fit)
+file(WRITE "${work}/short.csv" "X,Y\n1,2\n2,4\n3,6\n")
+foreach(action --fit --analyse-all)
+    check_batch(1 "Too few points" --model k --import short.csv ${action} --report rejected.txt)
+endforeach()
+file(WRITE "${work}/singular.csv" "X,Y\n1,3\n1,3\n1,3\n1,3\n1,3\n1,3\n")
+check_batch(1 "independently" --model a --import singular.csv --fit --report rejected.txt)
+file(WRITE "${work}/badfirst.csv" "bad,1000\n1,2\n2,4\n3,6\n4,8\n")
+check_batch(1 "row 1, column 1" --model k --import badfirst.csv --fit --report rejected.txt)
 if(EXISTS "${work}/rejected.txt")
     message(FATAL_ERROR "An unsuccessful batch produced a report")
 endif()

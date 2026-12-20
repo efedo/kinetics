@@ -249,6 +249,7 @@ void App::draw_report_options_form() {
             ImGui::RadioButton("Start a new file (overwrite)", &mode, 1);
             if ((mode == 1) != report_.newFile) {
                 report_.newFile = mode == 1;
+                report_.exclusiveCreate = false;  // user explicitly selected append or overwrite
                 if (report_.newFile) report_.nextNumber = o.startNumber;
             }
         }

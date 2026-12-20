@@ -77,21 +77,20 @@ double regression_f(const LinearRegression& lr) {
 }
 
 void fill_t_tests(LinearRegression& lr) {
-    // With a zero SD the estimate is exact: a non-zero difference is as
-    // significant as it gets, but a difference of exactly 0 is no evidence
-    // at all (0/0), so t = 0 and P = 1.
-    // A NaN SD (no residual variance estimate) gives a NaN t, so P = 1.
+    // The estimated standard error must be positive for a t statistic.
     auto t = [](double num, double sd) {
-        if (std::isnan(sd)) return std::numeric_limits<double>::quiet_NaN();
-        return sd > 0.0 ? std::fabs(num) / sd : (num != 0.0 ? 1e6 : 0.0);
+        return sd > 0.0 ? std::fabs(num) / sd : std::numeric_limits<double>::quiet_NaN();
+    };
+    auto probability = [&](double value) {
+        return std::isnan(value) ? value : t_two_tailed_p(value, lr.df);
     };
     lr.tSlopeVs0 = t(lr.slope, lr.sdSlope);
     lr.tSlopeVs1 = t(lr.slope - 1.0, lr.sdSlope);
-    lr.pSlopeVs0 = t_two_tailed_p(lr.tSlopeVs0, lr.df);
-    lr.pSlopeVs1 = t_two_tailed_p(lr.tSlopeVs1, lr.df);
+    lr.pSlopeVs0 = probability(lr.tSlopeVs0);
+    lr.pSlopeVs1 = probability(lr.tSlopeVs1);
     if (!lr.interceptFixed) {
         lr.tIntercept = t(lr.intercept, lr.sdIntercept);
-        lr.pIntercept = t_two_tailed_p(lr.tIntercept, lr.df);
+        lr.pIntercept = probability(lr.tIntercept);
     }
 }
 
@@ -341,7 +340,7 @@ ResidualTests residual_tests(std::span<const double> residuals) {
     // n. Of the C(m + n, m) orders, 2k runs arise in 2 C(m-1, k-1) C(n-1, k-1)
     // and 2k + 1 runs in C(m-1, k) C(n-1, k-1) + C(m-1, k-1) C(n-1, k). Each
     // count is divided by C(m + n, m) in log space.
-    rt.runsTestable = total >= 8;
+    rt.runsTestable = total >= 8 && rt.positives > 0 && rt.negatives > 0;
     if (rt.runsTestable) {
         const int m = std::min(rt.positives, rt.negatives);
         const int n = std::max(rt.positives, rt.negatives);

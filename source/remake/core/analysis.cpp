@@ -171,6 +171,13 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
             return out;
         }
 
+    if (def.family == Family::Linear) {
+        for (size_t j = 0; j < params.size(); ++j)
+            if (params[j].min != def.params[j].min || params[j].max != def.params[j].max) {
+                out.error = "Linear regression does not support parameter bounds.";
+                return out;
+            }
+    }
     const bool levels = uses_level(model);
     if (levels) {
         // Each point with its run's level, in order of level, then x.
@@ -183,6 +190,10 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
             if (!std::isfinite(request.data[i].x) || !std::isfinite(request.data[i].y)) continue;
             if (!std::isfinite(z)) {
                 out.error = "Each run with data needs its " + std::string(def.zName) + " (Runs tab).";
+                return out;
+            }
+            if (z < 0) {
+                out.error = std::string(def.zName) + " must be a nonnegative concentration.";
                 return out;
             }
             pts.push_back({request.data[i].x, request.data[i].y, z});
@@ -323,6 +334,14 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         }
     }
 
+    // Replicates add precision but no new independent design rows.
+    if (!a.linear && a.fit.nFree > 1) {
+        int distinct = 1;
+        for (size_t i = 1; i < a.data.size(); ++i)
+            if (a.data[i].x != a.data[i - 1].x || (levels && a.z[i] != a.z[i - 1])) ++distinct;
+        if (distinct < a.fit.nFree) a.fit.identifiable = false;
+    }
+
     // Residuals.
     a.yhat.resize(a.data.size());
     a.resid.resize(a.data.size());
@@ -343,22 +362,26 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
         if (a.linear) {
             total = a.linear->ssTotal;
         } else {
+            // Accumulate deviations from a sample value. Constant responses
+            // then have exactly zero variation, including decimal inputs.
+            const double origin = a.data.front().y;
             double sw = 0.0, swy = 0.0;
             for (size_t i = 0; i < a.data.size(); ++i) {
                 const double w = a.weights.empty() ? 1.0 : a.weights[i];
                 sw += w;
-                swy += w * a.data[i].y;
+                swy += w * (a.data[i].y - origin);
             }
             const double centre = swy / sw;
             for (size_t i = 0; i < a.data.size(); ++i) {
                 const double w = a.weights.empty() ? 1.0 : a.weights[i];
-                total += w * (a.data[i].y - centre) * (a.data[i].y - centre);
+                const double dy = (a.data[i].y - origin) - centre;
+                total += w * dy * dy;
             }
         }
         if (total > 0.0) a.r2 = 1.0 - a.fit.sse / total;
         const int k = a.fit.nFree + 1;  // the parameters fitted, and the variance
-        if (n - k - 1 > 0)
-            a.aicc = n * std::log(std::max(a.fit.sse, 1e-300) / n) + 2.0 * k + 2.0 * k * (k + 1) / (n - k - 1);
+        if (n - k - 1 > 0 && a.fit.identifiable && a.fit.sse > 0.0)
+            a.aicc = n * (std::log(a.fit.sse) - std::log(n)) + 2.0 * k + 2.0 * k * (k + 1) / (n - k - 1);
     }
     if (levels || a.linear) {
         // Average replicate residuals at each X (and level, where used).
@@ -638,15 +661,19 @@ EquationComparison compare_equations(const AnalysisRequest& request) {
         row.error = std::move(outcome.error);
         out.rows.push_back(std::move(row));
     }
+    // An exact fit has no estimated residual variance. Ranking the
+    // remaining noisy alternatives in isolation would be misleading.
+    for (const auto& row : out.rows)
+        if (row.converged() && row.analysis->fit.sse == 0.0) return out;
     // Extra sum of squares F test of each special case against each general
     // equation that was fitted. dfn is the difference in free constants, so a
     // constant fixed in the general equation can leave nothing (dfn <= 0) to test.
     for (auto& row : out.rows) {
-        if (!row.converged()) continue;
+        if (!row.converged() || !row.analysis->fit.identifiable) continue;
         for (const auto& n : kNestings) {
             if (n.special != row.model) continue;
             for (const auto& other : out.rows) {
-                if (other.model != n.general || !other.converged()) continue;
+                if (other.model != n.general || !other.converged() || !other.analysis->fit.identifiable) continue;
                 // A restricted general model may no longer contain the special case.
                 const auto defaults = default_param_settings(other.model);
                 const auto& params = other.analysis->request.params;
@@ -701,6 +728,15 @@ std::vector<BoundHit> Analysis::parameters_at_bounds() const {
     return out;
 }
 
+bool Analysis::hill_test_constrained(size_t index) const {
+    if (index >= request.params.size()) return true;
+    const auto& s = request.params[index];
+    if (s.fixed || s.min >= 1.0 || s.max <= 1.0) return true;
+    for (const auto& h : parameters_at_bounds())
+        if (h.index == static_cast<int>(index)) return true;
+    return false;
+}
+
 std::string Analysis::method_title() const {
     if (linear) return "LINEAR REGRESSION";
     return fit.method == Method::GaussNewton ? "GAUSS-NEWTON minimization" : "MARQUARDT-LEVENBERG minimization";
@@ -716,6 +752,10 @@ std::vector<std::string> Analysis::interpretation() const {
         const auto& lr = *linear;
         out.push_back("Correlation coeff. = " + fmt_g(lr.r) + " +/- " + fmt_g(lr.sdR));
         out.push_back("Degrees of freedom = " + std::to_string(lr.df));
+        if (lr.msError == 0.0) {
+            out.push_back("Exact line. Coefficient tests are unavailable with zero residual variance.");
+            return out;
+        }
         out.push_back(significance("The SLOPE", "0", lr.tSlopeVs0, lr.df, lr.pSlopeVs0));
         out.push_back(significance("The SLOPE", "1", lr.tSlopeVs1, lr.df, lr.pSlopeVs1));
         if (!lr.interceptFixed) out.push_back(significance("The INTERCEPT", "0", lr.tIntercept, lr.df, lr.pIntercept));
@@ -741,27 +781,30 @@ std::vector<std::string> Analysis::interpretation() const {
 
     // v3.51's range lines: the data's span relative to the half-saturation
     // constant and to Vmax (to v0 for inhibition, from the highest v down).
-    if (iK) {
+    if (iK && p[static_cast<size_t>(*iK)] != 0.0) {
         const double K = p[static_cast<size_t>(*iK)];
         out.push_back(xName + " varies from " + format("%.2f", xMin / K) + " to " + format("%.2f", xMax / K) +
                       " of " + std::string(def.params[static_cast<size_t>(*iK)].name) + " value.");
     }
-    if (!inhibition && iV) {
+    if (!inhibition && iV && p[static_cast<size_t>(*iV)] != 0.0) {
         const double V = p[static_cast<size_t>(*iV)];
         out.push_back(format("v varies from %.2f to %.2f of Vmax value.", yMin / V, yMax / V));
-    } else if (inhibition && iV0) {
+    } else if (inhibition && iV0 && p[static_cast<size_t>(*iV0)] != 0.0) {
         const double v0 = p[static_cast<size_t>(*iV0)];
         out.push_back(format("v varies from %.2f to %.2f of v0 value.", yMax / v0, yMin / v0));
     }
     if (def.family == Family::Activation && iV && iV0) {
         const double v0 = p[static_cast<size_t>(*iV0)];
-        out.push_back("Fold activation: " + (v0 != 0.0 ? fmt_g(p[static_cast<size_t>(*iV)] / v0) : std::string("infinite")));
+        if (v0 != 0.0) out.push_back("Fold activation: " + fmt_g(p[static_cast<size_t>(*iV)] / v0));
+        else out.push_back("Fold activation is undefined when v0 is zero.");
     }
     if (ih) {
         const size_t j = static_cast<size_t>(*ih);
         if (fit.fixed[j]) {
             out.push_back("The Hill coefficient was fixed, so it was not tested against 1.");
-        } else if (std::isfinite(fit.sd[j]) && fit.sd[j] > 0.0 && fit.dof > 0) {
+        } else if (hill_test_constrained(j)) {
+            out.push_back("The Hill coefficient or its reference value is constrained by a limit. The two-sided test is unavailable.");
+        } else if (fit.identifiable && std::isfinite(fit.sd[j]) && fit.sd[j] > 0.0 && fit.dof > 0) {
             // Two-tailed t test of h against 1 with the fit's residual dof.
             const double t = std::fabs(p[j] - 1.0) / fit.sd[j];
             out.push_back(significance("Hill coeff.", "1", t, fit.dof, t_two_tailed_p(t, fit.dof)));
@@ -774,7 +817,12 @@ std::vector<std::string> Analysis::residual_test_lines() const {
     std::vector<std::string> out;
     const auto& rt = residualTests;
     out.push_back("Sequence of residuals = " + rt.sequence);
-    if (!rt.runsTestable) out.push_back("Too few data points to test sequence randomness.");
+    if (rt.positives == 0 && rt.negatives == 0) {
+        out.push_back("Runs and sign tests are unavailable because all residuals are zero.");
+        return out;
+    }
+    if (rt.positives == 0 || rt.negatives == 0) out.push_back("The runs test needs both positive and negative residuals.");
+    else if (!rt.runsTestable) out.push_back("Too few data points to test sequence randomness.");
     else
         out.push_back(std::string("The sequence of residuals is ") + (rt.runsRandom ? "" : "NOT ") +
                       "random at the P < 0.05 level (" + std::to_string(rt.runs) + " runs, P = " +

@@ -35,6 +35,7 @@ enum class FilePurpose {
 
 struct FileDialogResult {
     FilePurpose purpose;
+    bool upload = false;
     std::string path;  // UTF-8 (app::path_from_utf8 makes it a path)
 };
 
@@ -76,6 +77,7 @@ std::optional<std::string> request_clipboard_text();
 std::optional<std::string> take_clipboard_text();
 // Discard pending reads and replies when the destination changes.
 void cancel_table_paste();
+void cancel_file_read();
 #ifdef __EMSCRIPTEN__
 void finish_field_paste();
 #endif

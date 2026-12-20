@@ -193,7 +193,10 @@ bool load_inputs(app::App& session, const Options& o) {
         session.set_model(*model);
     if (!o.report.empty()) session.set_report_file(app::path_from_utf8(o.report));
     if (o.weights) session.set_weighting(*o.weights);
-    if (!o.enzyme.empty()) session.set_enzyme(o.enzyme, o.timeUnit);
+    if (!o.enzyme.empty()) {
+        if (o.batch) return session.set_batch_enzyme(o.enzyme, o.timeUnit);
+        session.set_enzyme(o.enzyme, o.timeUnit);
+    }
     return true;
 }
 
@@ -205,6 +208,7 @@ int run_batch(const Options& o) {
     app::App session;
     const char* base = SDL_GetBasePath();
     session.init({}, base ? app::path_from_utf8(base) : std::filesystem::path{}, kin::model_from_letter(o.model));
+    session.begin_batch_input();
     app::App::BatchResult result;
     if (load_inputs(session, o)) result = session.fit_batch(o.analyseAll);
     else result.problem = session.has_error() ? session.error_message() : "Could not load the input.";

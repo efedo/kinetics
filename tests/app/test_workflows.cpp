@@ -322,7 +322,7 @@ struct AppTest {
     void classic_pairs() {
         a.set_model(M::Linear);
         a.set_table({{1.00000002, 5}, {1.00000001, 4}, {2, 1.00000003}, {3, 7}, {4, NAN}});
-        a.rows_.insert(a.rows_.begin() + 2, {"?", "6"});
+        a.rows_.insert(a.rows_.begin() + 2, {"", "6"});
         auto session = make_classic_session(a);
         classic::set_session(session.get());
         CHECK(a.prepare_for_classic());
@@ -333,7 +333,7 @@ struct AppTest {
         classic::store_data("Entered by hand", std::nullopt, classic::TableChange::EditPairs);
         CHECK(a.rows_.size() == 7);
         if (a.rows_.size() == 7) {
-            CHECK(a.rows_[2].x == "?" && a.rows_[2].y == "6");
+            CHECK(a.rows_[2].x.empty() && a.rows_[2].y == "6");
             CHECK(a.rows_[5].x == "4" && a.rows_[5].y.empty());
         }
         const auto pts = session->table();
@@ -1003,7 +1003,206 @@ struct AppTest {
         a.write_current_report();
         CHECK(failed() && kin::read_text_file(path) == "previous");
     }
+
+    void save_reopen() {
+        const auto file = dir / "same.kinetics";
+        CHECK(a.open_example_named("kcat"));
+        CHECK(a.save_analysis(file));
+        a.rows_[0].y = "1234";
+        a.mark_table_changed();
+        a.open_analysis_file(dir / "." / "same.kinetics");
+        CHECK(bool(a.pendingReplace_));
+        a.resolve_replace(App::Decision::Save);
+        CHECK(!failed() && !a.has_unsaved_changes() && a.rows_[0].y == "1234");
+        CHECK(kin::read_text_file(file)->find("1234") != std::string::npos);
+        a.rows_[0].y = "2345";
+        a.mark_table_changed();
+        a.open_analysis_file(file);
+        a.resolve_replace(App::Decision::Cancel);
+        CHECK(a.rows_[0].y == "2345" && a.has_unsaved_changes());
+        a.open_analysis_file(file);
+        a.resolve_replace(App::Decision::Discard);
+        CHECK(a.rows_[0].y == "1234" && !a.has_unsaved_changes());
+    }
+
+    void late_report() {
+        CHECK(a.open_example_named("michaelis-menten"));
+        CHECK(a.request_fit());
+        const auto file = dir / "report.txt";
+        a.set_report_file(file);
+        const auto n = a.report_.nextNumber;
+        CHECK(kin::write_text_file(file, "Other document", false));
+        a.write_report();
+        CHECK(failed() && a.report_.nextNumber == n);
+        CHECK(kin::read_text_file(file) == "Other document");
+        a.set_report_file(file);
+        a.write_report();
+        CHECK(failed() && kin::read_text_file(file) == "Other document");
+        a.report_.newFile = true;
+        a.write_report();
+        CHECK(!failed() && a.report_.nextNumber == n + 1);
+        CHECK(kin::read_text_file(file)->find("RESULTS") != std::string::npos);
+    }
+
+    void classic_validation() {
+        a.set_model(M::Linear);
+        a.set_table({{1,2},{2,4},{3,6},{4,8},{5,10}});
+        a.rows_.insert(a.rows_.begin()+1, {"2.22","bad"});
+        a.mark_table_changed();
+        CHECK(!a.request_fit() && !a.prepare_for_classic());
+        CHECK(failed() && a.rows_[1].y == "bad");
+        CHECK(a.current_results_text().empty() && a.current_report_text(false).empty());
+        a.rows_[1].y = "4.44";
+        a.mark_table_changed();
+        CHECK(a.prepare_for_classic() && a.request_fit());
+    }
+
+    void run_metadata() {
+        const auto file = dir / "levels.csv";
+        a.import_text("X,A,B\n1,4,5\n2,6,7\n3,8,9\n4,10,11\n", {}, false, false);
+        if (a.runs_.size() != 2) { CHECK(false); return; }
+        a.runs_[0].name = "Control, \"intact\"";
+        a.runs_[1].name = "Mutant 1";
+        a.runs_[0].level = a.runs_[1].level = "10";
+        a.levelName_ = "[I] (uM)";
+        a.rows_.insert(a.rows_.begin()+1, {"", "23"});
+        a.mark_table_changed();
+        a.export_runs(file);
+        CHECK(failed() && !fs::exists(file) && a.rows_[1].y == "23");
+        a.rows_.erase(a.rows_.begin()+1);
+        a.mark_table_changed();
+        a.export_runs(file);
+        CHECK(!failed());
+        a.import_runs_file(file, false);
+        CHECK(!failed() && a.runs_.size() == 2);
+        CHECK(a.runs_[0].name == "Control, \"intact\"" && a.runs_[1].name == "Mutant 1");
+        CHECK(a.runs_[0].level == "10" && a.runs_[1].level == "10");
+        CHECK(a.levelName_ == "[I] (uM)");
+        a.delete_run(1);
+        a.export_runs(file);
+        a.add_run();
+        a.runs_[1].name = "Kept";
+        a.select_run(0);
+        a.runs_[0].name = "changed";
+        a.import_data_file(file, false);
+        CHECK(a.runs_.size() == 2 && a.runs_[1].name == "Kept");
+        CHECK(a.runs_[0].name == "Control, \"intact\"" && a.runs_[0].level == "10");
+    }
+
+    void failed_reopen() {
+        const auto path = dir / "partial.kinetics";
+        a.open_analysis_text("Kinetics analysis\nequation=k\nrun=A\nfitted=1\n1,8\n"
+                             "run=B\nfitted=1\n1,2\n2,4\n3,6\n4,8\n", path, false);
+        CHECK(failed() && !a.runs_[0].error.empty() && a.run_analysis(1));
+        CHECK(!a.report_problem().empty() && a.save_analysis(path));
+        a.open_analysis_file(path, false);
+        CHECK(failed() && !a.runs_[0].error.empty() && a.current_report_text(false).empty());
+        a.set_table({{1,2},{2,4},{3,6},{4,8}});
+        CHECK(a.request_fit() && a.report_problem().empty());
+    }
+
+    void assay_validation() {
+        CHECK(a.open_example_named("kcat"));
+        CHECK(a.request_fit());
+        const auto path = dir / "assay.kinetics";
+        for (auto* field : {&a.enzymeText_, &a.assaySubstrateText_, &a.assayKmText_}) {
+            const auto original = *field;
+            for (const char* bad : {"-1", "oops"}) {
+                *field = bad;
+                a.enzyme_changed();
+                CHECK(a.current_results_text().empty() && !a.report_problem().empty());
+                CHECK(!a.request_fit() && !a.fit_all_runs());
+                CHECK(!a.save_analysis(path));
+            }
+            *field = original;
+            a.enzyme_changed();
+            CHECK(a.request_fit());
+        }
+        CHECK(a.save_analysis(path));
+    }
+
+    void fixed_verdict() {
+        a.set_model(M::MichaelisMenten);
+        a.set_table({{1,1},{2,2},{3,3},{4,4},{5,5}});
+        a.params_[0].fixed = a.params_[1].fixed = true;
+        a.params_[0].value = 1;
+        a.params_[1].value = 0;
+        CHECK(a.request_fit());
+        const auto verdict = a.current_verdict();
+        CHECK(!verdict.empty() && verdict.front().headline.find("Fixed curve") != std::string::npos);
+        const auto text = a.current_report_text(false);
+        CHECK(text.find("Fixed curve") != std::string::npos && text.find("inf to inf") == std::string::npos);
+    }
+
+    void classic_print() {
+        CHECK(a.open_example_named("michaelis-menten"));
+        auto session = make_classic_session(a);
+        a.maxIterations_ = 1;
+        CHECK(!a.request_fit());
+        CHECK(session->result() && !session->printable_result());
+        a.maxIterations_ = 200;
+        CHECK(a.request_fit() && session->printable_result());
+        a.mark_stale();
+        CHECK(!session->printable_result());
+    }
+
+    void source_ids() {
+        a.set_model(M::Linear);
+        a.import_text("S=4\n# 1 2 3 4\n42 2 4 6 8\n77 3 5 7 9\n#\n", {}, false, false);
+        CHECK(a.fit_all_runs());
+        const auto check = [&] {
+            const auto text = a.current_report_text(false);
+            CHECK(text.find("run #42 of the imported file") != std::string::npos);
+            CHECK(text.find("run #77 of the imported file") != std::string::npos);
+        };
+        check();
+        const auto path = dir / "records.kinetics";
+        CHECK(a.save_analysis(path));
+        a.open_analysis_file(path, false);
+        check();
+        a.export_runs(dir / "records.csv");
+        a.import_runs_file(dir / "records.csv", false);
+        CHECK(a.fit_all_runs());
+        check();
+        CHECK(a.run_label(0) == "Run 42" && a.run_label(1) == "Run 77");
+        a.select_run(1);
+        CHECK(a.current_results_text().find("Run 77") != std::string::npos);
+        a.clear_table();
+        CHECK(!a.runs_[1].sourceNumber);
+        auto undo = std::move(a.notice_->undo);
+        undo();
+        CHECK(a.runs_[1].sourceNumber == 77);
+        check();
+    }
 };
+
+TEST_CASE(app_save_reopen, "app: saving before reopening reads the updated file even through an alias") {
+    AppTest{}.save_reopen();
+}
+TEST_CASE(app_late_report, "app: a file appearing after report selection survives the write") {
+    AppTest{}.late_report();
+}
+TEST_CASE(app_classic_validation, "app: classic mode rejects the same malformed pair as the modern grid") {
+    AppTest{}.classic_validation();
+}
+TEST_CASE(app_run_metadata, "app: export preserves quoted names and duplicate levels and warns before losing partial pairs") {
+    AppTest{}.run_metadata();
+}
+TEST_CASE(app_failed_reopen, "app: a failed automatic refit remains visible after save and reopen") {
+    AppTest{}.failed_reopen();
+}
+TEST_CASE(app_assay_validation, "app: invalid assay fields block fits reports and saving") {
+    AppTest{}.assay_validation();
+}
+TEST_CASE(app_fixed_verdict, "app: an all-fixed zero curve gets no precision claim or infinite range") {
+    AppTest{}.fixed_verdict();
+}
+TEST_CASE(app_classic_print, "app: classic manual and automatic printing require a current converged analysis") {
+    AppTest{}.classic_print();
+}
+TEST_CASE(app_source_ids, "app: the reported source number survives project and CSV round trips") {
+    AppTest{}.source_ids();
+}
 
 TEST_CASE(app_advice, "app: a single large residual, a pattern and limited range give different advice") {
     AppTest{}.advice();

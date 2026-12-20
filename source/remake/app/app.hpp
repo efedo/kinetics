@@ -85,7 +85,8 @@ public:
     // A two-column data table into the run shown (Undo in the status bar).
     void open_table_file(const std::filesystem::path& path);
     // These points, read from `path`, into the run shown, with Undo.
-    void read_into_run(const std::filesystem::path& path, const std::vector<kin::Point>& pts);
+    void read_into_run(const std::filesystem::path& path, const std::vector<kin::Point>& pts,
+                       const kin::SpreadsheetFile* exported = nullptr);
     // A spreadsheet file of runs, or a saved analysis, in place of every run:
     // with `ask`, once the user agrees to lose the data there is. `model`, an
     // example's equation, is chosen with them.
@@ -113,7 +114,9 @@ public:
     bool request_fit(bool allowFew = false);
     // Fits every run alone, or, with an equation that has a second variable,
     // all of them together (as request_fit).
-    bool fit_all_runs();
+    bool fit_all_runs(bool requireSampleSize = false);
+    void begin_batch_input() { batchInput_ = true; }
+    bool set_batch_enzyme(const std::string& text, kin::TimeUnit unit);
     void write_current_report() { write_report(); }
     // Reports go to `path`: Write report adds the report of every fitted run.
     void set_report_file(const std::filesystem::path& path) {
@@ -125,6 +128,7 @@ public:
         }
         std::error_code ec;
         report_.newFile = !std::filesystem::exists(report_.file, ec);
+        report_.exclusiveCreate = report_.newFile || static_cast<bool>(ec);
         report_.nextNumber = report_.options.startNumber;
     }
     // help | about | report-options | fit-options | graph | residuals
@@ -158,7 +162,10 @@ public:
 private:
     // ---- actions --------------------------------------------------------
     // Reject malformed entries before converting the grid to numeric rows.
+    bool batchInput_ = false;  // batch applies overrides before fitting any saved run
+    std::string assay_problem() const;
     bool validate_cells(bool allRuns, bool checkLevels = false);
+    bool validate_analysis(bool allRuns, bool checkLevels = false);
     // The results of a fit, shown; `together` for a fit of all the runs at
     // once. A failed fit invalidates the previous result.
     void apply_analysis(kin::AnalysisOutcome outcome, std::optional<int> runNumber, bool together = false);
@@ -168,6 +175,7 @@ private:
     // The comparison and report status belong only to the displayed fit.
     void invalidate_outputs() {
         cancel_table_paste();
+        cancel_file_read();
         markedPoint_ = -1;
         comparison_.reset();
         reportWritten_ = false;
@@ -481,6 +489,8 @@ private:
         std::string name, level;
         std::vector<DataRow> rows;
         bool fitted;
+        std::optional<int> sourceNumber;
+        std::string fitError;
     };
     AnalysisSettings savedSettings_{};
     std::vector<SavedRun> savedRuns_;
@@ -558,7 +568,8 @@ private:
     struct TableSnapshot {
         std::vector<DataRow> rows;
         std::string source;
-        std::optional<int> run;
+        std::optional<int> run, sourceNumber;
+        std::string name, level, levelName, fitError;
         std::optional<kin::Analysis> analysis;
         std::optional<int> analysisRun;
         bool stale = false;

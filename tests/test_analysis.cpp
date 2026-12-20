@@ -367,7 +367,7 @@ TEST_CASE(analysis_activation_hill_test, "analysis: fold activation and the Hill
     }
 }
 
-TEST_CASE(analysis_fold_activation_infinite, "analysis: fold activation is infinite when v0 is fixed at 0") {
+TEST_CASE(analysis_fold_activation_infinite, "analysis: fold activation is undefined when v0 is fixed at 0") {
     // v0 fixed at 0 with no [A] = 0 rows: the fixed value is kept, and the
     // activator equation becomes Michaelis-Menten (Ka 2.5, Vmax 10).
     auto req = test::request(ModelId::ActivatorEq1, test::exact_data(test::model_cases()[0]));
@@ -380,7 +380,7 @@ TEST_CASE(analysis_fold_activation_infinite, "analysis: fold activation is infin
     CHECK(a.notes.empty());  // no "v0 was fixed at the mean" note without [A] = 0
     CHECK(a.description == "Activation eqn (=1)/VARIABLE Vmax/FIXED v0");
     CHECK_LINES(a.interpretation(), {"[A] varies from 0.10 to 9.60 of Ka value.",
-                                     "v varies from 0.09 to 0.91 of Vmax value.", "Fold activation: infinite"});
+                                     "v varies from 0.09 to 0.91 of Vmax value.", "Fold activation is undefined when v0 is zero."});
 }
 
 TEST_CASE(analysis_hill_fixed, "analysis: a fixed Hill coefficient is not tested") {
@@ -715,7 +715,7 @@ TEST_CASE(analysis_residual_lines_text, "analysis: residual test lines for each 
     rt.runsTestable = false;
     rt.signP = 0.25;
     CHECK_LINES(a.residual_test_lines(),
-                {"Sequence of residuals = +++", "Too few data points to test sequence randomness.",
+                {"Sequence of residuals = +++", "The runs test needs both positive and negative residuals.",
                  "The # of +ve and -ve residuals is random at the P < 0.05 level (3 +, 0 -, P = 0.25)."});
     rt.signP = 0.03;
     rt.signsRandom = false;

@@ -22,6 +22,24 @@ struct WebEditor {
         auto sheet = val::object();
         const auto& def = kin::model_def(app.model_);
         sheet.set("run", app.run_label(app.current_));
+        sheet.set("index", app.current_);
+        auto runs = val::array();
+        for (int k = 0; k < static_cast<int>(app.runs_.size()); ++k) {
+            auto r = val::object();
+            const auto& run = app.runs_[static_cast<size_t>(k)];
+            r.set("name", app.run_label(k));
+            r.set("level", run.level);
+            r.set("status", !run.error.empty() ? run.error :
+                            app.run_stale(k) ? std::string("Fit again") :
+                            app.fitted_for_save(k) ? std::string("Fitted") : std::string("Unfitted"));
+            runs.call<void>("push", r);
+        }
+        sheet.set("runs", runs);
+        sheet.set("enzyme", app.enzymeText_);
+        sheet.set("substrate", app.assaySubstrateText_);
+        sheet.set("km", app.assayKmText_);
+        sheet.set("time", std::to_string(static_cast<int>(app.rateTime_)));
+        sheet.set("levelName", app.levelName_);
         sheet.set("model", std::string(1, def.letter));
         std::string text;
         for (const auto& row : app.rows_)
@@ -33,7 +51,10 @@ struct WebEditor {
         if (tsv.empty()) return sheet;
         const auto& a = *app.analysis_;
         sheet.set("tsv", tsv);
-        sheet.set("reportProblem", app.report_problem());
+        auto problem = app.report_problem();
+        if (!problem.empty() && app.runs_.size() > 1)
+            problem += " Choose Fit all to update the other runs.";
+        sheet.set("reportProblem", problem);
         sheet.set("summary", app::plain_model_label(a.model(), a.request.params) + ", " +
                              std::to_string(a.fit.n) + " points. " +
                              (a.weights.empty() ? "Residual SD " + kin::fmt_g(a.fit.stdDev) + "."
@@ -89,9 +110,22 @@ struct WebEditor {
         return sheet;
     }
 
-    static val fit(const std::string& text, const std::string& letter, bool allowFew) {
+    static val select_run(int index) {
+        if (index == -1) session->add_run();
+        else session->select_run(index);
+        return snapshot();
+    }
+
+    static val save() {
+        session->save_analysis("/downloads/analysis.kinetics");
+        return snapshot();
+    }
+
+    // A failed trial or a request for confirmation must leave every run
+    // untouched, including its model, results and project dirty flag.
+    static val submit(const std::string& text, const std::string& letter, bool allowFew,
+                      const std::string& action, const val& fields) {
         auto failure = val::object();
-        auto& app = *session;
         const auto model = kin::model_from_letter(letter.empty() ? 0 : letter.front());
         const auto parsed = kin::parse_run_table(text);
         if (!model || !parsed.file || parsed.file->runs.size() != 1) {
@@ -103,19 +137,71 @@ struct WebEditor {
             failure.set("message", std::string("Enter at least one complete data pair."));
             return failure;
         }
-        if (*model != app.model_) app.set_model(*model);
-        app.set_table(points);
-        if (app.request_fit(allowFew)) return snapshot();
-        // The data are now in the editor even if the fit could not finish.
-        failure = snapshot();
-        failure.set("applied", true);
-        if (std::exchange(app.openFewPoints_, false)) {
+        App draft = *session;
+        draft.openFewPoints_ = false;
+        if (*model != draft.model_) draft.set_model(*model);
+        draft.set_table(points);
+        if (!fields.isUndefined()) {
+            for (size_t i = 0; i < draft.runs_.size(); ++i) {
+                auto level = fields["levels"][static_cast<unsigned>(i)].as<std::string>();
+                if (draft.runs_[i].level != level) {
+                    draft.runs_[i].level = std::move(level);
+                    draft.level_changed();
+                }
+            }
+            const auto time = static_cast<kin::TimeUnit>(fields["time"].as<int>());
+            const auto enzyme = fields["enzyme"].as<std::string>();
+            const auto substrate = fields["substrate"].as<std::string>();
+            const auto km = fields["km"].as<std::string>();
+            if (draft.rateTime_ != time || draft.enzymeText_ != enzyme ||
+                draft.assaySubstrateText_ != substrate || draft.assayKmText_ != km) {
+                draft.assaySubstrateText_ = substrate;
+                draft.assayKmText_ = km;
+                draft.set_enzyme(enzyme, time);
+            }
+        }
+        bool ok = true;
+        if (action == "apply") ok = draft.validate_analysis(false, true);
+        else {
+            if (action == "all" && !kin::uses_level(*model)) {
+                for (int k = 0; k < static_cast<int>(draft.runs_.size()); ++k) {
+                    const int count = draft.run_point_count(k);
+                    if (!count) {
+                        draft.error(draft.run_label(k) + " needs data before fitting all runs.");
+                        ok = false;
+                        break;
+                    }
+                    if (!allowFew && kin::too_few_points(*model, draft.params_, static_cast<size_t>(count))) {
+                        draft.openFewPoints_ = true;
+                        ok = false;
+                        break;
+                    }
+                }
+                if (ok) ok = draft.fit_all_runs();
+            } else ok = draft.request_fit(allowFew);
+        }
+        if (ok) {
+            *session = std::move(draft);
+            return snapshot();
+        }
+        if (draft.openFewPoints_) {
             failure.set("few", true);
-            failure.set("message", std::string("Too few points for a reliable fit. Add data or choose Fit anyway."));
+            failure.set("message", std::string("Too few points for a reliable fit. Add data or confirm the fit."));
         } else {
-            failure.set("message", app.has_error() ? app.notice_->text : std::string("The fit did not converge."));
+            auto message = draft.has_error() ? draft.notice_->text : std::string("The fit did not converge.");
+            if (action == "all") {
+                for (size_t i = 0; i < draft.runs_.size(); ++i) {
+                    if (!draft.runs_[i].error.empty())
+                        message += " " + draft.run_label(static_cast<int>(i)) + " — " + draft.runs_[i].error;
+                }
+            }
+            failure.set("message", message);
         }
         return failure;
+    }
+
+    static val fit(const std::string& text, const std::string& letter, bool allowFew) {
+        return submit(text, letter, allowFew, "fit", val::undefined());
     }
 
     static std::string results_csv() {
@@ -131,6 +217,10 @@ struct WebEditor {
 
 EMSCRIPTEN_BINDINGS(table_view) {
     emscripten::function("cancelTablePaste", &app::cancel_table_paste);
+    emscripten::function("cancelFileRead", &app::cancel_file_read);
+    emscripten::function("selectSheetRun", &WebEditor::select_run);
+    emscripten::function("saveSheet", &WebEditor::save);
+    emscripten::function("submitSheet", &WebEditor::submit);
     emscripten::function("readSheet", &WebEditor::snapshot);
     emscripten::function("fitSheet", &WebEditor::fit);
     emscripten::function("writeSheetReport", &WebEditor::report);
@@ -144,6 +234,7 @@ void install_web_editor(App& app) {
         auto model = val::object();
         model.set("letter", std::string(1, def.letter));
         model.set("name", std::string(equation_name(def.id)));
+        model.set("level", std::string(def.zName));
         model.set("axes", std::string(def.xName) + " and " + std::string(def.yName) +
                           (def.zName.empty() ? "" : ". All runs are fitted together using their " +
                                                      std::string(def.zName) + " levels."));

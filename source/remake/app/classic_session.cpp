@@ -58,7 +58,9 @@ public:
             a_.set_table(pts);
         }
         a_.dataSource_ = source;
-        a_.dataRun_ = run;
+        if (change == classic::TableChange::Replace)
+            a_.runs_[static_cast<size_t>(a_.current_)].sourceNumber = run;
+        a_.dataRun_ = a_.runs_[static_cast<size_t>(a_.current_)].sourceNumber;
         a_.commit_run();
     }
 

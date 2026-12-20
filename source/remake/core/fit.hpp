@@ -80,6 +80,7 @@ struct FitResult {
     double stdDev = 0.0;      // sqrt(sse / dof); NaN when dof <= 0
     Matrix cov;               // of the parameters: 0 for fixed ones, NaN if not estimable
     int n = 0;                // points
+    bool identifiable = true;  // free-parameter sensitivity matrix has full column rank
     int nFree = 0;            // parameters fitted
     int dof = 0;              // n - nFree
     std::vector<IterationRecord> history;

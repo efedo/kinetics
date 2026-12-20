@@ -20,13 +20,15 @@ namespace kin {
 //   RN2   v21  v22  v23 ...
 //   #
 //
-// Letters, quotes and other text are skipped (a stray '-' or '.' reads as 0,
-// as atof() did); numbers may be separated by spaces, commas or tabs. A
+// Numeric tokens must be complete. Quoted numbers and RN/run labels are
+// accepted. Values may be separated by spaces, commas or tabs. A
 // velocity of -1 (any negative value in v3.51) marks a missing measurement.
 struct SpreadsheetRun {
     int number = 0;         // the number on its line; in a table of runs, 1, 2, ... in order
     std::vector<double> y;  // one per substrate column; NaN for an empty cell
     std::string name;       // the run's heading in a table of runs, if any
+    std::optional<double> level{};
+    std::optional<int> sourceNumber{};
 };
 
 enum class MissingValues { Blanks, MinusOne, Negative };
@@ -34,6 +36,8 @@ enum class MissingValues { Blanks, MinusOne, Negative };
 struct SpreadsheetFile {
     std::vector<double> x;  // substrate concentrations (column headings)
     std::vector<SpreadsheetRun> runs;
+    std::string levelName{};
+    bool explicitLevels = false;
 
     // The first run with that number, or null.
     const SpreadsheetRun* find_run(int number) const;
@@ -77,11 +81,12 @@ bool is_v351_spreadsheet(std::string_view text);
 // What a run's heading says it was measured at, when the runs differ in a
 // second concentration (an inhibitor's, say): a number alone ("5"), or a
 // name, '=' and a number ("[I] = 5", "[I]=5 uM": a unit after the number and
-// a space is ignored, but "5uM" is not a number). Nothing for a heading such
+// a space is retained, but "5uM" is not a number). Nothing for a heading such
 // as "Run 2" or "WT".
 struct HeadingLevel {
     std::string name;  // "[I]"; empty for a number alone
     double value = 0.0;
+    std::string unit{};
 };
 std::optional<HeadingLevel> level_from_heading(std::string_view heading);
 
@@ -94,8 +99,11 @@ std::optional<HeadingLevel> level_from_heading(std::string_view heading);
 struct NamedPoints {
     std::string name;
     std::vector<Point> points;
+    std::optional<double> level{};
+    std::optional<int> sourceNumber{};
 };
-std::string format_run_table(const std::vector<NamedPoints>& runs, std::string_view xHeading);
+std::string format_run_table(const std::vector<NamedPoints>& runs, std::string_view xHeading,
+                             std::string_view levelName = {});
 
 // ---- MPA file (MicroPlate Analysis program) -------------------------------
 //
@@ -125,6 +133,8 @@ std::string format_xy_table(const std::vector<Point>& rows, std::string_view xNa
 // The file's bytes as they are (binary: line ends and any BOM are kept).
 std::optional<std::string> read_text_file(const std::filesystem::path& path);
 // Replaces the file, or appends to it; false if it can't be opened or written.
+// Create only if absent, using an exclusive open at the time of writing.
+bool create_text_file(const std::filesystem::path& path, std::string_view text);
 bool write_text_file(const std::filesystem::path& path, std::string_view text, bool append);
 
 namespace detail {

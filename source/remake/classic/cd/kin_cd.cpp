@@ -319,6 +319,8 @@ Task<void> calculate(std::optional<int> run, bool batch = false) {
         again.maxIterations = stop;
         if (auto partial = kin::analyse(again); partial.analysis) {
             outcome = std::move(partial);
+            outcome.analysis->fit.status = kin::FitStatus::NoImprovement;
+            outcome.analysis->fit.message = "Fit stopped by the user.";
             aborted = true;
         }
     }

@@ -41,7 +41,7 @@
   #status { position: fixed; inset: 0; display: flex; flex-direction: column; gap: 0.5rem;
             align-items: center; justify-content: center; text-align: center; padding: 1rem; }
   canvas { display: block; outline: none; }
-  #table-view, #sheet button, #sheet select, #sheet textarea {
+  #table-view, #sheet button, #sheet select, #sheet textarea, #sheet input {
     font: inherit; padding: .55em .8em; border: 1px solid currentColor; border-radius: .4em;
   }
   #table-view { position: fixed; top: 2px; right: 6px; font-size: 14px;
@@ -55,7 +55,12 @@
   #sheet p { margin: .5rem 0; }
   #sheet textarea { width: 100%; box-sizing: border-box; font-family: monospace; }
   #sheet label { display: block; font-weight: bold; }
-  #sheet select { max-width: 100%; }
+  #sheet select, #sheet input { box-sizing: border-box; max-width: 100%; }
+  #sheet input { width: 9em; }
+  #sheet .actions > div { max-width: 100%; }
+  #sheet details { margin-block: .7em; }
+  #sheet summary { cursor: pointer; font-weight: bold; }
+  #sheet .actions label { overflow-wrap: anywhere; }
   #sheet .actions { display: flex; flex-wrap: wrap; gap: .55rem; margin-top: .7rem; align-items: end; }
   #sheet .actions div { min-width: 0; }
   #sheet button:enabled { cursor: pointer; }
@@ -82,8 +87,27 @@
     <h1 id="sheet-title">Kinetics table view</h1>
     <p id="sheet-run"></p>
     <form>
+      <div class="actions">
+        <div><label for="sheet-runs">Run</label><select id="sheet-runs"></select></div>
+        <button type="button" id="new-run">Add run</button>
+        <button type="button" id="fit-all">Fit all</button>
+        <button type="button" id="apply-sheet">Apply edits</button>
+        <button type="button" id="save-project">Save analysis</button>
+      </div>
+      <details id="sheet-settings">
+        <summary>Levels and assay settings</summary>
+        <div class="actions" id="sheet-levels"></div>
+        <div class="actions">
+          <div><label for="sheet-enzyme">Enzyme [E]t</label><input id="sheet-enzyme" inputmode="decimal"></div>
+          <div><label for="sheet-time">Rate per</label><select id="sheet-time">
+            <option value="1">Second</option><option value="2">Minute</option><option value="3">Hour</option>
+          </select></div>
+          <div><label for="sheet-substrate">Assay [S]</label><input id="sheet-substrate" inputmode="decimal"></div>
+          <div><label for="sheet-km">Assay Km</label><input id="sheet-km" inputmode="decimal"></div>
+        </div>
+      </details>
       <label for="pairs">Data pairs</label>
-      <p id="pairs-hint">Paste two columns separated by commas or tabs, one pair per line. Fit updates this run in the graph too.</p>
+      <p id="pairs-hint">Paste two columns separated by commas or tabs, one pair per line. Fit updates the graph. Apply edits keeps changes without fitting and lets you switch runs.</p>
       <textarea id="pairs" rows="6" wrap="off" spellcheck="false" autofocus aria-describedby="pairs-hint axes"></textarea>
       <div class="actions">
         <div><label for="equation">Equation</label><select id="equation" aria-describedby="axes"></select></div>

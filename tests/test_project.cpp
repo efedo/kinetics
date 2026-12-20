@@ -81,8 +81,9 @@ TEST_CASE(project_defaults_and_errors, "project: missing settings, other paramet
           "Line 2: this analysis was saved by a newer version of Kinetics (format 3).");
     CHECK(parse_project("Kinetics analysis\nrun = A\n1, 2\none, two\n").error ==
           "Line 4 is not a point (x, y): 'one, two'.");
-    // Unknown settings and points before any run are ignored.
-    const auto loose = parse_project("Kinetics analysis\ncolour = blue\n1, 2\nrun = A\n3, 4\n");
+    // A named extension can be skipped. A measurement must belong to a run.
+    CHECK(!parse_project("Kinetics analysis\n1, 2\nrun = A\n3, 4\n").project);
+    const auto loose = parse_project("Kinetics analysis\ncolour = blue\nrun = A\n3, 4\n");
     CHECK(loose.project && loose.project->runs.size() == 1 &&
           same_points(loose.project->runs[0].points, {{3, 4}}));
 }
@@ -129,13 +130,13 @@ TEST_CASE(run_table_round_trip, "import: runs saved as a spreadsheet read back, 
         {"Mutant, 2", {{0.5, 0.5}, {4, 2.5}, {kNaN, 9}, {1, kNaN}}},  // other concentrations; incomplete points
     };
     const auto text = format_run_table(runs, "[S]");
-    CHECK(text.rfind("[S],WT,Mutant  2\n", 0) == 0);  // separators in a name become spaces
+    CHECK(text.rfind("[S],WT,\"Mutant, 2\"\n", 0) == 0);
     const auto back = parse_run_table(text);
     CHECK(back.file.has_value());
     if (!back.file) return;
     CHECK(back.file->runs.size() == 2);
     if (back.file->runs.size() != 2) return;
-    CHECK(back.file->runs[0].name == "WT" && back.file->runs[1].name == "Mutant  2");
+    CHECK(back.file->runs[0].name == "WT" && back.file->runs[1].name == "Mutant, 2");
     CHECK(same_points(back.file->points(back.file->runs[0], true), sorted(runs[0].points)));
     CHECK(same_points(back.file->points(back.file->runs[1], true), {{0.5, 0.5}, {4, 2.5}}));
     // Nothing to write but the headings.

@@ -595,6 +595,11 @@ Task<void> print_results(int ASK) {
     if (ASK) flush_download();
     // v3.51: with no destination nothing at all happens.
     if (output.location == NONE) co_return;
+    const auto* a = session().printable_result();
+    if (!a) {
+        co_await print_error("Fit again before printing");
+        co_return;
+    }
 
     fs::path target;
     bool append = true;
@@ -609,11 +614,6 @@ Task<void> print_results(int ASK) {
         append = output.newfile != YES;  // a new file's first report replaces its contents
     }
 
-    const kin::Analysis* a = session().result();
-    if (!a) {
-        co_await print_error("Parameters NOT calculated");
-        co_return;
-    }
     // v3.51 opened the file, showed "Writing to file" for 0.7 s (or
     // "Printing" for 1 s) and then wrote; here the writing comes first, as it
     // is also the test that the file opens.

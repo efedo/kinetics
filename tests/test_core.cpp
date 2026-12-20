@@ -267,7 +267,7 @@ void test_residual_tests() {
     CHECK(r2.runs == 8 && r2.runsRandom);
     auto r3 = residual_tests(ModelId::Linear, allPositive, zero);
     CHECK_NEAR(r3.signP, 2.0 / 256.0, 1e-12);
-    CHECK(!r3.signsRandom && !r3.runsRandom);
+    CHECK(!r3.signsRandom && !r3.runsTestable);
     std::vector<Point> few(blocks.begin(), blocks.begin() + 6);
     CHECK(!residual_tests(ModelId::Linear, few, zero).runsTestable);
 }

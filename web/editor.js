@@ -22,7 +22,16 @@ Module.installTableView = function (models) {
   const results = byId("sheet-results"), back = byId("close-sheet"), saveCSV = byId("export-sheet");
   const announce = text => { byId("sheet-status").textContent = text; };
   for (const m of models) equation.add(new Option(m.name, m.letter));
-  let original, current, allowFew = false;
+  const runs = byId("sheet-runs"), levels = byId("sheet-levels"), add = byId("new-run");
+  const fitAll = byId("fit-all"), apply = byId("apply-sheet"), save = byId("save-project");
+  const settings = ["enzyme", "substrate", "km", "time"];
+  let original, current, confirmAction;
+  function fields() {
+    const values = {levels: Array.from(levels.querySelectorAll("input"), el => el.value)};
+    for (const key of settings) values[key] = byId("sheet-" + key).value;
+    values.time = Number(values.time);
+    return values;
+  }
 
   function table(id, columns, rows) {
     const t = byId(id);
@@ -58,9 +67,15 @@ Module.installTableView = function (models) {
 
   function render(sheet) {
     current = sheet;
-    allowFew = !!sheet.few;
-    fit.textContent = allowFew ? "Fit anyway" : "Fit";
+    confirmAction = sheet.few ? sheet.action : null;
+    fit.textContent = confirmAction === "fit" ? "Fit anyway" : "Fit";
+    fitAll.textContent = confirmAction === "all" ? "Fit all anyway" : "Fit all";
+    runs.disabled = add.disabled = save.disabled = !!Module.tableDraft;
+    apply.disabled = !Module.tableDraft;
     const model = models[equation.selectedIndex];
+    levels.querySelectorAll("label").forEach((label, i) => {
+      label.textContent = (original.levelName || model.level || "Level") + " — " + original.runs[i].name;
+    });
     byId("axes").textContent = "Columns for " + model.name + " are " + model.axes;
     back.textContent = Module.tableDraft ? "Discard edits and return" : "Return to graph";
     copy.disabled = saveCSV.disabled = results.hidden = !sheet.tsv;
@@ -88,21 +103,55 @@ Module.installTableView = function (models) {
     byId("sheet-run").textContent = sheet.run;
     data.value = sheet.data;
     equation.value = sheet.model;
+    runs.replaceChildren();
+    levels.replaceChildren();
+    sheet.runs.forEach((r, i) => {
+      runs.add(new Option(r.name + " — " + r.status, String(i)));
+      const div = document.createElement("div");
+      const label = document.createElement("label"), input = document.createElement("input");
+      input.id = label.htmlFor = "level-" + i;
+      input.inputMode = "decimal";
+      input.value = r.level;
+      div.append(label, input);
+      levels.append(div);
+    });
+    runs.selectedIndex = sheet.index;
+    for (const key of settings) byId("sheet-" + key).value = sheet[key];
     render(sheet);
   }
 
   function edit() {
-    Module.tableDraft = data.value !== original.data || equation.value !== original.model;
-    render(Module.tableDraft ? {message: "Data or equation changed. Fit to update results."} : original);
+    Module.tableDraft = data.value !== original.data || equation.value !== original.model ||
+      settings.some(key => byId("sheet-" + key).value !== original[key]) ||
+      fields().levels.some((level, i) => level !== original.runs[i].level);
+    render(Module.tableDraft ? {message: "Choose Fit, Fit all or Apply edits to keep your changes."} : original);
   }
   data.addEventListener("input", edit);
   equation.addEventListener("change", edit);
+  byId("sheet-settings").addEventListener("input", edit);
+  runs.onchange = () => { load(Module.selectSheetRun(runs.selectedIndex)); data.focus(); };
+  add.onclick = () => { load(Module.selectSheetRun(-1)); data.focus(); };
+  save.onclick = () => {
+    const sheet = Module.saveSheet();
+    load(sheet);
+    announce(sheet.message || "Saved analysis. Check your downloads.");
+  };
+  function submit(action) {
+    const sheet = Module.submitSheet(data.value, equation.value, action === confirmAction, action, fields());
+    if (sheet.runs) {
+      load(sheet);
+      if (action === "apply") announce("Edits applied. Fit to update results.");
+    } else {
+      sheet.action = action;
+      render(sheet);
+    }
+  }
   dialog.querySelector("form").addEventListener("submit", e => {
     e.preventDefault();
-    const sheet = Module.fitSheet(data.value, equation.value, allowFew);
-    if (sheet.tsv || sheet.applied) load(sheet);
-    else render(sheet);
+    submit("fit");
   });
+  fitAll.onclick = () => submit("all");
+  apply.onclick = () => submit("apply");
 
   copy.onclick = async () => {
     const sheet = current;
@@ -117,6 +166,7 @@ Module.installTableView = function (models) {
   saveCSV.onclick = () => announce(Module.exportSheetResults());
   entry.onclick = () => {
     Module.cancelTablePaste();
+    Module.cancelFileRead();
     dialog.showModal();
     load(Module.readSheet());
     dialog.scrollTop = 0;

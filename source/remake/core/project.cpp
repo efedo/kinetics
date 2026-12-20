@@ -1,4 +1,5 @@
 #include "core/project.hpp"
+#include <set>
 
 #include <algorithm>
 #include <cctype>
@@ -105,6 +106,8 @@ std::string format_project(const Project& p) {
     for (const auto& r : p.runs) {
         s += "\nrun = " + one_line(r.name) + "\n";
         s += std::string("fitted = ") + (r.fitted ? "1" : "0") + "\n";
+        if (r.sourceNumber) s += "source number = " + std::to_string(*r.sourceNumber) + "\n";
+        if (!r.fitError.empty()) s += "fit error = " + one_line(r.fitError) + "\n";
         if (r.level) s += "level = " + number(*r.level) + "\n";
         for (const auto& pt : r.points) s += number(pt.x) + ", " + number(pt.y) + "\n";
     }
@@ -149,6 +152,7 @@ ProjectParse parse_project(std::string_view text) {
     };
     std::vector<std::pair<std::string, ParamLine>> params;
     ProjectRun* run = nullptr;
+    std::set<std::string> keys;
     auto invalid = [](size_t line, const std::string& reason) {
         return ProjectParse{std::nullopt, "Line " + std::to_string(line) + ": " + reason + "."};
     };
@@ -159,9 +163,23 @@ ProjectParse parse_project(std::string_view text) {
         std::string_view value;
         if (split_key(line, key, value)) {
             auto badValue = [&] { return invalid(i + 1, "invalid " + key + " '" + std::string(value) + "'"); };
+            if (key.empty() || !std::isalpha(static_cast<unsigned char>(key.front())) ||
+                key.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789 _-") != std::string::npos)
+                return invalid(i + 1, "expected a setting name or a point (x, y)");
+            if (key != "run" && key != "parameter" && !keys.insert(key).second)
+                return invalid(i + 1, "duplicate " + key);
             if (key == "run") {
+                keys.clear();
                 p.runs.push_back(ProjectRun{std::string(value), {}, false, std::nullopt});
                 run = &p.runs.back();
+                continue;
+            } else if (key == "source number") {
+                if (!run || !to_int(value)) return badValue();
+                run->sourceNumber = to_int(value);
+                continue;
+            } else if (key == "fit error") {
+                if (!run || value.empty()) return badValue();
+                run->fitError = std::string(value);
                 continue;
             } else if (key == "fitted") {
                 const auto flag = to_flag(value);
@@ -257,7 +275,7 @@ ProjectParse parse_project(std::string_view text) {
             if (run) return invalid(i + 1, key + " must precede the first run");
             continue;
         }
-        if (!run) continue;
+        if (!run) return invalid(i + 1, "expected a run before the first point");
         // A point: "x, y", either of which may be empty.
         const size_t comma = line.find(',');
         const auto xs = comma == std::string_view::npos ? line : line.substr(0, comma);
@@ -285,6 +303,8 @@ ProjectParse parse_project(std::string_view text) {
         if (q.value) d.value = *q.value;
         if (q.min) d.min = *q.min;
         if (q.max) d.max = *q.max;
+        if (def.family == Family::Linear && (d.min != pd.min || d.max != pd.max))
+            return invalid(q.line, "linear regression does not support bounds on " + name);
         if (d.min > d.max) return invalid(q.line, "lower bound exceeds upper bound for " + name);
         if (d.fixed && !pd.fixable) return invalid(q.line, name + " cannot be fixed");
         if (q.meanAtZero && (!d.fixed || pd.role != Role::V0))

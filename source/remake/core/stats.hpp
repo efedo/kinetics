@@ -53,6 +53,7 @@ struct LinearRegression {
     int df = 0;                  // its degrees of freedom, n - 2 (n - 1 through a point)
 
     // t statistics (absolute values) and two-tailed probabilities.
+    // A free coefficient with no positive standard error has NaN for both.
     double tSlopeVs0 = 0.0, pSlopeVs0 = 1.0;
     double tSlopeVs1 = 0.0, pSlopeVs1 = 1.0;
     double tIntercept = 0.0, pIntercept = 1.0;
@@ -79,7 +80,7 @@ struct ResidualTests {
     int positives = 0;
     int negatives = 0;
     int runs = 0;
-    bool runsTestable = false;  // needs at least 8 non-zero residuals
+    bool runsTestable = false;  // needs both signs and at least 8 non-zero residuals
     double runsP = 1.0;         // P(R <= observed runs)
     bool runsRandom = true;     // runsP > 0.05
     double signP = 1.0;         // two-tailed sign (binomial) test

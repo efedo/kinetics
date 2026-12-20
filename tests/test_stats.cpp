@@ -353,9 +353,9 @@ TEST_CASE(stats_regression_perfect_line, "stats: points exactly on a line: zero 
     CHECK(lr.msError == 0.0 && lr.sdSlope == 0.0 && lr.sdIntercept == 0.0);
     CHECK(lr.r == 1.0 && lr.sdR == 0.0);
     CHECK(std::isinf(lr.fRegression) && lr.pRegression == 0.0);
-    CHECK(lr.tSlopeVs0 >= 1e6 && lr.pSlopeVs0 < 1e-5);
-    CHECK(lr.tSlopeVs1 >= 1e6 && lr.pSlopeVs1 < 1e-5);
-    CHECK(lr.tIntercept >= 1e6 && lr.pIntercept < 1e-5);
+    CHECK(std::isnan(lr.tSlopeVs0) && std::isnan(lr.pSlopeVs0));
+    CHECK(std::isnan(lr.tSlopeVs1) && std::isnan(lr.pSlopeVs1));
+    CHECK(std::isnan(lr.tIntercept) && std::isnan(lr.pIntercept));
 }
 
 TEST_CASE(stats_regression_flat, "stats: constant Y has zero slope and zero correlation") {
@@ -424,19 +424,12 @@ TEST_CASE(stats_regression_through_point_edges, "stats: regression through a fix
     CHECK(flat.ok && flat.slope == 0.0 && flat.r == 0.0 && flat.ssTotal == 0.0);
 }
 
-// With zero residual variance and a coefficient that is exactly 0, the t
-// statistic is 0/0. (Found by this test and fixed; the rest of this comment
-// describes the old behaviour.) fill_t_tests() substituted the "infinite t" sentinel
-// 1e6 whenever sd == 0, so a slope of exactly 0 is reported as significantly
-// different from 0 (P ~ 6e-7 for df 1), and the regression F (0/0) is set to
-// infinity (P = 0). For constant Y there is no evidence of any slope: the
-// expected P is 1 (or undefined), not ~0. The same happens to the intercept
-// of exact data through the origin (y = 2x gives tIntercept = 1e6).
+// There is no ordinary t test for an exact line.
 TEST_CASE(stats_zero_over_zero, "stats: a coefficient of exactly 0 with zero SD is not significant") {
     const auto lr = linear_regression(points({1, 2, 3}, {5, 5, 5}));
     CHECK(lr.ok && lr.slope == 0.0 && lr.sdSlope == 0.0);
-    CHECK(lr.pSlopeVs0 == 1.0);    // actual: t = 1e6, P = 6.4e-7
-    CHECK(lr.pRegression == 1.0);  // actual: F = inf, P = 0
+    CHECK(std::isnan(lr.pSlopeVs0));
+    CHECK(lr.pRegression == 1.0);
 }
 
 // ---------------------------------------------------------------------------
@@ -491,13 +484,13 @@ TEST_CASE(stats_residual_tests_zeros, "stats: zero residuals are shown as 0 and 
     CHECK_NEAR(few.signP, 1.0, 1e-15);  // 3 vs 3
 }
 
-TEST_CASE(stats_residual_tests_one_sign, "stats: residuals all of one sign fail both tests") {
-    // 9 positives: sign test 2/2^9; a single run is the least likely
-    // arrangement, and with no negatives the runs probability is 0.
-    const auto rt = residual_tests(ModelId::Linear, signed_points("+++++++++"), kZeroLine);
-    CHECK(rt.runs == 1 && rt.runsTestable);
-    CHECK_NEAR(rt.signP, 2.0 / 512.0, 1e-15);
-    CHECK(rt.runsP == 0.0 && !rt.runsRandom && !rt.signsRandom);
+TEST_CASE(stats_residual_tests_one_sign, "stats: a single sign has only one possible ordering") {
+    for (auto seq : {"+++++++++", "---------"}) {
+        const auto rt = residual_tests(ModelId::Linear, signed_points(seq), kZeroLine);
+        CHECK(rt.runs == 1 && !rt.runsTestable);
+        CHECK_NEAR(rt.signP, 2.0 / 512.0, 1e-15);
+        CHECK(rt.runsP == 1.0 && rt.runsRandom && !rt.signsRandom);
+    }
 }
 
 TEST_CASE(stats_residual_tests_model_and_replicates, "stats: residual signs use the model curve and replicate means") {

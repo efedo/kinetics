@@ -28,6 +28,8 @@
 //
 //   run = WT
 //   level = 5
+//   source number = 42
+//   fit error = Too few observations
 //
 //   run = WT
 //   fitted = 1
@@ -64,6 +66,8 @@ struct ProjectRun {
     std::vector<Point> points;  // as entered; NaN for an empty cell
     bool fitted = false;        // had results when saved: fit again on opening
     std::optional<double> level;  // the second concentration it was measured at
+    std::optional<int> sourceNumber{};
+    std::string fitError{};  // preserve a failed automatic refit across a save
 };
 
 struct Project {

@@ -33,6 +33,7 @@ struct Run {
     bool stale = false;                      // the equation or settings changed since the fit
     std::string error;                       // why its last fit failed
     std::string level;                       // the second concentration it was measured at, as typed
+    std::optional<int> sourceNumber{};         // run number from the imported spreadsheet
 };
 
 // The classic interface's imported file (v3.51's spreadsheet or MPA file,
@@ -70,6 +71,7 @@ struct BatchState {
 struct ReportState {
     kin::ReportOptions options;
     std::filesystem::path file;  // output file for "Write report"
+    bool exclusiveCreate = false;  // destination was absent when selected
     bool newFile = true;         // next write starts the file afresh (truncates it)
     int nextNumber = 1;          // the next report's sequential number
     std::string status;          // the last report action, shown on the Report tab

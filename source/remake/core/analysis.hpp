@@ -132,6 +132,8 @@ struct Analysis {
     // Free parameters that ended at (within a relative 1e-9 of) a bound: the
     // the usual two-sided interval is unreliable for them and their derived quantities.
     std::vector<BoundHit> parameters_at_bounds() const;
+    bool hill_test_constrained(size_t index) const;
+    bool reportable(bool stale) const { return !stale && fit.status == FitStatus::Converged; }
 };
 
 // Either an analysis, or the reason there is none.

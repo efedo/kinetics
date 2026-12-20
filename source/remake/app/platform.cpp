@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <imgui.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib>
 #include <mutex>
@@ -22,9 +23,9 @@ std::mutex g_mutex;
 std::vector<FileDialogResult> g_results;
 std::optional<std::string> g_paste;  // web: text read for Paste data, until taken
 
-void push_result(FilePurpose purpose, std::string path) {
+void push_result(FilePurpose purpose, std::string path, bool upload = false) {
     std::lock_guard lock(g_mutex);
-    g_results.push_back({purpose, std::move(path)});
+    g_results.push_back({purpose, upload, std::move(path)});
 }
 
 }  // namespace
@@ -160,6 +161,7 @@ std::optional<std::string> request_clipboard_text() {
 }
 
 void cancel_table_paste() {}
+void cancel_file_read() {}
 
 void persist_file(const std::filesystem::path&) {}
 void restore_persisted_file(const std::filesystem::path&) {}
@@ -179,6 +181,7 @@ struct FieldPaste {
     std::string before, text;
 };
 unsigned nextTicket = 0;
+unsigned fileTicket = 0;
 std::optional<unsigned> tableTicket;
 std::optional<FieldPaste> fieldPaste;
 }  // namespace
@@ -186,8 +189,10 @@ std::optional<FieldPaste> fieldPaste;
 extern "C" {
 
 // Called by js_open_file with the file's path in the in-memory file system.
-EMSCRIPTEN_KEEPALIVE void kinetics_web_file_chosen(int purpose, const char* path) {
-    push_result(static_cast<FilePurpose>(purpose), path ? path : "");
+EMSCRIPTEN_KEEPALIVE int kinetics_web_file_current(unsigned ticket) { return ticket == fileTicket; }
+
+EMSCRIPTEN_KEEPALIVE void kinetics_web_file_chosen(unsigned ticket, int purpose, const char* path) {
+    if (ticket == fileTicket) push_result(static_cast<FilePurpose>(purpose), path ? path : "", true);
 }
 
 // Late replies, including failures, must still belong to the active request.
@@ -209,25 +214,31 @@ EM_JS_DEPS(kinetics_platform, "$stringToNewUTF8,$UTF8ToString");
 // The file is read into the in-memory file system under /uploads (a file of
 // the same name is replaced). Nothing is queued if the picker is cancelled,
 // and the hidden input is then left in the page.
-EM_JS(void, js_open_file, (int purpose, const char* accept), {
+EM_JS(void, js_open_file, (unsigned ticket, int purpose, const char* accept), {
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = UTF8ToString(accept);
     input.style.display = 'none';
     document.body.appendChild(input);
-    input.addEventListener('change', () => {
+    input.addEventListener('cancel', () => input.remove(), {once: true});
+    input.addEventListener('change', async () => {
         const file = input.files && input.files[0];
         input.remove();
         if (!file) return;
-        file.arrayBuffer().then((buf) => {
-            try { FS.mkdir('/uploads'); } catch (e) {}
-            const path = '/uploads/' + file.name.replace(/[\\/]/g, '_');
+        try {
+            const buf = await file.arrayBuffer();
+            if (!_kinetics_web_file_current(ticket)) return;
+            const dir = '/uploads/' + ticket;
+            FS.mkdirTree(dir);
+            const path = dir + '/' + file.name.replace(/[\\/]/g, '_');
             FS.writeFile(path, new Uint8Array(buf));
             const p = stringToNewUTF8(path);
-            _kinetics_web_file_chosen(purpose, p);
-            _free(p);
-        });
-    });
+            try { _kinetics_web_file_chosen(ticket, purpose, p); }
+            finally { _free(p); }
+        } catch (error) {
+            _kinetics_web_file_chosen(ticket, purpose, 0);
+        }
+    }, {once: true});
     input.click();
 });
 
@@ -338,7 +349,17 @@ void platform_init(SDL_Window*) {
     pio.Platform_SetClipboardTextFn = web_set_clipboard;
 }
 
-void show_open_dialog(FilePurpose purpose, const std::string&) { js_open_file(static_cast<int>(purpose), accept_for(purpose)); }
+void cancel_file_read() {
+    ++fileTicket;
+    std::lock_guard lock(g_mutex);
+    std::erase_if(g_results, [](const auto& r) { return r.upload; });
+}
+
+void show_open_dialog(FilePurpose purpose, const std::string&) {
+    cancel_table_paste();
+    cancel_file_read();
+    js_open_file(fileTicket, static_cast<int>(purpose), accept_for(purpose));
+}
 
 // There is no save dialog in a browser: the file is written under
 // /downloads and offered as a download by file_written().

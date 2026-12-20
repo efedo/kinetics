@@ -255,14 +255,17 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
         if (u.any && !u.params[i].empty()) os << " " << u.params[i];
         if (r.value != 0.0 && std::isfinite(r.value) && std::isfinite(r.sd))
             os << printf_str("  (%.2f%%)", std::fabs(r.sd * 100.0 / r.value));
+        if (r.fixed) os << "  (fixed)";
         if (r.derived) os << "  (derived)";
         if (r.atBound) os << (r.derived ? "  (input at limit)" : "  (at limit)");
         os << "\n";
     }
     if (a.linear && a.fit.stdDev == 0.0)
         os << "\n" << in << "The line fits exactly. The fitted coefficients have zero standard deviation.\n";
-    else
-        os << "\n" << in << "A std. dev. of +/- 0 indicates that this parameter was fixed.\n";
+    else if (a.fit.nFree == 0)
+        os << "\n" << in << "Fixed curve evaluated. All parameters were supplied.\n";
+    else if (a.fit.stdDev == 0.0)
+        os << "\n" << in << "The curve fits exactly. The estimated residual variance is zero.\n";
 
     const auto interp = a.interpretation();
     if (!interp.empty()) os << "\n";

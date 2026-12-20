@@ -55,6 +55,10 @@ std::vector<PlainLine> plain_interpretation(const kin::Analysis& a) {
     if (a.linear) {
         const auto& lr = *a.linear;
         out.push_back({"Correlation coefficient r = " + kin::fmt_g(lr.r, 4) + " \xC2\xB1 " + kin::fmt_g(lr.sdR, 2) + "."});
+        if (lr.msError == 0.0) {
+            out.push_back({"Exact line. Coefficient tests are unavailable with zero residual variance."});
+            return out;
+        }
         out.push_back(significance("The slope", "0", lr.tSlopeVs0, lr.df, lr.pSlopeVs0));
         out.push_back(significance("The slope", "1", lr.tSlopeVs1, lr.df, lr.pSlopeVs1));
         if (!lr.interceptFixed) out.push_back(significance("The intercept", "0", lr.tIntercept, lr.df, lr.pIntercept));
@@ -80,29 +84,31 @@ std::vector<PlainLine> plain_interpretation(const kin::Analysis& a) {
     const bool inhibition = def.family == kin::Family::Inhibition;
     const std::string xName(def.xName);
     // (Tight binding's range is set by [E]t rather than by Ki,app.)
-    if (iK && m != kin::ModelId::TightBinding) {
+    if (iK && m != kin::ModelId::TightBinding && p[static_cast<size_t>(*iK)] != 0.0) {
         const double K = p[static_cast<size_t>(*iK)];
         const std::string k(def.params[static_cast<size_t>(*iK)].name);
         out.push_back({xName + " spans " + range_text(a.xMin / K, a.xMax / K) + " \xC3\x97 " + k +
                        "; about 0.2\xE2\x80\x93" "5 \xC3\x97 " + k + " is a good range."});
     }
-    if (!inhibition && iV) {
+    if (!inhibition && iV && p[static_cast<size_t>(*iV)] != 0.0) {
         const double V = p[static_cast<size_t>(*iV)];
         out.push_back({"v spans " + range_text(a.yMin / V, a.yMax / V) + " \xC3\x97 Vmax."});
-    } else if (inhibition && iV0) {
+    } else if (inhibition && iV0 && p[static_cast<size_t>(*iV0)] != 0.0) {
         const double v0 = p[static_cast<size_t>(*iV0)];
         out.push_back({"v spans " + range_text(a.yMin / v0, a.yMax / v0) + " \xC3\x97 v0."});
     }
     if (def.family == kin::Family::Activation && iV && iV0) {
         const double v0 = p[static_cast<size_t>(*iV0)];
-        out.push_back({"Fold activation (Vmax / v0): " +
-                       (v0 != 0.0 ? kin::fmt_g(p[static_cast<size_t>(*iV)] / v0, 3) : std::string("infinite")) + "."});
+        if (v0 != 0.0)
+            out.push_back({"Fold activation (Vmax / v0): " + kin::fmt_g(p[static_cast<size_t>(*iV)] / v0, 3) + "."});
     }
     if (ih) {
         const size_t j = static_cast<size_t>(*ih);
         if (a.fit.fixed[j]) {
             out.push_back({"The Hill coefficient was fixed, so it was not tested against 1."});
-        } else if (std::isfinite(a.fit.sd[j]) && a.fit.sd[j] > 0.0 && a.fit.dof > 0) {
+        } else if (a.hill_test_constrained(j)) {
+            out.push_back({"The Hill coefficient or its reference value is constrained by a limit. The two-sided test is unavailable."});
+        } else if (a.fit.identifiable && std::isfinite(a.fit.sd[j]) && a.fit.sd[j] > 0.0 && a.fit.dof > 0) {
             const double t = std::fabs(p[j] - 1.0) / a.fit.sd[j];
             const double pt = kin::t_two_tailed_p(t, a.fit.dof);
             auto line = significance("The Hill coefficient", "1", t, a.fit.dof, pt);
@@ -185,6 +191,12 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
     const auto& f = a.fit;
     auto name = [&](size_t j) { return std::string(def.params[j].name); };
 
+    if (f.nFree == 0)
+        caution.push_back({VerdictLevel::Caution, "Fixed curve evaluated. No parameters were fitted.",
+                           "Compare the predictions with the measurements and residuals."});
+    if (!f.identifiable)
+        bad.push_back({VerdictLevel::Bad, "These data cannot determine the free parameters independently.",
+                       "Add measurements at distinct inputs or fix a known parameter."});
     if (!a.linear && f.status != kin::FitStatus::Converged)
         bad.push_back({VerdictLevel::Bad, "The fit did not converge, so these may not be the best values.",
                        f.message + " Try a higher iteration limit or other initial estimates (Fitting options)."});
@@ -884,7 +896,8 @@ void App::draw_residuals_section(const kin::Analysis& a) {
     const auto& rt = a.residualTests;
     const bool pattern = (rt.runsTestable && !rt.runsRandom) || !rt.signsRandom;
     // Leave room for the help link when the full outcome will not fit.
-    const char* outcome = pattern ? "the residuals show a pattern" :
+    const char* outcome = rt.positives + rt.negatives == 0 ? "all residuals are zero" :
+                          pattern ? "the residuals show a pattern" :
                           rt.runsTestable ? "the signs look random" : "the signs are balanced";
     std::string label = std::string("Residuals and randomness tests: ") + outcome;
     if (ImGui::CalcTextSize(label.c_str()).x + 4 * ImGui::GetFontSize() > ImGui::GetContentRegionAvail().x)
@@ -910,14 +923,16 @@ void App::draw_residuals_section(const kin::Analysis& a) {
                  "the points on both sides of the curve with no pattern.");
     const std::string another = " Another equation may fit better.";
     if (!rt.runsTestable)
-        ImGui::TextDisabled("Runs test: needs at least 8 non-zero residuals.");
+        ImGui::TextDisabled("Runs test needs at least 8 non-zero residuals with both signs.");
     else if (rt.runsRandom)
         ImGui::Text("Runs test: the signs look random (%d runs, %s).", rt.runs, p_text(rt.runsP).c_str());
     else
         warning_text(("Runs test: the signs follow a pattern (" + std::to_string(rt.runs) + " runs, " +
                       p_text(rt.runsP) + ")." + another).c_str(), "");
     item_tooltip("Too few runs of the same sign mean the curve misses the data systematically.");
-    if (rt.signsRandom)
+    if (rt.positives + rt.negatives == 0)
+        ImGui::TextDisabled("The sign test needs non-zero residuals.");
+    else if (rt.signsRandom)
         ImGui::Text("Sign test: + and \xE2\x88\x92 residuals are balanced (%d +, %d \xE2\x88\x92, %s).", rt.positives,
                     rt.negatives, p_text(rt.signP).c_str());
     else
@@ -1029,6 +1044,8 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
         }
         const auto& f = r.analysis->fit;
         if (!r.converged()) ImGui::TextColored(palette().bad, "Did not converge");
+        else if (!r.analysis->fit.identifiable) ImGui::TextWrapped("The data cannot identify all constants.");
+        else if (r.analysis->fit.sse == 0.0) ImGui::TextWrapped("Exact fit. AICc comparison unavailable.");
         else if (!r.rankable()) ImGui::TextWrapped("Too few points for AICc");
         std::string stats = std::to_string(f.nFree) + " constants, residual SD " + kin::fmt_g(f.stdDev, 3);
         if (std::isfinite(r.deltaAicc)) stats += ", \xCE\x94" "AICc " + kin::fmt_g(r.deltaAicc, 3);

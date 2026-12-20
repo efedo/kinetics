@@ -17,38 +17,46 @@ namespace {
 
 constexpr double kNaN = std::numeric_limits<double>::quiet_NaN();
 
-// Tokenizer with the rules of v3.51 read_in_number(): skip anything that is
-// not a digit, '.', '-' or '#'; '#' is a marker; a number ends at a comma,
-// space, tab, line break or '#'.
+// The legacy format permits numbers across lines, quoted fields and run
+// labels. A malformed numeric token must never shift the following fields.
 class Scanner {
 public:
     explicit Scanner(std::string_view text) : t_(text) {}
 
-    enum class Kind { Number, Hash, End };
+    enum class Kind { Number, Hash, End, Invalid };
     struct Token {
         Kind kind;
         double value;
     };
 
-    Token next() {
-        while (pos_ < t_.size()) {
-            const char c = t_[pos_];
-            if (c == '#') {
-                ++pos_;
-                return {Kind::Hash, 0.0};
-            }
-            if (std::isdigit(static_cast<unsigned char>(c)) || c == '.' || c == '-') break;
+    Token next(bool runLabel = false) {
+        const auto separator = [](char c) {
+            return c == ',' || c == '"' || std::isspace(static_cast<unsigned char>(c));
+        };
+        while (pos_ < t_.size() && separator(t_[pos_])) ++pos_;
+        if (pos_ == t_.size()) return {Kind::End, 0};
+        if (t_[pos_] == '#') {
             ++pos_;
+            return {Kind::Hash, 0};
         }
-        if (pos_ >= t_.size()) return {Kind::End, 0.0};
         const size_t start = pos_;
-        while (pos_ < t_.size()) {
-            const char c = t_[pos_];
-            if (c == ',' || c == ' ' || c == '\r' || c == '\n' || c == '\t' || c == '#') break;
-            ++pos_;
+        while (pos_ < t_.size() && !separator(t_[pos_]) && t_[pos_] != '#') ++pos_;
+        std::string token(t_.substr(start, pos_ - start));
+        if (runLabel) {
+            for (char& c : token) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+            if (token == "run" || token == "rn") return next();
+            if (token.starts_with("rn")) token.erase(0, 2);
+            else if (token.starts_with("run")) token.erase(0, 3);
         }
-        const std::string tok(t_.substr(start, pos_ - start));
-        return {Kind::Number, std::strtod(tok.c_str(), nullptr)};  // like atof(): junk reads as 0
+        char* end = nullptr;
+        const double value = std::strtod(token.c_str(), &end);
+        if (end == token.c_str() || end != token.c_str() + token.size() || !std::isfinite(value))
+            return {Kind::Invalid, 0};
+        return {Kind::Number, value};
+    }
+
+    std::string location() const {
+        return "Invalid number on line " + std::to_string(1 + std::count(t_.begin(), t_.begin() + pos_, '\n')) + ".";
     }
 
     // Moves just past the next occurrence of ch (case-insensitive); false at end.
@@ -155,11 +163,17 @@ bool blank_cell(std::string_view s) {
     return true;
 }
 
-// A cell's text without surrounding spaces and quotes.
+// Trim outside whitespace and decode a single layer of CSV quoting.
 std::string cell_text(std::string_view s) {
-    while (!s.empty() && (std::isspace(static_cast<unsigned char>(s.front())) || s.front() == '"')) s.remove_prefix(1);
-    while (!s.empty() && (std::isspace(static_cast<unsigned char>(s.back())) || s.back() == '"')) s.remove_suffix(1);
-    return std::string(s);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
+    if (s.size() < 2 || s.front() != '"' || s.back() != '"') return std::string(s);
+    std::string text;
+    for (size_t i = 1; i + 1 < s.size(); ++i) {
+        text += s[i];
+        if (s[i] == '"' && i + 2 < s.size() && s[i + 1] == '"') ++i;
+    }
+    return text;
 }
 
 }  // namespace
@@ -202,6 +216,7 @@ SpreadsheetParse parse_spreadsheet(std::string_view text) {
     const auto nTok = sc.next();
     // The column count must fit an int (written so that NaN is rejected too).
     if (nTok.kind != Scanner::Kind::Number || !(nTok.value >= 1 && nTok.value <= 1e6)) return badFormat();
+    if (nTok.value != std::trunc(nTok.value)) return badFormat();
     const int ns = static_cast<int>(nTok.value);
     // The substrate values follow the first '#'; anything before it is skipped.
     if (!sc.find('#')) return badFormat();
@@ -210,6 +225,7 @@ SpreadsheetParse parse_spreadsheet(std::string_view text) {
     for (int i = 0; i < ns; ++i) {
         const auto t = sc.next();
         if (t.kind != Scanner::Kind::Number) {
+            if (t.kind == Scanner::Kind::Invalid) { out.error = sc.location(); return out; }
             out.error = "The file declares S=" + std::to_string(ns) + " but lists only " + std::to_string(i) +
                         " substrate values.";
             return out;
@@ -219,7 +235,11 @@ SpreadsheetParse parse_spreadsheet(std::string_view text) {
     // Runs up to the closing '#' (or the end): a run number, then ns values.
     // Line breaks mean nothing: tokens are read in order.
     for (;;) {
-        const auto rn = sc.next();
+        const auto rn = sc.next(true);
+        if (rn.kind == Scanner::Kind::Invalid || std::trunc(rn.value) != rn.value) {
+            out.error = sc.location();
+            return out;
+        }
         if (rn.kind != Scanner::Kind::Number) break;  // '#' or end of file
         if (!(std::fabs(rn.value) < 1e9)) {
             out.error = "A run number in the file is too large.";
@@ -227,9 +247,11 @@ SpreadsheetParse parse_spreadsheet(std::string_view text) {
         }
         SpreadsheetRun run;
         run.number = static_cast<int>(rn.value);
+        run.sourceNumber = run.number;
         for (int i = 0; i < ns; ++i) {
             const auto t = sc.next();
             if (t.kind != Scanner::Kind::Number) {
+                if (t.kind == Scanner::Kind::Invalid) { out.error = sc.location(); return out; }
                 out.error = "Run #" + std::to_string(run.number) + " has fewer than " + std::to_string(ns) +
                             " values.";
                 return out;
@@ -261,6 +283,22 @@ SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows) {
             grid.push_back(std::move(cells));
             lines.push_back(lineNumber);
         }
+    }
+    // Export metadata follows the names and precedes data. Keep column
+    // positions, including empty runs. Ordinary CSV needs no metadata.
+    std::vector<std::string> levels, sources;
+    while (grid.size() > 1) {
+        const auto tag = cell_text(grid[1][0]);
+        const bool isLevels = tag.starts_with("#Kinetics levels ");
+        if (!isLevels && tag != "#Kinetics source runs") break;
+        auto& row = isLevels ? levels : sources;
+        if (!row.empty() || grid[1].size() != grid.front().size() || runsInRows) {
+            out.error = "Invalid Kinetics metadata at row " + std::to_string(lines[1]) + ".";
+            return out;
+        }
+        row = std::move(grid[1]);
+        grid.erase(grid.begin() + 1);
+        lines.erase(lines.begin() + 1);
     }
     // A table with a run in each row is read as its transpose.
     if (runsInRows) {
@@ -315,6 +353,17 @@ SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows) {
         if (!parse_number(r[0]) && !(missing(r[0]) && (i > 0 || hasRates(r)))) {
             const auto first = cell_text(r[0]);
             if (i == 0 && first.find_first_of("0123456789+-.") != 0) {
+                if (hasRates(r)) {
+                    auto label = first.substr(0, first.find_first_of(" (,"));
+                    for (char& ch : label) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    if (label != "x" && label != "s" && label != "run" && label != "time" &&
+                        label != "ph" && label != "temperature" && label != "concentration" &&
+                        !(label.starts_with('[') && label.ends_with(']'))) {
+                        invalid(i, 0);
+                        out.error += " For numeric run headings, label the first column X.";
+                        return out;
+                    }
+                }
                 heading = &r;
                 width = r.size();
                 continue;
@@ -334,6 +383,9 @@ SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows) {
     }
 
     SpreadsheetFile file;
+    file.explicitLevels = !levels.empty();
+    if (file.explicitLevels) file.levelName = cell_text(levels.front()).substr(std::string_view("#Kinetics levels ").size());
+    std::optional<HeadingLevel> common;
     for (const auto i : rows) file.x.push_back(parse_number(grid[i][0]).value_or(kNaN));
     // Each further column is a run. Numbers count the runs kept, but the name
     // comes from the heading's cell in the same column c.
@@ -353,6 +405,28 @@ SpreadsheetParse parse_run_table(std::string_view text, bool runsInRows) {
         if (!any && (!heading || c >= heading->size() || blank_cell((*heading)[c]))) continue;
         run.number = static_cast<int>(file.runs.size()) + 1;
         if (heading && c < heading->size()) run.name = cell_text((*heading)[c]);
+        if (file.explicitLevels) {
+            if (c < levels.size() && !blank_cell(levels[c])) {
+                run.level = parse_number(levels[c]);
+                if (!run.level) { out.error = "Invalid exported run level."; return out; }
+            }
+        } else if (const auto level = level_from_heading(run.name)) {
+            if (common && (level->name != common->name || level->unit != common->unit)) {
+                out.error = "Run headings mix quantities or units. Use one quantity and one unit for all levels.";
+                return out;
+            }
+            common = level;
+            file.levelName = level->name + (level->unit.empty() ? "" : " (" + level->unit + ")");
+            run.level = level->value;
+        }
+        if (c < sources.size() && !blank_cell(sources[c])) {
+            const auto id = parse_number(sources[c]);
+            if (!id || std::fabs(*id) >= 1e9 || *id != std::trunc(*id)) {
+                out.error = "Invalid source run number.";
+                return out;
+            }
+            run.sourceNumber = static_cast<int>(*id);
+        }
         file.runs.push_back(std::move(run));
     }
     if (file.runs.empty()) {
@@ -387,6 +461,7 @@ std::optional<HeadingLevel> level_from_heading(std::string_view heading) {
     // be all there is, so that "2nd" or "5x" is a name, not a value.
     const std::string_view rest = trim(std::string_view(end));
     if (!rest.empty() && (!unitAllowed || !std::isspace(static_cast<unsigned char>(*end)))) return std::nullopt;
+    out.unit = std::string(rest);
     return out;
 }
 
@@ -404,17 +479,32 @@ bool is_v351_spreadsheet(std::string_view text) {
     return false;
 }
 
-std::string format_run_table(const std::vector<NamedPoints>& runs, std::string_view xHeading) {
-    // Cells hold no separators or quotes, so that the file reads back as written.
+std::string format_run_table(const std::vector<NamedPoints>& runs, std::string_view xHeading,
+                             std::string_view levelName) {
     const auto cell = [](std::string_view s) {
-        std::string out;
-        for (char c : s) out += (c == ',' || c == ';' || c == '\t' || c == '"' || c == '\n' || c == '\r') ? ' ' : c;
-        return out;
+        if (s.find_first_of(",;\"\t\r\n") == std::string_view::npos && !s.starts_with(' ') && !s.ends_with(' '))
+            return std::string(s);
+        std::string out = "\"";
+        for (char c : s) {
+            if (c == '"') out += '"';
+            out += c;
+        }
+        return out + '"';
     };
     const auto num = [](double v) { return exact_number(v); };
     std::string s = cell(xHeading);
     for (const auto& r : runs) s += "," + cell(r.name);
     s += "\n";
+    if (!levelName.empty()) {
+        s += cell("#Kinetics levels " + std::string(levelName));
+        for (const auto& r : runs) s += "," + (r.level ? num(*r.level) : std::string());
+        s += "\n";
+    }
+    if (std::any_of(runs.begin(), runs.end(), [](const auto& r) { return r.sourceNumber.has_value(); })) {
+        s += "#Kinetics source runs";
+        for (const auto& r : runs) s += "," + (r.sourceNumber ? std::to_string(*r.sourceNumber) : std::string());
+        s += "\n";
+    }
     // Runs arrive in column order. Store only occupied columns at each X,
     // keeping each column's replicates in their original input order.
     struct Column {
@@ -471,8 +561,7 @@ MpaParse parse_mpa_dataset(std::string_view text, int dataset, int count) {
             return out;
         }
         const auto line = lines[li];
-        // The velocity is the first number after the first comma, read with
-        // v3.51's tokenizer: text before it is skipped, and a lone '-' reads as 0.
+        // A unit may follow a complete velocity token.
         const size_t comma = line.find(',');
         std::optional<double> v;
         if (comma != std::string_view::npos) {
@@ -525,6 +614,18 @@ std::optional<std::string> read_text_file(const std::filesystem::path& path) {
     // A UTF-8 byte order mark (Excel's "CSV UTF-8") is not part of the first cell.
     if (text.starts_with("\xEF\xBB\xBF")) text.erase(0, 3);
     return text;
+}
+
+bool create_text_file(const std::filesystem::path& path, std::string_view text) {
+#ifdef _WIN32
+    std::FILE* file = nullptr;
+    if (_wfopen_s(&file, path.c_str(), L"wbx") != 0) return false;
+#else
+    std::FILE* file = std::fopen(path.c_str(), "wbx");
+#endif
+    if (!file) return false;
+    const bool written = std::fwrite(text.data(), 1, text.size(), file) == text.size();
+    return std::fclose(file) == 0 && written;
 }
 
 bool write_text_file(const std::filesystem::path& path, std::string_view text, bool append) {

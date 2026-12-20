@@ -54,6 +54,10 @@ public:
     virtual const kin::Analysis* result() const = 0;
     virtual std::optional<int> result_run() const = 0;
     virtual bool result_stale() const = 0;
+    const kin::Analysis* printable_result() const {
+        const auto* a = result();
+        return a && a->model() == model() && a->reportable(result_stale()) ? a : nullptr;
+    }
 
     // ---- imported file, batch results, reports -------------------------------------
     virtual app::ImportState& import_state() = 0;

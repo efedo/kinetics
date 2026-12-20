@@ -117,18 +117,24 @@ bool solve_scaled(const Matrix& a, const std::vector<double>& g, double lambda, 
 // for the others. v3.51 clamped the whole step instead, which stalls short
 // of the constrained minimum when the parameters are correlated (for
 // example a Hill coefficient held at h = 1 while Km and Vmax still move).
-// delta is indexed like pr.free (0 for held ones). The held set only grows,
-// so this loops at most m times. Returns false if a subsystem is singular.
+// A change to one bound can reverse the direction at another. Check the
+// reduced gradient before accepting the held set, including an empty step.
 bool constrained_step(const Problem& pr, const std::vector<double>& p, const Matrix& a,
                       const std::vector<double>& g, double lambda, std::vector<double>& delta) {
     const int m = a.rows();
     std::vector<bool> held(static_cast<size_t>(m), false);
-    for (;;) {
+    auto outward = [&](int j, double step) {
+        const auto u = static_cast<size_t>(pr.free[static_cast<size_t>(j)]);
+        const auto& s = pr.settings[u];
+        return (p[u] <= s.min && step < 0) || (p[u] >= s.max && step > 0);
+    };
+    // Guard against cycling for degenerate systems. The damped solver
+    // can retry with a larger damping factor if the subproblem fails.
+    for (int pass = 0; pass <= 2 * m * m; ++pass) {
         std::vector<int> moving;
         for (int j = 0; j < m; ++j)
             if (!held[static_cast<size_t>(j)]) moving.push_back(j);
         delta.assign(static_cast<size_t>(m), 0.0);
-        if (moving.empty()) return true;
         const int k = static_cast<int>(moving.size());
         Matrix sub(k, k);
         std::vector<double> sg(static_cast<size_t>(k)), x;
@@ -136,26 +142,61 @@ bool constrained_step(const Problem& pr, const std::vector<double>& p, const Mat
             sg[static_cast<size_t>(i)] = g[static_cast<size_t>(moving[static_cast<size_t>(i)])];
             for (int l = 0; l < k; ++l) sub(i, l) = a(moving[static_cast<size_t>(i)], moving[static_cast<size_t>(l)]);
         }
-        if (!solve_scaled(sub, sg, lambda, x)) return false;
-        bool heldMore = false;
+        if (k && !solve_scaled(sub, sg, lambda, x)) break;
+        bool changed = false;
         for (int i = 0; i < k; ++i) {
-            const size_t j = static_cast<size_t>(moving[static_cast<size_t>(i)]);
-            const auto& s = pr.settings[static_cast<size_t>(pr.free[j])];
-            const double v = p[static_cast<size_t>(pr.free[j])];
-            delta[j] = x[static_cast<size_t>(i)];
-            if ((v <= s.min && delta[j] < 0.0) || (v >= s.max && delta[j] > 0.0)) {
-                held[j] = true;
-                heldMore = true;
+            const int j = moving[static_cast<size_t>(i)];
+            const double step = x[static_cast<size_t>(i)];
+            delta[static_cast<size_t>(j)] = step;
+            if (outward(j, step)) {
+                held[static_cast<size_t>(j)] = true;
+                changed = true;
             }
         }
-        if (!heldMore) return true;
+        if (changed) continue;
+        for (int j = 0; j < m; ++j) {
+            const auto u = static_cast<size_t>(j);
+            if (!held[u]) continue;
+            double reduced = g[u];
+            for (int l : moving) reduced -= a(j, l) * delta[static_cast<size_t>(l)];
+            if (reduced != 0 && !outward(j, reduced)) {
+                held[u] = false;
+                changed = true;
+                break;
+            }
+        }
+        if (!changed) return true;
     }
+    return false;
 }
 
-// Parameter standard deviations from the inverse curvature matrix at the
-// solution, scaled by the residual variance: cov = s^2 (J'WJ)^-1 over the free
-// parameters, parameters at a bound included. Runs for every outcome, failures
-// too, and recomputes sse at res.p.
+// Check the potential improvement along each feasible coordinate. Scale
+// by the derivative norm so a change of units does not change the test.
+bool stationary(const Problem& pr, const std::vector<double>& p, const Matrix& a,
+                const std::vector<double>& g, double sse) {
+    for (size_t j = 0; j < pr.free.size(); ++j) {
+        const auto u = static_cast<size_t>(pr.free[j]);
+        const auto& s = pr.settings[u];
+        if ((p[u] <= s.min && g[j] <= 0) || (p[u] >= s.max && g[j] >= 0)) continue;
+        const double norm = std::sqrt(a(static_cast<int>(j), static_cast<int>(j)));
+        if (std::fabs(g[j]) > 1e-5 * norm * std::sqrt(sse)) {
+            // At an exact fit the residual itself can be rounding noise.
+            double scale = 0.0;
+            for (size_t i = 0; i < pr.data.size(); ++i)
+                scale = std::max(scale, std::sqrt(pr.weight(i)) * std::fabs(pr.data[i].y));
+            return std::sqrt(sse) <= 8 * std::numeric_limits<double>::epsilon() * scale * std::sqrt(pr.data.size());
+        }
+    }
+    return true;
+}
+
+void finish_stalled_step(FitResult& res, bool atMinimum) {
+    res.status = atMinimum ? FitStatus::Converged : FitStatus::NoImprovement;
+    res.message = atMinimum ? "Run has converged." : "The solver stalled before reaching a constrained minimum.";
+}
+
+// Recompute the SSE and covariance for all free parameters, including
+// those at a limit, at the final estimates even after a failed solve.
 void finish(const Problem& pr, FitResult& res) {
     const int m = static_cast<int>(pr.free.size());
     res.n = static_cast<int>(pr.data.size());
@@ -174,6 +215,7 @@ void finish(const Problem& pr, FitResult& res) {
     Matrix inv;
     const auto d = unit_diagonal_scale(a);
     const bool invertible = m > 0 && std::isfinite(res.sse) && finite_diagonal(a) && invert(scaled(a, d), inv);
+    res.identifiable = m == 0 || invertible;
     if (invertible)
         for (int j = 0; j < m; ++j)
             for (int k = 0; k < m; ++k) inv(j, k) /= d[static_cast<size_t>(j)] * d[static_cast<size_t>(k)];
@@ -263,7 +305,7 @@ void marquardt(const Problem& pr, FitResult& res, int maxIter) {
             record(res, it, sse, lambda, true, p);
             if (relDecrease < kRelTol || maxRelStep < kStepTol) ++small;
             else small = 0;
-            if (small >= 2 || sse == 0.0) {
+            if (sse == 0.0 || (small >= 2 && stationary(pr, p, a, g, sse))) {
                 res.status = FitStatus::Converged;
                 break;
             }
@@ -271,8 +313,7 @@ void marquardt(const Problem& pr, FitResult& res, int maxIter) {
             lambda *= 10.0;
             record(res, it, sse, lambda, false, p);
             if (maxRelStep == 0.0 || lambda > 1e10) {
-                // No downhill step exists (at the minimum, or pinned at a bound).
-                res.status = FitStatus::Converged;
+                finish_stalled_step(res, stationary(pr, p, a, g, sse));
                 break;
             }
         }
@@ -319,11 +360,8 @@ void gauss_newton(const Problem& pr, FitResult& res, int maxIter) {
             break;
         }
         if (std::all_of(delta.begin(), delta.end(), [](double v) { return v == 0.0; })) {
-            // Every parameter that could move is held at a bound: this is
-            // the constrained minimum.
             record(res, it, sse, 0.0, false, p);
-            res.status = FitStatus::Converged;
-            res.message = "Run has converged.";
+            finish_stalled_step(res, stationary(pr, p, a, g, sse));
             break;
         }
         // Line search: the full step, then halved up to 20 times (to 2^-20).
@@ -365,7 +403,8 @@ void gauss_newton(const Problem& pr, FitResult& res, int maxIter) {
         p = trial;
         sse = sseTry;
         record(res, it, sse, step, true, p);
-        if (phi1 < 0.0 && phi2 < 0.0) {
+        if (phi1 < 0.0 && phi2 < 0.0 && std::isfinite(normal_equations(pr, p, a, g)) &&
+            stationary(pr, p, a, g, sse)) {
             res.status = FitStatus::Converged;
             res.message = "Run has converged.";
             break;

@@ -95,6 +95,10 @@ void put_parameters(screen& scr, const Analysis& an, const Values& v, int x, int
         std::snprintf(str, sizeof str, "%s:", name_of(an, i).c_str());
         int l = scr.put_str(x, y0 + i, str, WHITE);
         l = put_value(scr, l, y0 + i, " %-g", v.a[i], YELLOW);
+        if (static_cast<size_t>(i) <= an.fit.fixed.size() && an.fit.fixed[static_cast<size_t>(i - 1)]) {
+            scr.put_str(l, y0 + i, " (fixed)", WHITE);
+            continue;
+        }
         l = scr.put_str(l, y0 + i, " +/-  ", WHITE);
         l = put_value(scr, l, y0 + i, "%-g", v.sd[i], YELLOW);
         // v3.51's format was "  (%.2f%)", an invalid conversion; it is meant
@@ -125,36 +129,27 @@ void put_interpretation(screen& scr, const Analysis& an, const Values& v, int i)
     const double vzero = iV0 ? a[*iV0 + 1] : 0.0;
 
     int A = 9 + i;
-    std::strcpy(str, "[S] varies from %-5.2f ");
-    if (activation) str[1] = 'A';
-    else if (inhibition) str[1] = 'I';
-    int l = put_value(scr, L, A, str, an.xMin / a[1], WHITE);
-    std::strcpy(str, "to %-5.2f of Km value.");
-    if (activation) str[14] = 'a';
-    else if (inhibition) {
-        std::strcpy(str, "to %-5.2f of I50 value.");
-        if (m == kin::ModelId::InhibitionK50) str[13] = 'K';
+    int l;
+    if (a[1] != 0) {
+        std::strcpy(str, "[S] varies from %-5.2f ");
+        if (activation) str[1] = 'A';
+        else if (inhibition) str[1] = 'I';
+        l = put_value(scr, L, A, str, an.xMin / a[1], WHITE);
+        std::strcpy(str, "to %-5.2f of Km value.");
+        if (activation) str[14] = 'a';
+        else if (inhibition) {
+            std::strcpy(str, "to %-5.2f of I50 value.");
+            if (m == kin::ModelId::InhibitionK50) str[13] = 'K';
+        }
+        put_value(scr, l, A++, str, an.xMax / a[1], WHITE);
     }
-    put_value(scr, l, A++, str, an.xMax / a[1], WHITE);
-
-    double z1, z2;
-    if (!inhibition) {
-        z1 = an.yMin / vmax;
-        z2 = an.yMax / vmax;
-        std::strcpy(str, "%-5.2f of Vmax value.");
-    } else {
-        std::strcpy(str, "%-5.2f of v0 value.");
-        z1 = an.yMax / vzero;
-        z2 = an.yMin / vzero;
+    const double reference = inhibition ? vzero : vmax;
+    if (reference != 0) {
+        l = put_value(scr, L, A, "v varies from %-5.2f to ", (inhibition ? an.yMax : an.yMin) / reference, WHITE);
+        put_value(scr, l, A++, inhibition ? "%-5.2f of v0 value." : "%-5.2f of Vmax value.",
+                  (inhibition ? an.yMin : an.yMax) / reference, WHITE);
     }
-    l = put_value(scr, L, A, "v varies from %-5.2f to ", z1, WHITE);
-    put_value(scr, l, A++, str, z2, WHITE);
-
-    if (activation) {
-        double R = 1e10;
-        if (vzero != 0.0) R = vmax / vzero;
-        put_value(scr, L, A++, "fold activation: %-g", R, WHITE);
-    }
+    if (activation && vzero != 0) put_value(scr, L, A++, "fold activation: %-g", vmax / vzero, WHITE);
 
     // Test the Hill coefficient for significance against 1.0.
     if (const auto ih = kin::param_index(m, Role::HillCoeff)) {
@@ -166,9 +161,12 @@ void put_interpretation(screen& scr, const Analysis& an, const Values& v, int i)
             return;
         }
         const double s = v.sd[j + 1];
-        if (std::isnan(s)) return;  // not estimable: nothing to test
-        const double tstat = s != 0.0 ? std::fabs((a[j + 1] - 1.0) / s) : 1.0e5;
-        const double t_test_result = an.fit.dof > 0 ? kin::p_bin(kin::t_two_tailed_p(tstat, an.fit.dof)) : 1.0;
+        if (an.hill_test_constrained(j) || !an.fit.identifiable || !(s > 0.0) || an.fit.dof <= 0) {
+            scr.put_str(L, A, "The two-sided Hill coefficient test is unavailable.", WHITE);
+            return;
+        }
+        const double tstat = std::fabs((a[j + 1] - 1.0) / s);
+        const double t_test_result = kin::p_bin(kin::t_two_tailed_p(tstat, an.fit.dof));
         // p_bin gives 1.0 when P >= 0.1, hence the 0.6 cut.
         if (t_test_result > 0.6) scr.put_str(L, A, "Hill coeff. is NOT significantly different from 1.", WHITE);
         else {
@@ -189,7 +187,8 @@ void draw_mrq(const Analysis& an, const Values& v, double sdev, int iteration) {
     put_value(scr, 10 + l, 5, "1 Std. deviation = %g", sdev, WHITE);
     put_parameters(scr, an, v, 20, 6);
     const int i = v.na + 1;
-    scr.put_str(L, 7 + i, "A std. dev. of +/- 0 indicates that this parameter was fixed.", WHITE);
+    if (an.fit.nFree == 0) scr.put_str(L, 7 + i, "Fixed curve. No parameters were fitted.", WHITE);
+    else if (!an.fit.identifiable) scr.put_str(L, 7 + i, "The data cannot identify all free parameters.", WHITE);
     put_interpretation(scr, an, v, i);
     scr.print_screen();
 }
@@ -211,7 +210,8 @@ void draw_gn(const Analysis& an, const Values& v, int niter, const char* mess, d
     put_value(scr, 10 + l, 5, "1 Std. deviation = %g", sdev, WHITE);
     put_parameters(scr, an, v, 20, 6);
     const int i = v.na + 1;
-    scr.put_str(L, 7 + i, "A std. dev. of +/- 0 indicates that this parameter was fixed.", WHITE);
+    if (an.fit.nFree == 0) scr.put_str(L, 7 + i, "Fixed curve. No parameters were fitted.", WHITE);
+    else if (!an.fit.identifiable) scr.put_str(L, 7 + i, "The data cannot identify all free parameters.", WHITE);
     put_interpretation(scr, an, v, i);
     scr.print_screen();
 }
@@ -234,13 +234,18 @@ void draw_linear(const Analysis& an) {
         if (v.a[i] != 0.0 && std::isfinite(v.sd[i]))
             put_value(scr, l, 4 + i, "  (%.2f%%)", v.sd[i] * 100.0 / v.a[i], LIGHTGREEN);
     }
-    scr.put_str(10, 8, "A std. dev. of +/- 0 indicates that this parameter was fixed.", WHITE);
+    if (lr.interceptFixed) scr.put_str(10, 8, "The intercept was fixed.", WHITE);
     int l = scr.put_str(L, 10, "Correlation coeff. = ", WHITE);
     l = put_value(scr, l, 10, "%-g", lr.r, YELLOW);
     l = scr.put_str(l, 10, " +/-  ", WHITE);
     put_value(scr, l, 10, "%-g", lr.sdR, YELLOW);
     l = scr.put_str(L, 11, "Degrees of freedom = ", WHITE);
     scr.put_int(l, 11, "%i", lr.df, YELLOW);
+    if (lr.msError == 0.0) {
+        scr.put_str(L, 12, "Exact line. Coefficient tests are unavailable.", WHITE);
+        scr.print_screen();
+        return;
+    }
     // v3.51 printed |slope|/SD, the test against 0, under wording about 1;
     // the core has both tests, so the slope lines use the test against 1
     // that the wording describes.
@@ -272,7 +277,7 @@ std::string gn_message(const Analysis& an, bool aborted) {
     if (aborted) return "Run aborted by user !!";
     switch (an.fit.status) {
         case kin::FitStatus::MaxIterations: return "Maximum of " + std::to_string(an.fit.iterations) + " iterations !!";
-        case kin::FitStatus::NoImprovement: return "Local minimum found !!";
+        case kin::FitStatus::NoImprovement: return "No further improvement !!";
         default: return "Run has converged";
     }
 }
