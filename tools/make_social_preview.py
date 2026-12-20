@@ -168,7 +168,7 @@ def compose(shots):
     d.text((64, SAFE_TOP + 181), tagline[1], font=tag, fill=TEXT, anchor="ls")
     d.text((64, SAFE_TOP + 226), "Simple to use. Nothing to install.", font=font(True, 28), fill=TEAL, anchor="ls")
     x = 64
-    for text, mark in [("24 models", None), ("Simple GUI", None), ("WebAssembly", wasm_mark)]:
+    for text, mark in [("24 models", None), ("Dear ImGui", None), ("WebAssembly", wasm_mark)]:
         x += pill(d, x, SAFE_TOP + 248, text, font(False, 21), mark) + 12
     body = fitting_font(MODELS, False, 20, 540)
     for i, line in enumerate(MODELS):
