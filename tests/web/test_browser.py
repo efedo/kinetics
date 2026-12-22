@@ -98,6 +98,11 @@ class BrowserTests(unittest.TestCase):
 
     def test_file_reads_are_bound_to_the_latest_open(self):
         page = self.page
+        # Keep interception active between one-shot expect_file_chooser calls.
+        # Otherwise headless Chromium can process Ctrl+O and cancel the picker
+        # before Playwright has re-enabled interception.
+        choosers = []
+        page.on("filechooser", lambda chooser: choosers.append(chooser))
         page.add_init_script("""window.fileReads = [];
           const original = File.prototype.arrayBuffer;
           File.prototype.arrayBuffer = function() {
@@ -138,6 +143,7 @@ class BrowserTests(unittest.TestCase):
         self.frames()
         self.assertIn("chosen-2", page.evaluate("Module.readSheet().run"))
         expect(page.locator('input[type=file]')).to_have_count(0)
+        self.assertEqual(len(choosers), 5)
 
     def test_multi_run_table_view(self):
         page = self.page
