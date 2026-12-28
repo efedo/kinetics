@@ -58,8 +58,7 @@ bool step_item(int number, const std::string& label, StepState state, const std:
     } else {
         char num[4];
         std::snprintf(num, sizeof num, "%s", filled ? "!" : std::to_string(number).c_str());
-        const float small = ImGui::GetStyle().FontSizeBase * 0.8f;
-        ImGui::PushFont(nullptr, small);
+        push_text(TextStyle::Small);
         const ImVec2 ns = ImGui::CalcTextSize(num);
         dl->AddText(ImVec2(c.x - ns.x * 0.5f, c.y - ns.y * 0.5f), filled ? bg : col, num);
         ImGui::PopFont();
@@ -153,7 +152,9 @@ void App::draw_panels(const ImVec2& size) {
     const float splitW = std::round(fs * 0.9f);
     // A style with cards draws each panel as a rounded card on the tinted
     // window; the gap between them is the splitter.
-    const bool cards = style_cards();
+    // In the Default style the controls sit on the window itself, and the
+    // tabs draw their page (tab_page).
+    const bool cards = style_cards() && !style_native();
     const ImGuiChildFlags panel = cards ? ImGuiChildFlags_AlwaysUseWindowPadding : ImGuiChildFlags_None;
     if (cards) ImGui::PushStyleColor(ImGuiCol_ChildBg, card_colour());
 
@@ -182,7 +183,7 @@ void App::draw_panels(const ImVec2& size) {
         save_settings();
     }
     ImGui::SetItemTooltip("Drag to widen or narrow the panels; double-click for the usual width");
-    if (!cards || hot)
+    if ((!cards && !style_native()) || hot)
         ImGui::GetWindowDrawList()->AddLine(
             ImVec2(p.x + splitW * 0.5f, p.y), ImVec2(p.x + splitW * 0.5f, p.y + size.y),
             ImGui::GetColorU32(ImGui::IsItemActive() ? ImGuiCol_SeparatorActive : hot ? ImGuiCol_SeparatorHovered
@@ -328,6 +329,11 @@ void App::draw_status_bar(float height) {
                                    ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus |
                                    ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav;
     if (ImGui::Begin("##statusbar", nullptr, flags)) {
+        if (style_native()) {
+            const ImVec2 p = ImGui::GetWindowPos();
+            ImGui::GetWindowDrawList()->AddLine(p, ImVec2(p.x + vp->WorkSize.x, p.y),
+                                                ImGui::GetColorU32(ImGuiCol_Separator));
+        }
         if (has_unsaved_changes()) {
             ImGui::AlignTextToFramePadding();
             ImGui::TextColored(palette().warning, "Unsaved");
@@ -351,7 +357,7 @@ void App::draw_status_bar(float height) {
                                  : shown != notice_->text ? notice_->text : notice_->detail);
             same_line_right(closeW + undoW);
             if (canUndo) {
-                undo = ImGui::Button("Undo");
+                undo = push_button("Undo");
                 item_tooltip(notice_->undoTooltip);
                 ImGui::SameLine();
             }
@@ -411,13 +417,15 @@ void App::help_link(HelpId id) {
     const bool hovered = ImGui::IsItemHovered();
     if (hovered) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
     const ImVec4 dim = palette().textDim;
-    const ImU32 ink = ImGui::GetColorU32(hovered ? palette().accent : ImVec4(dim.x, dim.y, dim.z, 0.9f));
+    const ImU32 ink = ImGui::GetColorU32(hovered ? palette().accent : dim);
+    const ImU32 line = hovered ? ink : ImGui::GetColorU32(ImVec4(dim.x, dim.y, dim.z, 0.45f));
     const ImVec2 c(std::round(p.x + d * 0.5f), std::round(p.y + h * 0.5f));
     ImDrawList* dl = ImGui::GetWindowDrawList();
-    dl->AddCircle(c, d * 0.5f - 1.0f, ink, 0, std::max(1.0f, std::round(d * 0.08f)));
-    const float fsz = ImGui::GetFontSize() * 0.78f;
-    const ImVec2 ts = ImGui::GetFont()->CalcTextSizeA(fsz, FLT_MAX, 0.0f, "?");
-    dl->AddText(ImGui::GetFont(), fsz, ImVec2(std::round(c.x - ts.x * 0.5f), std::round(c.y - ts.y * 0.5f)), ink, "?");
+    dl->AddCircle(c, d * 0.5f - 1.0f, line, 0, std::max(1.0f, std::round(d * 0.08f)));
+    push_text(TextStyle::Small);
+    const ImVec2 ts = ImGui::CalcTextSize("?");
+    dl->AddText(ImVec2(std::round(c.x - ts.x * 0.5f), std::round(c.y - ts.y * 0.5f)), ink, "?");
+    ImGui::PopFont();
     if (clicked) open_help(id);
     item_tooltip(std::string("Help: ") + help_topics()[static_cast<size_t>(id)].title);
     ImGui::PopID();
@@ -428,7 +436,7 @@ void App::help_link(HelpId id) {
 // ===========================================================================
 
 void App::draw_example_menu() {
-    if (!ImGui::BeginMenu("Open example")) return;
+    if (!begin_submenu("Open example")) return;
     // A submenu for each group, in the table's order, where the examples of
     // a group are together.
     std::string_view group;
@@ -437,7 +445,7 @@ void App::draw_example_menu() {
         if (e.group != group) {
             if (open) ImGui::EndMenu();
             group = e.group;
-            open = ImGui::BeginMenu(std::string(group).c_str());
+            open = begin_submenu(std::string(group).c_str());
         }
         if (!open) continue;
         if (ImGui::MenuItem(std::string(e.title).c_str())) open_example(e);
@@ -500,7 +508,7 @@ void App::draw_menu_bar() {
     if (ImGui::BeginMenu("Edit")) {
         // (Alt+T goes to the Equation section's list; a tooltip here would
         // sit over the items below.)
-        if (ImGui::BeginMenu("Equation", true)) {
+        if (begin_submenu("Equation")) {
             draw_equation_menu();
             ImGui::EndMenu();
         }
@@ -545,7 +553,7 @@ void App::draw_menu_bar() {
         }
         why_disabled(calcBox, noCalc);
         ImGui::Separator();
-        ImGui::TextDisabled("Initial estimates");
+        group_label("Initial estimates");
         if (ImGui::MenuItem("Automatic", nullptr, guess_ == kin::GuessMode::Automatic)) {
             guess_ = kin::GuessMode::Automatic;
             mark_stale();
@@ -555,7 +563,7 @@ void App::draw_menu_bar() {
             mark_stale();
             gotoSection_ = Section::Fit;  // the estimates are entered there
         }
-        ImGui::TextDisabled("Fitting method");
+        group_label("Fitting method");
         if (ImGui::MenuItem("Marquardt-Levenberg", nullptr, method_ == kin::Method::Marquardt)) {
             method_ = kin::Method::Marquardt;
             mark_stale();
@@ -582,7 +590,7 @@ void App::draw_menu_bar() {
         why_disabled(haveReport, "After a fit (F5)");
         ImGui::Separator();
         if (ImGui::MenuItem("Classic interface (v3.51)", "Ctrl+F12")) classicRequested_ = true;
-        if (ImGui::BeginMenu("Text size")) {
+        if (begin_submenu("Text size")) {
             if (ImGui::MenuItem("Larger", "Ctrl+=", false, textScale_ < kTextScales.back())) step_text_scale(+1);
             why_disabled(textScale_ < kTextScales.back(), "The text is at its largest");
             if (ImGui::MenuItem("Smaller", "Ctrl+-", false, textScale_ > kTextScales.front())) step_text_scale(-1);
@@ -597,7 +605,7 @@ void App::draw_menu_bar() {
             }
             ImGui::EndMenu();
         }
-        if (ImGui::BeginMenu("Style")) {
+        if (begin_submenu("Style")) {
             const StyleChoice now = style_choice();
             for (const StyleChoice s : kStyles)
                 if (ImGui::MenuItem(style_label(s), nullptr, now == s) && s != now) {
@@ -606,7 +614,7 @@ void App::draw_menu_bar() {
                 }
             ImGui::EndMenu();
         }
-        if (ImGui::BeginMenu("Theme")) {
+        if (begin_submenu("Theme")) {
             const ThemeChoice now = theme_choice();
             for (const auto& [choice, label] : {std::pair{ThemeChoice::Dark, "Dark"},
                                                 std::pair{ThemeChoice::Light, "Light"},

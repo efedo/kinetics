@@ -186,6 +186,97 @@ struct AppTest {
         CHECK(presses == 1);
     }
 
+    // The Default style draws its own controls: they must answer the mouse
+    // and the keyboard as ImGui's do, which the other styles use.
+    void controls() {
+        ImPlot::CreateContext();
+        init_style(1.0f);
+        const auto oldStyle = style_choice();
+        auto& io = ImGui::GetIO();
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        io.IniFilename = nullptr;
+        io.DisplaySize = {600, 500};
+        io.Fonts->AddFontDefault();
+        io.Fonts->Build();
+        for (const auto style : {StyleChoice::Slate, StyleChoice::Default}) {
+            set_style(style);
+            bool ticked = false, disabled = false, open = false;
+            int choice = 0, number = 5, presses = 0;
+            ImVec2 at[7];
+            float spinRight = 0;
+            auto frame = [&] {
+                ImGui::NewFrame();
+                ImGui::SetNextWindowPos({0, 0});
+                ImGui::SetNextWindowSize({600, 500});
+                ImGui::Begin("Controls");
+                ImGui::PushID(style_name(style));  // each style starts afresh
+                auto place = [&](int i) {
+                    const auto p = ImGui::GetItemRectMin(), q = ImGui::GetItemRectMax();
+                    at[i] = {p.x + 6, (p.y + q.y) / 2};
+                };
+                check_box("Tick", &ticked);
+                place(0);
+                ImGui::BeginDisabled();
+                check_box("Disabled", &disabled);
+                place(1);
+                ImGui::EndDisabled();
+                radio_button("One", &choice, 0);
+                next_choice();
+                radio_button("Two", &choice, 1);
+                place(2);
+                if (push_button("Press")) ++presses;
+                place(3);
+                ImGui::SetNextItemWidth(120);
+                spin_box("##number", &number, 1, 10);
+                place(4);
+                spinRight = ImGui::GetItemRectMax().x;
+                open = fold_header("Fold");
+                place(5);
+                ImGui::PopID();
+                draw_focus_ring();
+                ImGui::End();
+                ImGui::Render();
+            };
+            auto click = [&](ImVec2 p) {
+                io.AddMousePosEvent(p.x, p.y);
+                frame();
+                io.AddMouseButtonEvent(0, true);
+                frame();
+                io.AddMouseButtonEvent(0, false);
+                frame();
+            };
+            frame();
+            frame();
+            click(at[0]);
+            CHECK(ticked);
+            // Space works the control with the focus, once the keyboard is in use.
+            ImGui::SetNavCursorVisible(true);
+            for (const bool down : {true, false}) {
+                io.AddKeyEvent(ImGuiKey_Space, down);
+                frame();
+            }
+            CHECK(!ticked);
+            click(at[1]);
+            CHECK(!disabled);
+            click(at[2]);
+            CHECK(choice == 1);
+            click(at[3]);
+            CHECK(presses == 1);
+            // Up is the upper half in one style, the right-hand button in the other.
+            const float half = style_native() ? ImGui::GetFrameHeight() * 0.25f : 0.0f;
+            click({spinRight - 6, at[4].y - half});
+            CHECK(number == 6);
+            if (style_native()) {
+                click({spinRight - 6, at[4].y + half});
+                CHECK(number == 5);
+            }
+            CHECK(!open);
+            click({at[5].x + 40, at[5].y});
+            CHECK(open);
+        }
+        set_style(oldStyle);
+    }
+
     void worked_example() {
         a.import_data_file(fs::path(KINETICS_EXAMPLES_DIR) / "substrate" / "michaelis_menten.csv", false);
         CHECK(!failed() && a.run_point_count(0) == 10);
@@ -768,22 +859,25 @@ struct AppTest {
         CHECK(box && box->Size.x >= 200 && box->Pos.x + box->Size.x <= width);
         if (!a.analysis_) return;
 
-        // Capture the visible labels, with no tooltip or horizontal scrolling.
-        ImGui::NewFrame();
-        ImGui::SetNextWindowPos({0, 0});
-        ImGui::SetNextWindowSize({std::min(width, 390.0f), height});
-        ImGui::Begin("Details");
-        ImGui::LogToBuffer(0);
-        a.draw_parameter_values(*a.analysis_);
-        a.draw_comparison_section(*a.analysis_);
-        const std::string labels = ImGui::GetCurrentContext()->LogBuffer.c_str();
-        ImGui::LogFinish();
-        ImGui::End();
-        ImGui::Render();
-        CHECK(labels.find("95% interval") != std::string::npos);
-        if (derived) CHECK(labels.find("derived") != std::string::npos && labels.find("uM/min") != std::string::npos);
-        CHECK(labels.find("Use") != std::string::npos);
-        CHECK(labels.find("F = ") != std::string::npos);
+        // Capture the visible labels, with no tooltip or horizontal scrolling:
+        // on a phone, then with room for the comparison as a table.
+        for (const float w : {std::min(width, 390.0f), 1000.0f * scale}) {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({w, height});
+            ImGui::Begin("Details");
+            ImGui::LogToBuffer(0);
+            a.draw_parameter_values(*a.analysis_);
+            a.draw_comparison_section(*a.analysis_);
+            const std::string labels = ImGui::GetCurrentContext()->LogBuffer.c_str();
+            ImGui::LogFinish();
+            ImGui::End();
+            ImGui::Render();
+            CHECK(labels.find("95% interval") != std::string::npos);
+            if (derived) CHECK(labels.find("derived") != std::string::npos && labels.find("uM/min") != std::string::npos);
+            for (const char* text : {"Copy results", "Use", "Shown", "F = "}) CHECK(labels.find(text) != std::string::npos);
+            CHECK((labels.find("Constants") != std::string::npos) == (w > 390.0f));  // a column of the table
+        }
     }
 
     void missing_level() {
@@ -1210,6 +1304,7 @@ TEST_CASE(app_advice, "app: a single large residual, a pattern and limited range
 TEST_CASE(app_point_source, "app: a joint residual leads to the local row, including gaps") { AppTest{}.joint_point(); }
 TEST_CASE(app_contrast, "app: answer, verdict and link contrast in every theme and style") { AppTest{}.contrast(); }
 TEST_CASE(app_keyboard, "app: a focused text link activates once on Enter") { AppTest{}.keyboard_links(); }
+TEST_CASE(app_controls, "app: controls answer the mouse and keyboard drawn here and by ImGui") { AppTest{}.controls(); }
 TEST_CASE(app_worked_example, "app: the documented CSV example refits on reopening") { AppTest{}.worked_example(); }
 TEST_CASE(app_compare_runs, "app: compare and copy turnover, SDs, units and missing results across runs") {
     AppTest{}.compare_runs();

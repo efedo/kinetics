@@ -4,6 +4,7 @@
 
 #include <imgui.h>
 #include <implot.h>
+#include <implot_internal.h>  // AddTextVertical
 
 #include <algorithm>
 #include <cfloat>
@@ -240,7 +241,7 @@ float App::plot_min_height(float width) const {
     const float fs = ImGui::GetFontSize();
     const float graph = std::max(width / 3.0f, fs * 10.0f);
     const bool strip = residualStrip_ && plotType_ == kin::PlotType::Normal && analysis_ && !analysis_->data.empty();
-    return strip ? graph + std::max(width / 4.0f, fs * 6.0f) : graph;
+    return strip ? graph + std::max(width / 5.0f, fs * 6.0f) : graph;
 }
 
 void App::draw_plot_controls() {
@@ -259,7 +260,7 @@ void App::draw_plot_controls() {
             for (auto t : g.types)
                 if (std::find(plots.begin(), plots.end(), t) != plots.end()) here.push_back(t);
             if (here.empty()) continue;
-            ImGui::SeparatorText(g.title);
+            group_label(g.title);
             const bool transform = g.types.front() == kin::PlotType::LineweaverBurk;
             for (auto t : here) {
                 if (ImGui::Selectable(kin::plot_name(t, m).c_str(), t == plotType_) && t != plotType_) set_plot_type(t);
@@ -279,16 +280,16 @@ void App::draw_plot_controls() {
     bool changed = false;
     ImGui::SetNextItemWidth(displayW);
     if (begin_combo("##display", "Display", ImGuiComboFlags_HeightLarge)) {
-        changed |= ImGui::Checkbox("Include the origin", &plotOptions_.includeOrigin);
-        if (!residual) changed |= ImGui::Checkbox("Extend the curve to the Y axis", &plotOptions_.extendToYAxis);
+        changed |= check_box("Include the origin", &plotOptions_.includeOrigin);
+        if (!residual) changed |= check_box("Extend the curve to the Y axis", &plotOptions_.extendToYAxis);
         if (interceptMeaningful) {
-            changed |= ImGui::Checkbox("Extend the line to the X intercept", &plotOptions_.extendToXIntercept);
+            changed |= check_box("Extend the line to the X intercept", &plotOptions_.extendToXIntercept);
             ImGui::SetItemTooltip("Draws the line to where it crosses Y = 0 and labels that X value");
         }
         // Of these options only the point numbers and the strip are kept in the settings.
-        bool save = ImGui::Checkbox("Number the points", &numberPoints_);
+        bool save = check_box("Number the points", &numberPoints_);
         if (plotType_ == kin::PlotType::Normal) {
-            if (ImGui::Checkbox("Show the residuals under the graph", &residualStrip_)) {
+            if (check_box("Show the residuals under the graph", &residualStrip_)) {
                 save = true;
                 changed = true;
             }
@@ -299,15 +300,9 @@ void App::draw_plot_controls() {
         ImGui::EndCombo();
     }
     same_line_if_fits(button_width("Reset view") + helpW);
-    if (ImGui::Button("Reset view")) refitPlot_ = true;
+    if (push_button("Reset view")) refitPlot_ = true;
     ImGui::SetItemTooltip("Fit the axes to the data again after zooming or panning");
     if (changed) refitPlot_ = true;
-    same_line_if_fits(button_width("Copy results") + helpW);
-    ImGui::BeginDisabled(results_stale() || analysis_->fit.status != kin::FitStatus::Converged);
-    if (ImGui::Button("Copy results")) copy_results();
-    ImGui::SetItemTooltip("Copy full-precision estimates, 95%% intervals, bounds, weighting and fitted points "
-                          "to a spreadsheet.");
-    ImGui::EndDisabled();
     help_link(HelpId::Plotting);
 }
 
@@ -318,11 +313,11 @@ void App::draw_plot(const ImVec2& size) {
     const auto& def = kin::model_def(m);
     const bool residual = plotType_ == kin::PlotType::Residual;
     const bool interceptMeaningful = !residual && (plotType_ != kin::PlotType::Normal || m == kin::ModelId::Linear);
-    // The residual strip is a quarter of the plot's width high, and the graph
+    // The residual strip is a fifth of the plot's width high, and the graph
     // above it gets the rest (the caller leaves it at least a third of the
     // width; see plot_min_height).
     const float fs = ImGui::GetFontSize();
-    const float stripH = std::max(size.x / 4.0f, fs * 6.0f);
+    const float stripH = std::max(size.x / 5.0f, fs * 6.0f);
     const bool strip = residualStrip_ && plotType_ == kin::PlotType::Normal && !a.data.empty();
     const auto pd = kin::make_plot(a, plotType_, plotOptions_);
     const auto calculated = calculated_point(a);
@@ -335,6 +330,22 @@ void App::draw_plot(const ImVec2& size) {
     const std::string xLabel = axis_label(pd.xLabel, xUnit, def.family),
                       yLabel = axis_label(pd.yLabel, yUnit, def.family);
 
+    // The Default style's graph lies on its page, without a frame of its own.
+    struct NoFrame {
+        const bool on = style_native();
+        NoFrame() {
+            if (on) ImGui::PushStyleVar(ImGuiStyleVar_FrameBorderSize, 0.0f);
+        }
+        ~NoFrame() {
+            if (on) ImGui::PopStyleVar();
+        }
+    } noFrame;
+    // The titles of the graph's and the strip's Y axes stand in one column at
+    // the left. ImPlot puts each beside its own numbers, whose widths differ.
+    // (Not in the framed styles, where they would be outside the frame.)
+    const bool ownTitles = strip && style_native();
+    const float titleW = ownTitles ? ImGui::GetTextLineHeight() + px(4.0f) : 0.0f;
+    const float titleX = ImGui::GetCursorScreenPos().x;
     // ImPlot ignores ImGui's global alpha, so out-of-date results are greyed
     // out here by fading the plot's own colours. The theme sets these style
     // colours explicitly (theme.cpp); an IMPLOT_AUTO_COL could not be faded.
@@ -348,6 +359,15 @@ void App::draw_plot(const ImVec2& size) {
             ++pushed;
         }
     }
+    // The Y axis's title, in the middle of the plot begun last.
+    auto y_title = [&](const std::string& title) {
+        if (!ownTitles) return;
+        const ImVec2 at = ImPlot::GetPlotPos(), area = ImPlot::GetPlotSize();
+        const float length = ImGui::CalcTextSize(title.c_str()).x;
+        ImPlot::AddTextVertical(ImGui::GetWindowDrawList(),
+                                ImVec2(titleX, std::round(at.y + (area.y + length) * 0.5f)),
+                                ImGui::ColorConvertFloat4ToU32(ImPlot::GetStyle().Colors[ImPlotCol_AxisText]), title.c_str());
+    };
     // Taken once for the frame: the graph and the strip both use it.
     const bool refit = std::exchange(refitPlot_, false);
 
@@ -374,8 +394,9 @@ void App::draw_plot(const ImVec2& size) {
                                     : ImPlotLocation_NorthWest);
         // With the residual strip below, the X axis's title goes under the
         // strip, and its numbers under both.
-        ImPlot::SetupAxes(strip ? nullptr : xLabel.c_str(), yLabel.c_str());
+        ImPlot::SetupAxes(strip ? nullptr : xLabel.c_str(), ownTitles ? nullptr : yLabel.c_str());
         if (refit) ImPlot::SetupAxesLimits(pd.xmin, pd.xmax, pd.ymin, pd.ymax, ImPlotCond_Always);
+        y_title(yLabel);
         origin_axes(true);
 
         if (!pd.cx.empty()) {
@@ -443,7 +464,11 @@ void App::draw_plot(const ImVec2& size) {
             }
         }
 
-        if (numberPoints_) number_points(pd, crossAt, ImGui::GetColorU32(faded(palette().textDim)));
+        if (numberPoints_) {
+            push_text(TextStyle::Small);
+            number_points(pd, crossAt, ImGui::GetColorU32(faded(palette().textDim)));
+            ImGui::PopFont();
+        }
 
         if (markedPoint_ >= 0) {
             const auto it = std::find(pd.labels.begin(), pd.labels.end(), markedPoint_ + 1);
@@ -471,7 +496,7 @@ void App::draw_plot(const ImVec2& size) {
         if (!ImPlot::BeginPlot("##residstrip", ImVec2(0, 0), ImPlotFlags_NoTitle | ImPlotFlags_NoLegend)) return;
         std::string residualLabel = a.weights.empty() ? "Residual" : "Raw residual";
         if (!yUnit.empty()) residualLabel += " (" + yUnit + ")";
-        ImPlot::SetupAxes(xLabel.c_str(), residualLabel.c_str());
+        ImPlot::SetupAxes(xLabel.c_str(), ownTitles ? nullptr : residualLabel.c_str());
         if (refit) {
             // Symmetric about zero: 2.5 residual SDs, or a quarter more than the
             // largest residual. (With weights the SD is of the weighted residuals;
@@ -482,6 +507,7 @@ void App::draw_plot(const ImVec2& size) {
             if (!(r > 0.0)) r = 1.0;
             ImPlot::SetupAxesLimits(pd.xmin, pd.xmax, -r, r, ImPlotCond_Always);
         }
+        y_title(residualLabel);
         origin_axes(false);
         std::vector<double> xs, ys, bx, by;
         for (size_t i = 0; i < a.data.size() && i < a.resid.size(); ++i) {
@@ -535,7 +561,8 @@ void App::draw_plot(const ImVec2& size) {
     if (strip) {
         // Row heights. The caller gives size.y >= plot_min_height(size.x), so the first is positive.
         float ratios[2] = {size.y - stripH, stripH};
-        if (ImPlot::BeginSubplots("##plots", 2, 1, size,
+        ImGui::SetCursorScreenPos(ImVec2(titleX + titleW, ImGui::GetCursorScreenPos().y));
+        if (ImPlot::BeginSubplots("##plots", 2, 1, ImVec2(size.x - titleW, size.y),
                                   ImPlotSubplotFlags_NoTitle | ImPlotSubplotFlags_LinkCols | ImPlotSubplotFlags_NoResize,
                                   ratios)) {
             main_plot(ImVec2(0, 0));

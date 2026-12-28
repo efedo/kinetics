@@ -17,8 +17,8 @@ namespace app {
 enum class ThemeChoice { System, Dark, Light };
 
 // The look: sizes, rounding and colours, each in a light and a dark version.
-// Default is Slate when light and Soft when dark; Flat is the original look,
-// without cards.
+// Default draws its controls as desktop toolkits do (widgets.hpp); the others
+// use ImGui's own. Flat is the original look, without cards.
 enum class StyleChoice { Default, Soft, Slate, Paper, Flat };
 
 // Colours the UI code uses directly. Plain text needs none: keep colour for
@@ -61,7 +61,11 @@ inline constexpr StyleChoice kStyles[] = {StyleChoice::Default, StyleChoice::Sof
 // Whether the panels are cards on a tinted background, and their colour.
 bool style_cards();
 ImVec4 card_colour();
-// Text on the accent-filled main button.
+// Whether widgets.hpp draws the controls, rather than ImGui.
+bool style_native();
+// The main button's fill (also a ticked box's in the Default style), and the
+// text on it.
+ImVec4 accent_fill();
 ImVec4 primary_text_colour();
 ImVec4 prediction_text_colour();
 
@@ -85,6 +89,23 @@ struct Fonts {
     ImFont* heading = nullptr;  // section titles: semibold where the system has one
 };
 Fonts& fonts();
+
+// The type scale. Text takes a style for what it is, never a size of its own,
+// so that the same kind of thing looks the same everywhere.
+//
+// Beside these, textDim is for what supports the text next to it: column
+// headings without a bar, units, hints and explanations.
+enum class TextStyle {
+    Body,    // whatever is not listed below, buttons and tabs included
+    Strong,  // titles of sections, steps, boxes and dialogs, and the fitted values: semibold
+    Small,   // the label of a group in a menu or list; a number in a circle or on the graph
+    Title,   // the title of a page: a help topic, About
+    Mono,    // reports and file formats
+};
+inline constexpr float kBodySize = 17.0f;  // pixels at 96 dpi and 100% text size
+// Pop with ImGui::PopFont(). (Sizes are not multiples of the current one:
+// ImGui would compound those in nested uses.)
+void push_text(TextStyle style);
 
 // The background of the menu bar, and of the status bar (which a message tints).
 ImVec4 bar_colour();

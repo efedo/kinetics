@@ -27,9 +27,35 @@ void center_next_window() {
     ImGui::SetNextWindowPos(vp->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
 }
 
+// The type and padding of the title bar of the window begun next: the title
+// lines up with the contents. Pop both after Begin.
+void push_title_bar() {
+    const auto& st = ImGui::GetStyle();
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(st.WindowPadding.x, st.FramePadding.y * 1.5f));
+    push_text(TextStyle::Strong);
+}
+
+void pop_title_bar() {
+    ImGui::PopFont();
+    ImGui::PopStyleVar();
+}
+
+// A dialog sized to its contents. In the Default style it has the window's
+// grey, on which its fields stand out, where menus and lists are white.
+bool begin_dialog(const char* id) {
+    if (style_native())
+        for (int c : {ImGuiCol_PopupBg, ImGuiCol_TitleBg, ImGuiCol_TitleBgActive})
+            ImGui::PushStyleColor(c, ImGui::GetStyleColorVec4(ImGuiCol_WindowBg));
+    push_title_bar();
+    const bool open = ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize);
+    pop_title_bar();
+    if (style_native()) ImGui::PopStyleColor(3);
+    return open;
+}
+
 // A dialog's closing button, where keyboard navigation starts.
 bool close_button(const char* label = "OK") {
-    const bool pressed = ImGui::Button(label, ImVec2(ImGui::GetFontSize() * 6.0f, 0));
+    const bool pressed = push_button(label, ImVec2(ImGui::GetFontSize() * 6.0f, 0));
     ImGui::SetItemDefaultFocus();
     return pressed;
 }
@@ -68,7 +94,7 @@ void App::draw_dialogs() {
     }
 
     center_next_window();
-    if (ImGui::BeginPopupModal("Too few data points##modal", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (begin_dialog("Too few data points##modal")) {
         // The points Fit uses: every run's, for an equation fitted to the runs together.
         const auto n = kin::uses_level(model_) ? joint_request().data.size() : kin::clean_data(table_points()).size();
         const int k = kin::free_param_count(model_, params_);
@@ -80,7 +106,7 @@ void App::draw_dialogs() {
         ImGui::PopTextWrapPos();
         const float w = dialog_button_width({"Cancel", "Fit anyway"});
         dialog_footer(2, w);
-        if (ImGui::Button("Cancel", ImVec2(w, 0.0f))) ImGui::CloseCurrentPopup();
+        if (push_button("Cancel", ImVec2(w, 0.0f))) ImGui::CloseCurrentPopup();
         ImGui::SetItemDefaultFocus();
         ImGui::SameLine();
         if (primary_button("Fit anyway", ImVec2(w, 0.0f))) {
@@ -105,7 +131,7 @@ void App::draw_replace_dialog() {
         openReplace_ = false;
     }
     center_next_window();
-    if (!ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!begin_dialog(id)) return;
     const int n = static_cast<int>(runs_.size());
     int points = 0;
     for (int k = 0; k < n; ++k) points += run_point_count(k);
@@ -134,7 +160,7 @@ void App::draw_replace_dialog() {
         resolve_replace(Decision::Discard);
     }
     ImGui::SameLine();
-    if (ImGui::Button("Save", ImVec2(w, 0.0f))) {
+    if (push_button("Save", ImVec2(w, 0.0f))) {
         ImGui::CloseCurrentPopup();
         resolve_replace(Decision::Save);
     }
@@ -143,9 +169,9 @@ void App::draw_replace_dialog() {
 
 void App::draw_report_options_dialog() {
     center_next_window();
-    if (!ImGui::BeginPopupModal("Report options##modal", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!begin_dialog("Report options##modal")) return;
     draw_report_options_form();
-    dialog_footer(1, ImGui::GetFontSize() * 6.0f);
+    same_line_right(ImGui::GetFontSize() * 6.0f);  // on the line of the form's Reset button
     if (close_button("Done") || ImGui::IsKeyPressed(ImGuiKey_Escape)) {
         save_settings();
         ImGui::CloseCurrentPopup();
@@ -191,9 +217,9 @@ void App::draw_report_options_form() {
     // The radio values are the enums' (ReportLayout Csv 0, Text 1; Numbering Off 0,
     // Sequential 1, RunNumber 2).
     int layout = static_cast<int>(o.layout);
-    ImGui::RadioButton("Comma-separated (spreadsheet)", &layout, 0);
-    ImGui::SameLine();
-    ImGui::RadioButton("Text columns", &layout, 1);
+    radio_button("Comma-separated (spreadsheet)", &layout, 0);
+    next_choice();
+    radio_button("Text columns", &layout, 1);
     o.layout = static_cast<kin::ReportLayout>(layout);
     ImGui::EndDisabled();
     if (o.format == kin::ReportFormat::Long) ImGui::SetItemTooltip("For the short and medium formats");
@@ -208,16 +234,16 @@ void App::draw_report_options_form() {
     ImGui::SetItemTooltip("If blank, the report has a line to fill in by hand.");
     form_row("Numbering");
     int num = static_cast<int>(o.numbering);
-    ImGui::RadioButton("Off", &num, 0);
-    ImGui::SameLine();
-    ImGui::RadioButton("Sequential", &num, 1);
-    ImGui::SameLine();
-    ImGui::RadioButton("File run number", &num, 2);
+    radio_button("Off", &num, 0);
+    next_choice();
+    radio_button("Sequential", &num, 1);
+    next_choice();
+    radio_button("File run number", &num, 2);
     o.numbering = static_cast<kin::Numbering>(num);
     ImGui::BeginDisabled(o.numbering != kin::Numbering::Sequential);
     form_row("Start numbering at");
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 7.0f);
-    if (ImGui::InputInt("##start", &o.startNumber)) report_.nextNumber = o.startNumber;
+    if (spin_box("##start", &o.startNumber)) report_.nextNumber = o.startNumber;
     save |= o.startNumber != before.startNumber && !ImGui::IsItemActive();  // typed, or a step button
     save |= ImGui::IsItemDeactivatedAfterEdit();
     ImGui::SameLine();
@@ -227,7 +253,7 @@ void App::draw_report_options_form() {
     form_row("Report file");
     if (kIsWeb) {
         ImGui::TextDisabled("Downloaded after each write");
-        if (ImGui::Checkbox("Start a new file on next write", &report_.newFile) && report_.newFile)
+        if (check_box("Start a new file on next write", &report_.newFile) && report_.newFile)
             report_.nextNumber = o.startNumber;
     } else {
         if (report_.file.empty()) ImGui::TextDisabled("None chosen yet");
@@ -236,7 +262,7 @@ void App::draw_report_options_form() {
             ImGui::SetItemTooltip("%s", path_to_utf8(report_.file).c_str());
         }
         ImGui::SameLine();
-        if (ImGui::SmallButton("Choose...")) {
+        if (minor_button("Choose...")) {
             pendingReport_ = PendingReport::None;
             choose_report_file();
         }
@@ -244,9 +270,9 @@ void App::draw_report_options_form() {
         if (!report_.file.empty()) {
             form_row("");
             int mode = report_.newFile ? 1 : 0;
-            ImGui::RadioButton("Append to the file", &mode, 0);
-            ImGui::SameLine();
-            ImGui::RadioButton("Start a new file (overwrite)", &mode, 1);
+            radio_button("Append to the file", &mode, 0);
+            next_choice();
+            radio_button("Start a new file (overwrite)", &mode, 1);
             if ((mode == 1) != report_.newFile) {
                 report_.newFile = mode == 1;
                 report_.exclusiveCreate = false;  // user explicitly selected append or overwrite
@@ -256,7 +282,8 @@ void App::draw_report_options_form() {
     }
     ImGui::EndTable();
 
-    if (ImGui::SmallButton("Reset the options to their defaults")) {
+    ImGui::Spacing();
+    if (minor_button("Reset the options to their defaults")) {
         o = kin::ReportOptions{};
         report_.nextNumber = o.startNumber;
         save = true;
@@ -269,8 +296,10 @@ void App::draw_report_options_form() {
 
 void App::draw_about_dialog() {
     center_next_window();
-    if (!ImGui::BeginPopupModal("About Kinetics##modal", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+    if (!begin_dialog("About Kinetics##modal")) return;
+    push_text(TextStyle::Title);
     ImGui::TextUnformatted("Kinetics");
+    ImGui::PopFont();
     ImGui::Text("Version %s, a port of SB's Kinetics Program 3.51 to modern C++", KINETICS_VERSION);
     ImGui::TextUnformatted("BioTechniques 13:906-911 (1992)");
     ImGui::Spacing();
@@ -303,11 +332,11 @@ void draw_help_body(std::string_view body) {
             section_heading(std::string(para.substr(3)), first);
         } else if (para.rfind("    ", 0) == 0) {
             if (!first) ImGui::Spacing();
-            if (fonts().mono) ImGui::PushFont(fonts().mono, 0.0f);
+            push_text(TextStyle::Mono);
             ImGui::Indent(fs);
             ImGui::TextUnformatted(para.data(), para.data() + para.size());
             ImGui::Unindent(fs);
-            if (fonts().mono) ImGui::PopFont();
+            ImGui::PopFont();
         } else if (para.rfind("- ", 0) == 0) {
             if (!first) ImGui::Spacing();
             size_t lp = 0;
@@ -317,7 +346,7 @@ void draw_help_body(std::string_view body) {
                 std::string line(para.substr(lp, le - lp));
                 lp = le + 1;
                 if (line.rfind("- ", 0) == 0) line.erase(0, 2);
-                ImGui::Bullet();
+                bullet();
                 ImGui::TextWrapped("%s", line.c_str());
             }
         } else {
@@ -346,7 +375,10 @@ void App::draw_help_window() {
     center_next_window();
     // On the overlays' surface, as its title bar is, rather than the canvas.
     ImGui::PushStyleColor(ImGuiCol_WindowBg, ImGui::GetStyleColorVec4(ImGuiCol_PopupBg));
-    const bool helpOpen = ImGui::Begin("Help", &showHelp_);
+    push_title_bar();
+    const bool helpOpen = ImGui::Begin("Help", &showHelp_,
+                                       style_native() ? ImGuiWindowFlags_NoCollapse : ImGuiWindowFlags_None);
+    pop_title_bar();
     ImGui::PopStyleColor();
     if (helpOpen) {
         if (ImGui::BeginChild("##topics", ImVec2(listW, 0), ImGuiChildFlags_Borders | ImGuiChildFlags_ResizeX)) {
@@ -357,7 +389,7 @@ void App::draw_help_window() {
                 if (entry.group) {
                     named = *entry.group != '\0';
                     ImGui::Dummy(ImVec2(0.0f, fs * 0.15f));
-                    if (named) ImGui::TextDisabled("%s", entry.group);
+                    if (named) group_label(entry.group);
                     else ImGui::Separator();
                 }
                 const int i = static_cast<int>(entry.id);
@@ -372,7 +404,7 @@ void App::draw_help_window() {
             static int shownTopic = -1;
             if (std::exchange(shownTopic, helpTopic_) != helpTopic_) ImGui::SetScrollY(0.0f);
             const auto& t = topics[static_cast<size_t>(helpTopic_)];
-            push_heading_font(1.3f);
+            push_text(TextStyle::Title);
             ImGui::TextUnformatted(t.title);
             ImGui::PopFont();
             ImGui::Spacing();

@@ -42,9 +42,11 @@
 #include <implot.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <optional>
 #include <set>
@@ -227,13 +229,48 @@ const char* first_existing(std::initializer_list<const char*> paths) {
     return nullptr;
 }
 
+// A font's line height in ems, by its header; 0 if it cannot be read.
+float line_height_in_ems(const char* path) {
+    std::ifstream in(path, std::ios::binary);
+    auto u16 = [&](std::streamoff at) {
+        unsigned char b[2] = {};
+        in.seekg(at);
+        in.read(reinterpret_cast<char*>(b), 2);
+        return b[0] << 8 | b[1];
+    };
+    float em = 0.0f, height = 0.0f;
+    const int tables = u16(4);
+    for (int i = 0; i < tables && in; ++i) {
+        const std::streamoff record = 12 + 16 * static_cast<std::streamoff>(i);
+        char tag[4] = {};
+        in.seekg(record);
+        in.read(tag, 4);
+        const std::streamoff at = static_cast<std::streamoff>(u16(record + 8)) << 16 | u16(record + 10);
+        const std::string_view name(tag, 4);
+        if (name == "head") em = static_cast<float>(u16(at + 18));
+        if (name == "hhea")  // the ascent less the (negative) descent
+            height = static_cast<float>(static_cast<std::int16_t>(u16(at + 4)) - static_cast<std::int16_t>(u16(at + 6)));
+    }
+    return in && em > 0.0f ? height / em : 0.0f;
+}
+
+// The UI's text or heading font. ImGui's font size is the height of a line,
+// which is 1.33 ems in Segoe UI but 1.16 in Droid Sans, whose letters would be
+// a seventh larger for the same size. The letters are scaled to Segoe UI's, so
+// that the interface looks and fits the same everywhere.
+ImFont* add_text_font(const char* path) {
+    ImFontConfig cfg;
+    if (const float ems = line_height_in_ems(path); ems > 1.0f && ems < 1.33f) cfg.ExtraSizeScale = ems / 1.33f;
+    return ImGui::GetIO().Fonts->AddFontFromFileTTF(path, app::kBodySize, &cfg);
+}
+
 // The UI, heading and monospaced fonts from the system (or, on the web, the
 // embedded ones), falling back to ImGui's own. Sizes are in points at 100%.
 app::Fonts load_fonts() {
     app::Fonts f;
     ImGuiIO& io = ImGui::GetIO();
     // /fonts/... exist only in the web build, which embeds them.
-    const char* ui = first_existing({"/fonts/Roboto-Medium.ttf",
+    const char* ui = first_existing({"/fonts/DroidSans.ttf",
 #ifdef _WIN32
                                      "C:\\Windows\\Fonts\\segoeui.ttf",
 #endif
@@ -245,16 +282,16 @@ app::Fonts load_fonts() {
 #endif
                                        "/System/Library/Fonts/Menlo.ttc", "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
                                        "/usr/share/fonts/TTF/DejaVuSansMono.ttf"});
-    if (ui) f.ui = io.Fonts->AddFontFromFileTTF(ui, 17.0f);
+    if (ui) f.ui = add_text_font(ui);
     if (!f.ui) f.ui = io.Fonts->AddFontDefault();
-    // Section titles: a semibold face where the system has one. The web
-    // build's Roboto Medium is already a little heavy, so it serves for both.
+    // Titles and fitted values: a semibold face where the system has one.
     const char* heading = first_existing({
+        "/fonts/Roboto-Medium.ttf",
 #ifdef _WIN32
         "C:\\Windows\\Fonts\\seguisb.ttf",
 #endif
         "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf"});
-    if (heading && ui) f.heading = io.Fonts->AddFontFromFileTTF(heading, 17.0f);
+    if (heading && ui) f.heading = add_text_font(heading);
     if (!f.heading) f.heading = f.ui;
     if (mono && (f.mono = io.Fonts->AddFontFromFileTTF(mono, 15.0f)) && ui) {
         // Fill glyphs the monospaced font lacks (e.g. >= in equation names).
@@ -424,6 +461,7 @@ bool iterate(Context& c, bool mayWait) {
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
         if (!c.app.frame()) running = false;
+        app::draw_focus_ring();
         app::draw_overlay_shadows();
         ImGui::Render();
 #ifdef __EMSCRIPTEN__

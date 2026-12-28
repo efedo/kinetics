@@ -122,7 +122,7 @@ constexpr HelpTopic kTopics[] = {
      "tight-binding inhibition), Compare equations under the graph fits each. Ranking needs at least "
      "two converged fits with a finite AICc. Each needs at least three more points than free constants. "
      "The data must determine the free parameters independently. An exact fit leaves no residual "
-     "variance for comparison. Lower AICc is better, but a difference under 2 gives no clear preference. Akaike weights show "
+     "variance for comparison. Lower AICc is better, but a difference under 2 gives no clear preference. Akaike weights (Weight) show "
      "relative support among the ranked fits. The F test asks whether a more general equation fits "
      "significantly better than its special case. Use selects an equation with its fit and settings.\n\n"
      "## Other equations\n\n"
@@ -174,7 +174,7 @@ constexpr HelpTopic kTopics[] = {
     {"Runs and files",
      "An analysis holds one or more runs, for example one per enzyme preparation or per day, all "
      "fitted with the same equation and fitting options. The Run line at the top of the Data "
-     "section chooses the run shown from a list; its arrows step through the runs and the + adds "
+     "section chooses the run shown from a list; with several runs its arrows step through them; the + adds "
      "one. The data table always shows, and edits, the run shown.\n\n"
      "## The Runs tab\n\n"
      "The Runs tab lists every run with its number of points, the verdict on its fit and its "
@@ -278,8 +278,8 @@ constexpr HelpTopic kTopics[] = {
      "The fit needs initial estimates of the parameters. Normally the program calculates them from "
      "the data. If those are too far from the answer you can enter your own (see Fitting options).\n\n"
      "## Reading the results\n\n"
-     "The Results tab shows, from the top: a verdict on the fit, the constants, the range of the data, "
-     "the Calculate box, the graph, Compare equations (where there are rival equations), and folded "
+     "The Results tab shows, from the top: a verdict on the fit, the constants, the Calculate box, "
+     "the range of the data, the graph, Compare equations (where there are rival equations), and folded "
      "sections with the residual tests and the iteration history. On a wide window the constants sit "
      "beside the graph.\n\n"
      "Beside each constant is its 95% confidence interval: the value \xC2\xB1 t \xC3\x97 SD, with t from "
@@ -352,7 +352,7 @@ constexpr HelpTopic kTopics[] = {
      "mouse over a point to see its values; its row in the data table is highlighted.\n\n"
      "Drag to pan, scroll to zoom, double-click or 'Reset view' to fit the axes, and right-click for "
      "more options. The graph is at least a third as high as it is wide, and the residual strip a "
-     "quarter; the Results tab scrolls when the window is too small for them. The Calculate box's point "
+     "fifth; the Results tab scrolls when the window is too small for them. The Calculate box's point "
      "is marked by an orange cross."},
 
     {"What residuals tell you",

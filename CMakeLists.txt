@@ -74,6 +74,7 @@ if(KINETICS_BUILD_APP)
         source/app/help_text.cpp
         source/app/platform.cpp
         source/app/theme.cpp
+        source/app/widgets.cpp
     )
     target_link_libraries(kinetics_app PUBLIC kinetics_core kinetics_imgui)
     target_compile_options(kinetics_app PRIVATE ${KINETICS_WARNINGS})
@@ -94,6 +95,7 @@ if(KINETICS_BUILD_APP)
             "-lembind"
             "--shell-file=${CMAKE_SOURCE_DIR}/web/shell.html"
             "--embed-file=${CMAKE_SOURCE_DIR}/examples@/examples"
+            "--embed-file=${imgui_SOURCE_DIR}/misc/fonts/DroidSans.ttf@/fonts/DroidSans.ttf"
             "--embed-file=${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf@/fonts/Roboto-Medium.ttf"
             "--embed-file=${imgui_SOURCE_DIR}/misc/fonts/Cousine-Regular.ttf@/fonts/Cousine-Regular.ttf"
             "-sALLOW_MEMORY_GROWTH=1"

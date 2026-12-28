@@ -4,6 +4,7 @@
 // tab. The graph itself is drawn in ui_plot.cpp, the Runs tab in ui_runs.cpp.
 
 #include <imgui.h>
+#include <imgui_internal.h>  // GetCurrentTabBar
 #include <imgui_stdlib.h>
 
 #include <algorithm>
@@ -384,10 +385,16 @@ void App::draw_right_panel(bool singlePanel) {
         requested = showGettingStarted_ ? Tab::GettingStarted : Tab::Runs;
     auto tab = [&](const char* label, Tab t, void (App::*fn)(), bool* open = nullptr) {
         const ImGuiTabItemFlags f = requested == t ? ImGuiTabItemFlags_SetSelected : 0;
+        // Only the tab in front has its close button. On another, ImGui
+        // would hide the button but leave a gap for it after the label.
+        if (ImGui::GetCurrentTabBar()->SelectedTabId != ImGui::GetID(label)) open = nullptr;
         if (ImGui::BeginTabItem(label, open, f)) {
             const bool dim = stale && t == Tab::Results;
             if (dim) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, kStaleAlpha);
-            if (ImGui::BeginChild("##tabcontent", ImVec2(0, 0), ImGuiChildFlags_None)) (this->*fn)();
+            const bool page = tab_page();
+            if (ImGui::BeginChild("##tabcontent", ImVec2(0, 0),
+                                  page ? ImGuiChildFlags_AlwaysUseWindowPadding : ImGuiChildFlags_None))
+                (this->*fn)();
             ImGui::EndChild();
             if (dim) ImGui::PopStyleVar();
             ImGui::EndTabItem();
@@ -420,13 +427,14 @@ void App::draw_getting_started() {
     // A numbered step: the number in a circle (filled once done), a title,
     // and a line under it when there is something to add.
     auto step = [&](int number, const char* title, const std::string& body, bool done) {
-        const float r = fs * 0.75f;
+        const float r = fs * 0.65f;
         const ImVec2 p = ImGui::GetCursorScreenPos();
         const ImVec2 c(p.x + r, p.y + r);
         ImDrawList* dl = ImGui::GetWindowDrawList();
         const ImU32 accent = ImGui::GetColorU32(palette().accent);
         char num[4];
         std::snprintf(num, sizeof num, "%d", number);
+        push_text(TextStyle::Small);
         const ImVec2 ts = ImGui::CalcTextSize(num);
         if (done) {
             dl->AddCircleFilled(c, r, accent);
@@ -435,12 +443,15 @@ void App::draw_getting_started() {
             dl->AddCircle(c, r, accent, 0, 1.5f);
             dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), accent, num);
         }
+        ImGui::PopFont();
         ImGui::Dummy(ImVec2(r * 2.0f + fs * 0.5f, r * 2.0f));
         ImGui::SameLine();
         ImGui::BeginGroup();
         // A title alone sits level with its circle.
         if (body.empty()) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + r - ImGui::GetTextLineHeight() * 0.5f);
+        push_text(TextStyle::Strong);
         ImGui::TextUnformatted(title);
+        ImGui::PopFont();
         if (!body.empty()) {
             ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(wrapWidth, ImGui::GetContentRegionAvail().x - fs));
             ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
@@ -466,10 +477,10 @@ void App::draw_getting_started() {
         if (primary_button("Paste from clipboard")) paste_table_from_clipboard();
         ImGui::SetItemTooltip("Paste two columns into one run or a spreadsheet with several runs");
         same_line_if_fits(button_width("Import data..."));
-        if (ImGui::Button("Import data...")) show_open_dialog(FilePurpose::ImportData, default_dir());
+        if (push_button("Import data...")) show_open_dialog(FilePurpose::ImportData, default_dir());
         item_tooltip(kImportDataTip);
         same_line_if_fits(button_width("Try an example"));
-        if (ImGui::Button("Try an example")) open_example_named("michaelis-menten");
+        if (push_button("Try an example")) open_example_named("michaelis-menten");
         ImGui::SetItemTooltip("Ten Michaelis-Menten points. More under File > Open example.");
     }
 
@@ -520,7 +531,7 @@ void App::draw_results_tab() {
         const float summaryW = std::clamp(avail.x * 0.3f, fs * 25.0f, fs * 30.0f);
         const float plotW = avail.x - summaryW - fs;
         const float plotH = std::max(avail.y - resultsFooterHeight_ - controlsH, plot_min_height(plotW));
-        if (ImGui::BeginChild("##summary", ImVec2(summaryW, plotH + controlsH))) draw_results_summary(a, false);
+        if (ImGui::BeginChild("##summary", ImVec2(summaryW, plotH + controlsH))) draw_results_summary(a);
         ImGui::EndChild();
         ImGui::SameLine(0.0f, fs);
         ImGui::BeginGroup();
@@ -529,7 +540,7 @@ void App::draw_results_tab() {
         draw_plot(ImVec2(ImGui::GetContentRegionAvail().x, plotH));
         ImGui::EndGroup();
     } else {
-        draw_results_summary(a, avail.x >= fs * 40.0f);
+        draw_results_summary(a);
         ImGui::Dummy(ImVec2(0.0f, fs * 0.6f));  // the summary's gap between groups
         if (std::exchange(scrollToPlot_, false)) ImGui::SetScrollHereY(0.0f);
         draw_plot_controls();
@@ -580,9 +591,9 @@ void App::show_point(int point, bool graph) {
     markedPoint_ = point;
 }
 
-void App::draw_results_summary(const kin::Analysis& a, bool twoColumns) {
-    // The verdict first, then the numbers, then how the fit went: beside the
-    // numbers when there is room, which leaves more height for the graph.
+void App::draw_results_summary(const kin::Analysis& a) {
+    // The verdict first, then the numbers, with the Calculate box beside them
+    // when there is room, then how the fit went, all from the same left edge.
     // The groups are set apart by the same gap throughout.
     const float fs = ImGui::GetFontSize();
     const float vgap = fs * 0.6f;
@@ -596,59 +607,43 @@ void App::draw_results_summary(const kin::Analysis& a, bool twoColumns) {
         ImGui::Unindent(fs);
     }
     ImGui::Dummy(ImVec2(0.0f, vgap * 0.5f));
-    const float gap = fs * 1.5f;
-    // The Calculate box, for a curve of one variable.
-    const bool calc = !kin::uses_level(a.model());
-    if (!calc) focusCalcX_ = focusCalcY_ = false;  // Alt+X and Alt+Y have no box to go to
-    const float boxW = calc ? prediction_box_width(a) : 0.0f;
     const float width = ImGui::GetContentRegionAvail().x;
     ImGui::BeginGroup();
     draw_parameter_values(a);
     ImGui::EndGroup();
-    const float remaining = width - ImGui::GetItemRectSize().x - gap;
-    if (twoColumns && remaining >= std::max(fs * 14.0f, boxW)) {
-        ImGui::SameLine(0.0f, gap);
-        // The notes, and the Calculate box beside them when there is room
-        // for both; otherwise under them, in their column.
-        const float notesW = ImGui::GetContentRegionAvail().x;
-        const bool boxBeside = calc && notesW >= fs * 14.0f + gap + boxW;
-        ImGui::BeginGroup();
-        ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + (boxBeside ? notesW - gap - boxW : notesW));
-        draw_result_notes(a);
-        ImGui::PopTextWrapPos();
-        if (!boxBeside && calc) {
+    // The Calculate box, for a curve of one variable.
+    if (!kin::uses_level(a.model())) {
+        const float gap = fs * 2.0f, table = ImGui::GetItemRectSize().x;
+        float boxW = std::min(prediction_box_width(a), width);
+        if (table + gap + boxW <= width) {
+            ImGui::SameLine(0.0f, gap);
+        } else {
             ImGui::Dummy(ImVec2(0.0f, vgap));
-            draw_prediction_box(a, std::min(boxW, notesW));
+            // Under the table, and as wide when they are nearly so.
+            if (table > boxW && table < boxW * 1.3f) boxW = table;
         }
-        ImGui::EndGroup();
-        if (boxBeside) {
-            same_line_right(boxW);
-            draw_prediction_box(a, boxW);
-        }
-        return;
+        draw_prediction_box(a, boxW);
+    } else {
+        focusCalcX_ = focusCalcY_ = false;  // Alt+X and Alt+Y have no box to go to
     }
-    ImGui::Dummy(ImVec2(0.0f, vgap));
+    ImGui::Dummy(ImVec2(0.0f, vgap * 0.5f));
     draw_result_notes(a);
-    if (!calc) return;
-    ImGui::Dummy(ImVec2(0.0f, vgap));
-    draw_prediction_box(a, std::min(boxW, ImGui::GetContentRegionAvail().x));
 }
 
 void App::draw_result_notes(const kin::Analysis& a) {
-    // Each note with a small, quiet bullet in the verdict's dot column, and
-    // its text in the verdict's text column.
-    const float fs = ImGui::GetFontSize();
-    bool bullets = false;
+    // The notes run on as one paragraph, except the warnings, and the tests of
+    // a straight line, which are results to look up: a line each.
+    std::string paragraph;
     auto note = [&](const std::string& text, bool warn) {
-        bullets = true;
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        ImGui::GetWindowDrawList()->AddCircleFilled(ImVec2(p.x + fs * 0.35f, p.y + ImGui::GetTextLineHeight() * 0.55f),
-                                                    fs * 0.12f, ImGui::GetColorU32(palette().textDim));
-        ImGui::Indent(fs);
-        ImGui::PushStyleColor(ImGuiCol_Text, warn ? palette().warning : palette().text);
-        ImGui::TextWrapped("%s", text.c_str());
-        ImGui::PopStyleColor();
-        ImGui::Unindent(fs);
+        if (warn) {
+            ImGui::PushStyleColor(ImGuiCol_Text, palette().warning);
+            ImGui::TextWrapped("%s", text.c_str());
+            ImGui::PopStyleColor();
+        } else if (a.linear) {
+            ImGui::TextWrapped("%s", text.c_str());
+        } else {
+            paragraph += (paragraph.empty() ? "" : "  ") + text;
+        }
     };
     // The runs fitted together: how many, at how many levels.
     if (!a.z.empty()) {
@@ -670,6 +665,7 @@ void App::draw_result_notes(const kin::Analysis& a) {
         for (size_t at; (at = text.find("^2")) != std::string::npos;) text.replace(at, 2, "\xC2\xB2");
         note(text, false);
     }
+    if (!paragraph.empty()) ImGui::TextWrapped("%s", paragraph.c_str());
     {
         const std::string sd = kin::fmt_g(a.fit.stdDev, 3);
         const char* method = a.fit.method == kin::Method::GaussNewton ? "Gauss-Newton" : "Marquardt-Levenberg";
@@ -693,13 +689,9 @@ void App::draw_result_notes(const kin::Analysis& a) {
         if (std::isfinite(a.aicc)) text += std::string(std::isfinite(a.r2) ? "," : "") + " AICc " + kin::fmt_g(a.aicc, 4);
         if (std::isfinite(a.r2) || std::isfinite(a.aicc)) text += ".";
         std::snprintf(buf, sizeof buf, "%s", text.c_str());
-        // In the notes' text column, or at the left when there are none.
-        const float indent = bullets ? fs : 0.0f;
-        if (bullets) ImGui::Indent(indent);
         ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
         ImGui::TextWrapped("%s", buf);
         ImGui::PopStyleColor();
-        if (bullets) ImGui::Unindent(indent);
         const int df = a.linear ? a.linear->df : a.fit.dof;
         const std::string meaning = a.weights.empty() ? "The residual SD is the typical distance from the fitted curve"
                                                       : "The SD is based on residuals multiplied by the square root of each weight";
@@ -710,10 +702,10 @@ void App::draw_result_notes(const kin::Analysis& a) {
 }
 
 void App::draw_parameter_values(const kin::Analysis& a) {
-    // The constants are the answer, so the table is in the larger type, all of
-    // it: each value, its SD, and the relative SD, which says how well the
-    // data determine it, then the 95% interval in the normal type. Lines
-    // between the rows hold it together as a table. Quantities derived from
+    // The constants are the answer, so their names and values are in the strong
+    // type; the SD, the relative SD (how well the data determine it) and the
+    // 95% interval follow in the normal one. Lines between the rows hold it
+    // together as a table. Quantities derived from
     // the constants (kcat, activation parameters) follow them.
     const auto& def = kin::model_def(a.model());
     // The equation's parameters, then rows of their own (Arrhenius's Ea in
@@ -756,29 +748,40 @@ void App::draw_parameter_values(const kin::Analysis& a) {
         anyTag = anyTag || !c.tag.empty();
     }
 
-    // The columns' widths: the large type for the table, the normal type for
-    // the headings and the interval.
+    // The columns' widths.
     const float pad = fs * 0.45f;
     // The widest of a column's heading and its rows' text(i), with the cell padding.
-    auto widest = [&](auto text, const char* heading, bool large) {
+    auto widest = [&](auto text, const char* heading, bool strong = false) {
         float w = ImGui::CalcTextSize(heading).x;
-        if (large) push_large_font();
+        push_text(strong ? TextStyle::Strong : TextStyle::Body);
         for (size_t i = 0; i < rows.size(); ++i) w = std::max(w, ImGui::CalcTextSize(text(i).c_str()).x);
-        if (large) ImGui::PopFont();
+        ImGui::PopFont();
         return w + 2.0f * pad;
     };
     const float wName = widest([&](size_t i) { return rows[i].name; }, "", true);
     const float wValue = widest([&](size_t i) { return cells[i].value; }, "Value", true);
-    const float wSd = widest([&](size_t i) { return cells[i].sd; }, "\xC2\xB1 SD", true);
-    const float wUnit = widest([&](size_t i) { return cells[i].unit; }, "", true);
-    const float wPct = widest([&](size_t i) { return cells[i].pct; }, "Relative SD", true);
-    const float wCi = widest([&](size_t i) { return cells[i].ci; }, "95% interval", false);
-    const float wTag = widest([&](size_t i) { return cells[i].tag; }, "", true);
-    // Details are also available by keyboard and touch, including on wide
-    // screens where the table rounds values to their significant digits.
-    auto details = [&] {
-        if (!ImGui::TreeNode("Full precision")) return;
+    const float wSd = widest([&](size_t i) { return cells[i].sd; }, "\xC2\xB1 SD");
+    const float wUnit = widest([&](size_t i) { return cells[i].unit; }, "");
+    const float wPct = widest([&](size_t i) { return cells[i].pct; }, "Relative SD");
+    const float wCi = widest([&](size_t i) { return cells[i].ci; }, "95% interval");
+    const float wTag = widest([&](size_t i) { return cells[i].tag; }, "");
+    // Under the table, as wide as it: the full precision, which is also
+    // available by keyboard and touch, and Copy results.
+    auto details = [&](float width) {
+        const float x = ImGui::GetCursorPosX();
+        ImGui::AlignTextToFramePadding();
+        const bool open = fold_node("Full precision");
+        ImGui::SameLine();
+        ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), x + width - button_width("Copy results")));
+        ImGui::BeginDisabled(results_stale() || a.fit.status != kin::FitStatus::Converged);
+        if (push_button("Copy results")) copy_results();
+        ImGui::SetItemTooltip("Copy full-precision estimates, 95%% intervals, bounds, weighting and fitted points "
+                              "to a spreadsheet.");
+        ImGui::EndDisabled();
+        if (!open) return;
+        ImGui::PushTextWrapPos(x + width);
         for (const auto& c : cells) ImGui::TextWrapped("%s", c.full.c_str());
+        ImGui::PopTextWrapPos();
         ImGui::TreePop();
     };
     const float width = wName + wValue + wSd + wPct + wCi + (anyTag ? wTag : 0) + (anyUnit ? wUnit : 0);
@@ -786,7 +789,7 @@ void App::draw_parameter_values(const kin::Analysis& a) {
         for (size_t i = 0; i < rows.size(); ++i) {
             const auto& c = cells[i];
             if (i) ImGui::Separator();
-            push_large_font();
+            push_text(TextStyle::Strong);
             ImGui::TextWrapped("%s  %s %s %s", rows[i].name.c_str(), c.value.c_str(), c.sd.c_str(), c.unit.c_str());
             ImGui::PopFont();
             std::string info = c.tag;
@@ -794,7 +797,7 @@ void App::draw_parameter_values(const kin::Analysis& a) {
             if (!c.pct.empty()) info += (info.empty() ? "" : "    ") + std::string("Relative SD  ") + c.pct;
             if (!info.empty()) ImGui::TextWrapped("%s", info.c_str());
         }
-        details();
+        details(ImGui::GetContentRegionAvail().x);
         return;
     }
 
@@ -824,7 +827,7 @@ void App::draw_parameter_values(const kin::Analysis& a) {
         const float w = ImGui::CalcTextSize(s).x;
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::max(0.0f, column - 2.0f * pad - w));
     };
-    // A quiet heading row: dim text in the normal type, no fill.
+    // The headings, dim as they have no bar.
     ImGui::TableNextRow();
     ImGui::TableNextColumn();
     ImGui::TableNextColumn();
@@ -843,16 +846,17 @@ void App::draw_parameter_values(const kin::Analysis& a) {
     ImGui::SetItemTooltip("The range that holds the true value with 95%% confidence, if the equation suits the "
                           "data. Uses Student's t distribution for the degrees of freedom of the fit.");
 
-    push_large_font();
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
         const auto& c = cells[i];
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
+        push_text(TextStyle::Strong);
         ImGui::TextUnformatted(r.name.c_str());
         ImGui::TableNextColumn();
         right_aligned(c.value.c_str(), wValue);
         ImGui::TextUnformatted(c.value.c_str());
+        ImGui::PopFont();
         ImGui::SetItemTooltip("%s", c.full.c_str());
         ImGui::TableNextColumn();
         if (!c.sd.empty()) {
@@ -871,12 +875,7 @@ void App::draw_parameter_values(const kin::Analysis& a) {
         }
         ImGui::TableNextColumn();
         if (!c.ci.empty()) {
-            // In the normal type, on the same baseline as the large values.
-            const float large = ImGui::GetFontSize();
-            ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase);
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (large - ImGui::GetFontSize()) * 0.78f);
-            ImGui::TextDisabled("%s", c.ci.c_str());
-            ImGui::PopFont();
+            ImGui::TextUnformatted(c.ci.c_str());
             ImGui::SetItemTooltip("%s", c.full.c_str());
         }
         if (anyTag) {
@@ -885,10 +884,9 @@ void App::draw_parameter_values(const kin::Analysis& a) {
             if (r.derived) ImGui::SetItemTooltip("%s", r.about.empty() ? "kcal/mol x 4.184" : r.about.c_str());
         }
     }
-    ImGui::PopFont();
     ImGui::EndTable();
     ImGui::PopStyleVar();
-    details();
+    details(ImGui::GetItemRectSize().x);
 }
 
 void App::draw_residuals_section(const kin::Analysis& a) {
@@ -905,7 +903,7 @@ void App::draw_residuals_section(const kin::Analysis& a) {
     label += "###residuals";
     if (openResiduals_) ImGui::SetNextItemOpen(true);
     if (pattern) ImGui::PushStyleColor(ImGuiCol_Text, palette().warning);
-    const bool open = ImGui::CollapsingHeader(label.c_str(), ImGuiTreeNodeFlags_AllowOverlap);
+    const bool open = fold_header(label.c_str());
     if (pattern) ImGui::PopStyleColor();
     // Bring the opened section into view once the graph above has shrunk to
     // make room (a frame later), so the scroll is not cut short.
@@ -999,7 +997,7 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
     const auto& best = cmp.rows.front();
     const bool other = ranking == Ranking::Clear && best.model != a.model();
     ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-    const bool open = ImGui::CollapsingHeader("Compare equations###compare", ImGuiTreeNodeFlags_AllowOverlap);
+    const bool open = fold_header("Compare equations###compare");
     help_link(HelpId::Equation);
     if (!open) return std::nullopt;
 
@@ -1008,7 +1006,139 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
     else if (ranking == Ranking::Unclear) ImGui::TextWrapped("No clear preference");
     else ImGui::TextWrapped("%s fits best", equation_name(best.model));
     if (other) ImGui::PopStyleColor();
+    if (ranking == Ranking::Unclear)
+        warning_text(("These data cannot tell " + std::string(equation_name(best.model)) + " from " +
+                      equation_name(cmp.rows[1].model) + " (AICc within 2).")
+                         .c_str(),
+                     "More points, a wider range of concentrations, or replicates, would help.");
+
+    // What each equation's row says in either layout below.
+    std::optional<size_t> choice;
+    auto name = [&](const kin::EquationComparison::Row& r) {
+        push_text(TextStyle::Strong);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(equation_name(r.model));
+        ImGui::PopFont();
+        ImGui::SetItemTooltip("%s", std::string(kin::model_def(r.model).equation).c_str());
+    };
+    // The button to choose it, or a note on the one already chosen.
+    const float useW = button_width("Use");
+    auto use = [&](size_t i) {
+        const auto& r = cmp.rows[i];
+        if (r.model == a.model()) {
+            const float w = ImGui::CalcTextSize("Shown").x;
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + std::floor((useW - w) * 0.5f));
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextDisabled("Shown");
+        } else if (r.analysis) {
+            if (push_button("Use")) choice = i;
+            ImGui::SetItemTooltip("Choose %s, with this fit, in place of %s", equation_name(r.model),
+                                  equation_name(a.model()));
+        }
+    };
+    auto problem = [&](const kin::EquationComparison::Row& r) {
+        if (!r.analysis) ImGui::TextWrapped("Could not be fitted. %s", r.error.c_str());
+        else if (!r.converged()) ImGui::TextColored(palette().bad, "Did not converge");
+        else if (!r.analysis->fit.identifiable) ImGui::TextWrapped("The data cannot identify all constants.");
+        else if (r.analysis->fit.sse == 0.0) ImGui::TextWrapped("Exact fit. AICc comparison unavailable.");
+        else if (!r.rankable()) ImGui::TextWrapped("Too few points for AICc");
+    };
+    auto f_outcome = [](const kin::EquationComparison::FTest& t) {
+        return std::string(equation_name(t.against)) + (t.p < 0.05 ? " fits better" : " fits no better");
+    };
+    auto f_text = [](const kin::EquationComparison::FTest& t) {
+        return "F = " + kin::fmt_g(t.f, 4) + " (" + std::to_string(t.dfn) + " and " + std::to_string(t.dfd) + " df), " +
+               p_text(t.p) + (t.edge ? " *" : "");
+    };
+
+    const float fs = ImGui::GetFontSize();
+    const float width = ImGui::GetContentRegionAvail().x;
+    bool edge = false;  // a test at the edge of the general equation's range
+    ImGui::Spacing();
+    if (width >= fs * 40.0f) {
+        // A row each. The last two of the numbers only when there is room.
+        const bool roomy = width >= fs * 46.0f;
+        if (ImGui::BeginTable("##compare", roomy ? 7 : 5,
+                              ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX |
+                                  ImGuiTableFlags_BordersInnerH)) {
+            ImGui::TableSetupColumn("Equation");
+            ImGui::TableSetupColumn("\xCE\x94" "AICc");
+            ImGui::TableSetupColumn("Weight");
+            if (roomy) {
+                ImGui::TableSetupColumn("Residual SD");
+                ImGui::TableSetupColumn("Constants");
+            }
+            ImGui::TableSetupColumn("F test", ImGuiTableColumnFlags_WidthStretch);
+            ImGui::TableSetupColumn("##use", ImGuiTableColumnFlags_WidthFixed, useW);
+            table_headings(true);
+            auto cell = [](const std::string& text) {
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::TextUnformatted(text.c_str());
+            };
+            for (size_t i = 0; i < cmp.rows.size(); ++i) {
+                const auto& r = cmp.rows[i];
+                ImGui::PushID(static_cast<int>(i));
+                ImGui::TableNextRow();
+                ImGui::TableNextColumn();
+                name(r);
+                cell(std::isfinite(r.deltaAicc) ? kin::fmt_g(r.deltaAicc, 3) : "");
+                cell(std::isfinite(r.akaikeWeight) ? kin::fmt_g(r.akaikeWeight, 3) : "");
+                if (std::isfinite(r.akaikeWeight)) ImGui::SetItemTooltip("Akaike weight");
+                if (roomy) {
+                    cell(r.analysis ? kin::fmt_g(r.analysis->fit.stdDev, 3) : "");
+                    cell(r.analysis ? std::to_string(r.analysis->fit.nFree) : "");
+                }
+                ImGui::TableNextColumn();
+                ImGui::AlignTextToFramePadding();
+                ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, std::round(fs * 0.1f)));
+                problem(r);
+                for (const auto& t : r.tests) {
+                    // On one line if it fits, else the numbers under the outcome.
+                    const std::string outcome = f_outcome(t), numbers = f_text(t);
+                    const std::string line = outcome + ": " + numbers;
+                    if (ImGui::CalcTextSize(line.c_str()).x <= ImGui::GetContentRegionAvail().x) {
+                        ImGui::TextUnformatted(line.c_str());
+                    } else {
+                        ImGui::TextWrapped("%s", outcome.c_str());
+                        ImGui::TextWrapped("%s", numbers.c_str());
+                    }
+                    edge |= t.edge;
+                }
+                ImGui::PopStyleVar();
+                ImGui::TableNextColumn();
+                use(i);
+                ImGui::PopID();
+            }
+            ImGui::EndTable();
+        }
+    } else {
+        for (size_t i = 0; i < cmp.rows.size(); ++i) {
+            const auto& r = cmp.rows[i];
+            ImGui::PushID(static_cast<int>(i));
+            if (i) ImGui::Separator();
+            name(r);
+            same_line_right(useW);
+            use(i);
+            ImGui::PopID();
+            problem(r);
+            if (!r.analysis) continue;
+            std::string stats = std::to_string(r.analysis->fit.nFree) + " constants, residual SD " +
+                                kin::fmt_g(r.analysis->fit.stdDev, 3);
+            if (std::isfinite(r.deltaAicc)) stats += ", \xCE\x94" "AICc " + kin::fmt_g(r.deltaAicc, 3);
+            if (std::isfinite(r.akaikeWeight)) stats += ", Akaike weight " + kin::fmt_g(r.akaikeWeight, 3);
+            ImGui::TextWrapped("%s", stats.c_str());
+            for (const auto& t : r.tests) {
+                ImGui::TextWrapped("%s: %s", f_outcome(t).c_str(), f_text(t).c_str());
+                edge |= t.edge;
+            }
+        }
+    }
+
+    // How to read it.
+    ImGui::Spacing();
     ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
+    if (edge) ImGui::TextWrapped("* The P value is conservative at a limit.");
     if (ranking == Ranking::Insufficient)
         ImGui::TextWrapped("Ranking needs two converged fits with a finite AICc. Each needs at least three "
                            "more points than free constants.");
@@ -1016,53 +1146,12 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
         ImGui::TextWrapped("Only converged fits with an AICc are ranked. Lower is better. A difference under 2 "
                            "gives no clear preference. The F test compares a general equation with a special case.");
     ImGui::PopStyleColor();
-    if (ranking == Ranking::Unclear)
-        warning_text(("These data cannot tell " + std::string(equation_name(best.model)) + " from " +
-                      equation_name(cmp.rows[1].model) + " (AICc within 2).")
-                         .c_str(),
-                     "More points, a wider range of concentrations, or replicates, would help.");
-
-    std::optional<size_t> choice;
-    for (size_t i = 0; i < cmp.rows.size(); ++i) {
-        const auto& r = cmp.rows[i];
-        ImGui::PushID(static_cast<int>(i));
-        ImGui::Separator();
-        const bool shown = r.model == a.model();
-        if (!shown && r.analysis) {
-            if (ImGui::Button("Use")) choice = i;
-            ImGui::SetItemTooltip("Choose %s, with this fit, in place of %s", equation_name(r.model),
-                                  equation_name(a.model()));
-            ImGui::SameLine();
-            ImGui::AlignTextToFramePadding();
-        }
-        ImGui::TextWrapped("%s%s", equation_name(r.model), shown ? " (shown)" : "");
-        ImGui::SetItemTooltip("%s", std::string(kin::model_def(r.model).equation).c_str());
-        ImGui::PopID();
-        if (!r.analysis) {
-            ImGui::TextWrapped("Could not be fitted. %s", r.error.c_str());
-            continue;
-        }
-        const auto& f = r.analysis->fit;
-        if (!r.converged()) ImGui::TextColored(palette().bad, "Did not converge");
-        else if (!r.analysis->fit.identifiable) ImGui::TextWrapped("The data cannot identify all constants.");
-        else if (r.analysis->fit.sse == 0.0) ImGui::TextWrapped("Exact fit. AICc comparison unavailable.");
-        else if (!r.rankable()) ImGui::TextWrapped("Too few points for AICc");
-        std::string stats = std::to_string(f.nFree) + " constants, residual SD " + kin::fmt_g(f.stdDev, 3);
-        if (std::isfinite(r.deltaAicc)) stats += ", \xCE\x94" "AICc " + kin::fmt_g(r.deltaAicc, 3);
-        if (std::isfinite(r.akaikeWeight)) stats += ", Akaike weight " + kin::fmt_g(r.akaikeWeight, 3);
-        ImGui::TextWrapped("%s", stats.c_str());
-        for (const auto& t : r.tests) {
-            ImGui::TextWrapped("F test against %s (%s). F = %s (%d and %d df), %s.%s", equation_name(t.against),
-                               t.p < 0.05 ? "fits better" : "no better", kin::fmt_g(t.f, 4).c_str(), t.dfn, t.dfd,
-                               p_text(t.p).c_str(), t.edge ? " The P value is conservative at a limit." : "");
-        }
-    }
     ImGui::Spacing();
     return choice;
 }
 
 void App::draw_history_section(const kin::Analysis& a) {
-    if (a.linear || !ImGui::CollapsingHeader("Initial estimates and iteration history")) return;
+    if (a.linear || !fold_header("Initial estimates and iteration history")) return;
     const auto& def = kin::model_def(a.model());
     const int np = static_cast<int>(def.params.size());
     ImGui::Text("Initial estimates (%s):", a.request.guess == kin::GuessMode::Automatic ? "automatic" : "manual");
@@ -1082,7 +1171,7 @@ void App::draw_history_section(const kin::Analysis& a) {
         ImGui::TableSetupColumn(gn ? "Step" : "Lambda");
         ImGui::TableSetupColumn("Outcome");
         for (const auto& p : def.params) ImGui::TableSetupColumn(std::string(p.name).c_str());
-        ImGui::TableHeadersRow();
+        table_headings();
         for (const auto& h : a.fit.history) {
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -1166,10 +1255,12 @@ void App::draw_prediction_box(const kin::Analysis& a, float width) {
     double typedValue = 0.0;
     const CellState state = parse_cell(calcInput_, typedValue);
 
-    // A quiet box: a faint tint of the accent and a light border.
+    // A quiet box: a faint tint of the accent and a light border, or in the
+    // Default style a group box, in the window's colour.
     const ImVec4 tint = palette().accent;
-    ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(tint.x, tint.y, tint.z, 0.045f));
-    ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(tint.x, tint.y, tint.z, 0.28f));
+    ImGui::PushStyleColor(ImGuiCol_ChildBg, style_native() ? bar_colour() : ImVec4(tint.x, tint.y, tint.z, 0.045f));
+    ImGui::PushStyleColor(ImGuiCol_Border, style_native() ? ImGui::GetStyleColorVec4(ImGuiCol_Separator)
+                                                          : ImVec4(tint.x, tint.y, tint.z, 0.28f));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, fs * 0.4f);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, 1.0f);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, calc_padding());
@@ -1181,7 +1272,7 @@ void App::draw_prediction_box(const kin::Analysis& a, float width) {
     ImGui::PopStyleVar(3);
     ImGui::PopStyleColor(2);
     if (visible) {
-        push_heading_font();
+        push_text(TextStyle::Strong);
         ImGui::TextUnformatted("Calculate");
         ImGui::PopFont();
         help_link(HelpId::StandardCurve);
@@ -1194,12 +1285,9 @@ void App::draw_prediction_box(const kin::Analysis& a, float width) {
         const float x0 = ImGui::GetCursorPosX();
         const float x1 = x0 + column + layout.arrow;  // the second column
 
-        // The labels, quiet like the table's headings.
-        ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
         ImGui::TextUnformatted(layout.xLabel.c_str());
         ImGui::SameLine(x1);
         ImGui::TextUnformatted(layout.yLabel.c_str());
-        ImGui::PopStyleColor();
 
         auto draw_field = [&](bool isX) {
             const std::string& name = isX ? xName : yName;
@@ -1293,7 +1381,7 @@ void App::draw_report_tab() {
     if (primary_button("Write report")) write_report();
     item_tooltip(report_file_tooltip());
     ImGui::SameLine();
-    if (ImGui::Button("Copy to clipboard")) copy_report();
+    if (push_button("Copy to clipboard")) copy_report();
     ImGui::SetItemTooltip("Copy the report to the clipboard");
     ImGui::EndDisabled();
     if (!report_.status.empty()) {
@@ -1307,7 +1395,7 @@ void App::draw_report_tab() {
         ImGui::SetNextItemOpen(true);
         openReportSection_ = false;
     }
-    const bool open = ImGui::CollapsingHeader("Report options", ImGuiTreeNodeFlags_AllowOverlap);
+    const bool open = fold_header("Report options");
     help_link(HelpId::Reports);
     if (open) {
         draw_report_options_form();
@@ -1321,9 +1409,9 @@ void App::draw_report_tab() {
     ImGui::Spacing();
     // The report as it would be written, made afresh every frame and read-only.
     std::string text = current_report_text(false);
-    if (fonts().mono) ImGui::PushFont(fonts().mono, 0.0f);
+    push_text(TextStyle::Mono);
     ImGui::InputTextMultiline("##preview", &text, ImGui::GetContentRegionAvail(), ImGuiInputTextFlags_ReadOnly);
-    if (fonts().mono) ImGui::PopFont();
+    ImGui::PopFont();
 }
 
 }  // namespace app

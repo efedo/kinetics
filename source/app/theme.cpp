@@ -1,6 +1,7 @@
 #include "app/theme.hpp"
 
 #include "app/platform.hpp"
+#include "app/widgets.hpp"
 
 #include <SDL3/SDL_video.h>
 #include <imgui_internal.h>  // the windows, for the overlays' shadows
@@ -168,12 +169,43 @@ constexpr Scheme kPaperDark{
     rgb(0x23211d), rgb(0x423d36), kWhite, rgb(0x2e8f6a), kWhite,
 };
 
+// ---- Default: a neutral window with white fields and pages, crisp outlines -
+
+constexpr Scheme kDefaultLight{
+    false,
+    {rgb(0x1c1e21), rgb(0x5d636b), rgb(0x0f766e), rgb(0x9a4b00), rgb(0xb42318), rgb(0xfbdcd8), rgb(0x04694c)},
+    rgb(0x41464d),
+    rgb(0xf0f1f3), rgb(0xf7f8f9), rgb(0xffffff), rgb(0xffffff), rgb(0xf0f1f3), rgb(0xf0f1f3),
+    rgb(0xffffff), rgb(0xffffff), rgb(0xffffff),
+    rgb(0xfafafb), rgb(0xf1f7f6), rgb(0xdfe7e6),
+    rgb(0xd5d8dc),
+    rgb(0x0f766e), rgb(0x12857c), rgb(0x0b5c56),
+    with_alpha(kBlack, 0.025f), with_alpha(kBlack, 0.07f), with_alpha(kBlack, 0.24f),
+    with_alpha(rgb(0x1c1e21), 0.28f),
+    rgb(0xffffff), rgb(0xb4b9c0), kWhite, rgb(0x0f766e), kWhite,
+};
+
+constexpr Scheme kDefaultDark{
+    true,
+    {rgb(0xe6e8eb), rgb(0xa1a7af), rgb(0x3cc9b7), rgb(0xf0b650), rgb(0xff8a80), rgb(0x55272a), rgb(0x5fd394)},
+    rgb(0xc2c7cd),
+    rgb(0x2b2d31), rgb(0x2b2d31), rgb(0x2f3236), rgb(0x1f2124), rgb(0x2b2d31), rgb(0x2b2d31),
+    rgb(0x1a1c1f), rgb(0x1a1c1f), rgb(0x1a1c1f),
+    rgb(0x3b3f45), rgb(0x444950), rgb(0x31353a),
+    rgb(0x41454b),
+    rgb(0x0f766e), rgb(0x12857c), rgb(0x0b5c56),
+    with_alpha(kWhite, 0.03f), with_alpha(kWhite, 0.07f), with_alpha(kWhite, 0.2f),
+    with_alpha(kBlack, 0.5f),
+    rgb(0x222427), rgb(0x5b6068), kWhite, rgb(0x0f766e), kWhite,
+};
+
 // Sizes, in pixels at 96 dpi.
 struct Metrics {
     float windowRounding, childRounding, frameRounding, popupRounding, tabRounding, grabRounding;
     ImVec2 framePadding, itemSpacing, cellPadding, windowPadding;
     float frameBorder, scrollbarSize, tabOverline;
     bool cards;
+    bool native = false;  // the controls are drawn by widgets.cpp
 };
 
 struct Preset {
@@ -185,15 +217,13 @@ struct Preset {
     const Scheme* dark;
 };
 
-constexpr Metrics kSlateMetrics{8, 8, 6, 8, 6, 6, {10, 6}, {10, 7}, {8, 4}, {14, 12}, 1, 10, 2, true};
-
 constexpr Preset kPresets[] = {
-    // Slate's crisp neutrals when light, Soft's deep blue-greys when dark,
-    // with Slate's sizes either way.
-    {StyleChoice::Default, "default", "Default", kSlateMetrics, &kSlateLight, &kSoftDark},
+    {StyleChoice::Default, "default", "Default",
+     {8, 4, 4, 6, 5, 4, {8, 4}, {8, 6}, {7, 3}, {12, 10}, 1, 9, 2, true, true}, &kDefaultLight, &kDefaultDark},
     {StyleChoice::Soft, "soft", "Soft",
      {10, 12, 8, 10, 8, 8, {11, 7}, {10, 8}, {9, 5}, {16, 14}, 1, 10, 0, true}, &kSoftLight, &kSoftDark},
-    {StyleChoice::Slate, "slate", "Slate", kSlateMetrics, &kSlateLight, &kSlateDark},
+    {StyleChoice::Slate, "slate", "Slate",
+     {8, 8, 6, 8, 6, 6, {10, 6}, {10, 7}, {8, 4}, {14, 12}, 1, 10, 2, true}, &kSlateLight, &kSlateDark},
     {StyleChoice::Paper, "paper", "Paper",
      {6, 6, 4, 6, 4, 4, {10, 6}, {10, 8}, {9, 5}, {16, 14}, 1, 11, 2, true}, &kPaperLight, &kPaperDark},
     {StyleChoice::Flat, "flat", "Flat (the original look)",
@@ -210,7 +240,7 @@ const Preset& preset(StyleChoice s) {
 ThemeChoice g_choice = ThemeChoice::System;
 StyleChoice g_style = StyleChoice::Default;
 float g_scale = 1.0f;                 // the display scale given to init_style
-const Scheme* g_scheme = &kSoftDark;  // the scheme in use (palette() before init_style gets this one)
+const Scheme* g_scheme = &kDefaultDark;  // the scheme in use (palette() before init_style gets this one)
 
 const Scheme& resolve(ThemeChoice choice) {
     const Preset& p = preset(g_style);
@@ -242,7 +272,7 @@ void set_imgui_colours(const Scheme& s) {
     ImVec4* c = ImGui::GetStyle().Colors;
     const ImVec4 none(0.0f, 0.0f, 0.0f, 0.0f);
     const Palette& p = s.p;
-    const bool cards = preset(g_style).m.cards;
+    const bool cards = preset(g_style).m.cards, native = preset(g_style).m.native;
 
     c[ImGuiCol_Text] = p.text;
     c[ImGuiCol_TextDisabled] = p.textDim;
@@ -254,7 +284,9 @@ void set_imgui_colours(const Scheme& s) {
     // lighter than the card (1.1:1), so its outline is what shows it is a
     // button: a mix of the text colour into the card, about 2.3:1 against it
     // (was 1.4:1), short of the overlays' 3:1 so as not to compete with them.
-    c[ImGuiCol_Border] = !cards ? s.border : s.dark ? mix(s.card, p.text, 0.28f) : s.frameBorder;
+    c[ImGuiCol_Border] = !cards            ? s.border
+                         : native || !s.dark ? s.frameBorder
+                                             : mix(s.card, p.text, 0.28f);
     c[ImGuiCol_BorderShadow] = none;
 
     c[ImGuiCol_FrameBg] = s.frame;
@@ -296,6 +328,10 @@ void set_imgui_colours(const Scheme& s) {
     // shows on the panels and on the lighter overlays alike.
     c[ImGuiCol_HeaderHovered] = with_alpha(p.accent, s.dark ? 0.26f : 0.13f);
     c[ImGuiCol_HeaderActive] = with_alpha(p.accent, s.dark ? 0.36f : 0.2f);
+    if (native) {  // the chosen entry of a list stands out from the one under the mouse
+        c[ImGuiCol_Header] = with_alpha(p.accent, s.dark ? 0.34f : 0.17f);
+        c[ImGuiCol_HeaderHovered] = with_alpha(p.accent, s.dark ? 0.2f : 0.1f);
+    }
 
     c[ImGuiCol_Separator] = s.border;
     c[ImGuiCol_SeparatorHovered] = with_alpha(p.accent, 0.6f);
@@ -314,6 +350,11 @@ void set_imgui_colours(const Scheme& s) {
         c[ImGuiCol_TabDimmed] = none;
         c[ImGuiCol_TabDimmedSelected] = with_alpha(p.accent, s.dark ? 0.16f : 0.09f);
         c[ImGuiCol_TabDimmedSelectedOverline] = with_alpha(p.accent, 0.5f);
+        if (native) {
+            // The selected tab has its page's colour, and joins it (tab_page).
+            c[ImGuiCol_TabSelected] = c[ImGuiCol_TabDimmedSelected] = s.card;
+            c[ImGuiCol_TabHovered] = mix(s.windowBg, s.card, 0.6f);
+        }
     } else {
         // Unselected tabs read as plain labels; the selected one is a grey tab
         // with an accent line along its top.
@@ -342,7 +383,7 @@ void set_imgui_colours(const Scheme& s) {
     c[ImGuiCol_DragDropTarget] = p.accent;
     c[ImGuiCol_DragDropTargetBg] = none;
     c[ImGuiCol_UnsavedMarker] = p.text;
-    c[ImGuiCol_NavCursor] = p.accent;
+    c[ImGuiCol_NavCursor] = native ? none : p.accent;
     c[ImGuiCol_NavWindowingHighlight] = with_alpha(p.textDim, 0.7f);
     c[ImGuiCol_NavWindowingDimBg] = with_alpha(s.modalDim, 0.2f);
     c[ImGuiCol_ModalWindowDimBg] = s.modalDim;
@@ -413,6 +454,7 @@ void apply_metrics() {
     s.FrameBorderSize = m.frameBorder;
     s.PopupBorderSize = 1.0f;
     s.ScrollbarSize = m.scrollbarSize * kScrollbarWidth;
+    if (m.native) s.ScrollbarPadding = 3.0f;
     s.SeparatorTextBorderSize = 1.0f;
     s.TabBarOverlineSize = m.tabOverline;
     s.TabBarBorderSize = m.cards ? 0.0f : s.TabBarBorderSize;
@@ -445,15 +487,46 @@ void apply_metrics() {
 
 }  // namespace
 
+namespace {
+
+// A soft shadow around the rounded rectangle a to b, from its edge outwards:
+// bands of triangles whose corners fade, so that the shading has no steps. It
+// reaches `blur` out, and falls `drop` lower at its outer edge.
+void soft_shadow(ImDrawList* dl, ImVec2 a, ImVec2 b, float r, float blur, float drop, float alpha) {
+    constexpr int kArc = 8, kBands = 8, n = 4 * (kArc + 1);
+    const ImVec2 centre[4] = {{b.x - r, b.y - r}, {a.x + r, b.y - r}, {a.x + r, a.y + r}, {b.x - r, a.y + r}};
+    const ImVec2 uv = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve(kBands * n * 6, (kBands + 1) * n);
+    const unsigned int first = dl->_VtxCurrentIdx;
+    for (int k = 0; k <= kBands; ++k) {
+        const float t = static_cast<float>(k) / kBands;
+        const ImU32 col = ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, alpha * (1.0f - t) * (1.0f - t)));
+        for (int i = 0; i < n; ++i) {
+            const int corner = i / (kArc + 1);
+            const float angle = 1.5707963f * (static_cast<float>(corner) + static_cast<float>(i % (kArc + 1)) / kArc);
+            const float d = r + t * blur;
+            dl->PrimWriteVtx(ImVec2(centre[corner].x + std::cos(angle) * d,
+                                    centre[corner].y + std::sin(angle) * d + t * drop), uv, col);
+        }
+    }
+    for (int k = 0; k < kBands; ++k)
+        for (int i = 0; i < n; ++i) {
+            const unsigned int p = first + static_cast<unsigned int>(k * n + i);
+            const unsigned int q = first + static_cast<unsigned int>(k * n + (i + 1) % n);
+            for (const unsigned int v : {p, q, q + n, p, q + n, p + n}) dl->PrimWriteIdx(static_cast<ImDrawIdx>(v));
+        }
+}
+
+}  // namespace
+
 void draw_overlay_shadows() {
-    // Each overlay's draw list takes rings around it, from its edge outwards,
-    // fading as they go: a soft shadow, a little deeper below than above. They
-    // lie outside the window, so drawing them after its contents covers none.
-    // Then its outline, over ImGui's own (which has the frames' colour).
+    // Each overlay's draw list takes its shadow, a little deeper below than
+    // above. It lies outside the window, so drawing it after its contents
+    // covers none. Then its outline, over ImGui's own (which has the frames'
+    // colour).
     const Scheme& s = *g_scheme;
     const ImU32 outline = ImGui::GetColorU32(overlay_border(s));
     const float base = s.dark ? 0.5f : 0.18f;  // the shadow's opacity at the edge
-    const int rings = static_cast<int>(std::lround(12.0f * g_scale));
     ImGuiContext& g = *GImGui;
     for (ImGuiWindow* w : g.Windows) {
         if (!w->Active || w->Hidden || w->IsFallbackWindow) continue;
@@ -464,13 +537,10 @@ void draw_overlay_shadows() {
         const ImVec2 a = w->Pos, b = ImVec2(w->Pos.x + w->Size.x, w->Pos.y + w->Size.y);
         const float r = w->WindowRounding;
         dl->PushClipRectFullScreen();
-        for (int i = 1; i <= rings; ++i) {
-            const float t = static_cast<float>(i) / static_cast<float>(rings + 1);
-            const float alpha = base * (1.0f - t) * (1.0f - t);
-            const float d = static_cast<float>(i);
-            dl->AddRect(ImVec2(a.x - d, a.y - d * 0.5f), ImVec2(b.x + d, b.y + d * 1.5f),
-                        ImGui::GetColorU32(ImVec4(0.0f, 0.0f, 0.0f, alpha)), r + d, 0, 1.0f);
-        }
+        // From just inside the edge, under the outline, so that no gap shows
+        // between the two at the corners.
+        soft_shadow(dl, ImVec2(a.x + 0.5f, a.y + 0.5f), ImVec2(b.x - 0.5f, b.y - 0.5f), std::max(r - 0.5f, 0.0f),
+                    14.0f * g_scale, 4.0f * g_scale, base);
         dl->AddRect(a, b, outline, r, 0, 1.0f);
         dl->PopClipRect();
     }
@@ -511,6 +581,8 @@ std::optional<StyleChoice> style_from_name(std::string_view name) {
 }
 
 bool style_cards() { return preset(g_style).m.cards; }
+bool style_native() { return preset(g_style).m.native; }
+ImVec4 accent_fill() { return g_scheme->accentFill; }
 ImVec4 card_colour() { return g_scheme->card; }
 ImVec4 primary_text_colour() { return g_scheme->accentText; }
 ImVec4 prediction_text_colour() { return g_scheme->dark ? rgb(0xffb45e) : rgb(0x923b05); }
@@ -538,6 +610,19 @@ Fonts& fonts() {
     return f;
 }
 
+void push_text(TextStyle style) {
+    const Fonts& f = fonts();
+    // Without a semibold face, titles stand out by a little size instead.
+    const bool semibold = f.heading && f.heading != f.ui;
+    switch (style) {
+    case TextStyle::Body: ImGui::PushFont(f.ui, kBodySize); break;
+    case TextStyle::Strong: ImGui::PushFont(f.heading, semibold ? kBodySize : kBodySize * 1.12f); break;
+    case TextStyle::Small: ImGui::PushFont(f.ui, 15.0f); break;
+    case TextStyle::Title: ImGui::PushFont(f.heading, 22.0f); break;
+    case TextStyle::Mono: ImGui::PushFont(f.mono, 15.0f); break;
+    }
+}
+
 ImVec4 bar_colour() { return g_scheme->menuBg; }
 
 bool primary_button(const char* label, const ImVec2& size) {
@@ -548,7 +633,7 @@ bool primary_button(const char* label, const ImVec2& size) {
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, s.accentFillActive);
     ImGui::PushStyleColor(ImGuiCol_Text, s.accentText);
     ImGui::PushStyleColor(ImGuiCol_Border, s.accentFill);
-    const bool pressed = ImGui::Button(label, size);
+    const bool pressed = push_button(label, size);
     ImGui::PopStyleColor(5);
     return pressed;
 }
@@ -561,7 +646,7 @@ bool danger_button(const char* label, const ImVec2& size) {
     ImGui::PushStyleColor(ImGuiCol_ButtonActive, mix(fill, kBlack, 0.12f));
     ImGui::PushStyleColor(ImGuiCol_Text, kWhite);
     ImGui::PushStyleColor(ImGuiCol_Border, fill);
-    const bool pressed = ImGui::Button(label, size);
+    const bool pressed = push_button(label, size);
     ImGui::PopStyleColor(5);
     return pressed;
 }

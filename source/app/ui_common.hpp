@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "app/theme.hpp"
+#include "app/widgets.hpp"
 
 namespace app {
 
@@ -128,7 +129,17 @@ inline bool begin_combo(const char* id, const char* preview, ImGuiComboFlags fla
     const float w = ImGui::CalcItemWidth(), h = ImGui::GetFrameHeight();
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const ImU32 ink = ImGui::GetColorU32(ImGuiCol_TextDisabled);
+    const bool native = style_native();
+    if (native) {
+        // The surface of a button, as a list that cannot be typed in has;
+        // ImGui's own frame is then left clear.
+        draw_button_face(dl, p, ImVec2(p.x + w, p.y + h),
+                         ImGui::IsMouseHoveringRect(p, ImVec2(p.x + w, p.y + h)) && ImGui::IsWindowHovered(), false);
+        const ImVec4 none(0.0f, 0.0f, 0.0f, 0.0f);
+        for (int c : {ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_Border}) ImGui::PushStyleColor(c, none);
+    }
     const bool open = ImGui::BeginCombo(id, preview, flags | ImGuiComboFlags_NoArrowButton);
+    if (native) ImGui::PopStyleColor(3);
     const float r = h * 0.14f;
     const ImVec2 c(p.x + w - h * 0.55f, p.y + h * 0.5f);
     dl->AddLine(ImVec2(c.x - r, c.y - r * 0.5f), ImVec2(c.x, c.y + r * 0.5f), ink, 1.6f);
@@ -139,20 +150,11 @@ inline bool begin_combo(const char* id, const char* preview, ImGuiComboFlags fla
 // The plot marker stays bright even when the answer needs darker ink.
 inline ImVec4 prediction_marker_colour() { return ImVec4(0.93f, 0.49f, 0.13f, 1.0f); }
 
-// Text in a larger size of the heading (or the current) font; pop with
-// ImGui::PopFont(). Sizes are multiples of the current unscaled size, which
-// ImGui then scales by View > Text size and the display's scale.
-inline void push_heading_font(float scale = 1.12f) {
-    ImGui::PushFont(fonts().heading, ImGui::GetStyle().FontSizeBase * scale);
-}
-
-inline void push_large_font(float scale = 1.3f) { ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * scale); }
-
-// A section title in the heading font, with some space above it unless it
+// A section title, with some space above it unless it
 // starts its panel. Space and type set sections apart, not lines.
 inline void section_heading(const char* title, bool first = false) {
     if (!first) ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.5f));
-    push_heading_font();
+    push_text(TextStyle::Strong);
     ImGui::AlignTextToFramePadding();
     ImGui::TextUnformatted(title);
     ImGui::PopFont();
@@ -166,7 +168,7 @@ inline void section_heading(const std::string& title, bool first = false) { sect
 // clicked. Leave a little space (heading_gap) after the heading's line.
 inline bool foldable_heading(const char* title, bool& open, bool first = false) {
     if (!first) ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.6f));
-    push_heading_font();
+    push_text(TextStyle::Strong);
     const ImGuiStyle& st = ImGui::GetStyle();
     const float fs = ImGui::GetFontSize();
     const float h = ImGui::GetFrameHeight();
@@ -182,6 +184,19 @@ inline bool foldable_heading(const char* title, bool& open, bool first = false) 
     if (clicked) open = !open;
     const bool hovered = ImGui::IsItemHovered();
     ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (style_native()) {
+        // A thin arrow, the title, and a hairline on from it to the help link.
+        const float y = std::round(p.y + h * 0.5f);
+        draw_chevron(dl, ImVec2(p.x + fs * 0.35f, y), fs * 0.24f, open ? ImGuiDir_Down : ImGuiDir_Right,
+                     ImGui::GetColorU32(hovered ? palette().accent : palette().textDim), std::max(1.5f, fs * 0.09f));
+        const float x = p.x + fs * 0.95f;
+        dl->AddText(ImVec2(x, p.y + std::round((h - ts.y) * 0.5f)), ImGui::GetColorU32(ImGuiCol_Text), title);
+        dl->AddLine(ImVec2(x + ts.x + fs * 0.6f, y), ImVec2(right - fs * 1.7f, y), ImGui::GetColorU32(ImGuiCol_Separator),
+                    1.0f);
+        ImGui::PopFont();
+        ImGui::SetItemTooltip(open ? "Click to fold this section" : "Click to show this section");
+        return clicked;
+    }
     if (hovered)
         dl->AddRectFilled(p, ImVec2(p.x + size.x, p.y + size.y), ImGui::GetColorU32(ImGuiCol_ButtonHovered),
                           st.FrameRounding);
@@ -209,7 +224,12 @@ inline bool foldable_heading(const char* title, bool& open, bool first = false) 
 }
 
 // The space under a foldable heading's line, clear of its underline.
-inline void heading_gap() { ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.3f)); }
+inline void heading_gap() {
+    if (!style_native()) ImGui::Dummy(ImVec2(0.0f, ImGui::GetFontSize() * 0.3f));
+}
+
+// The space between the buttons of a toolbar, closer than separate ones.
+inline float tool_gap() { return std::round(ImGui::GetFontSize() * 0.2f); }
 
 // Puts the next item, `width` wide, at the right edge of the last item's line.
 // Call after that item; on a full line the two overlap.
@@ -241,21 +261,12 @@ inline void same_line_if_fits(float width) {
     if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + width <= right) ImGui::SameLine();
 }
 
-// The width of Button(label) or SmallButton(label), which pads only less
-// vertically.
-inline float button_width(const char* label) {
-    return ImGui::CalcTextSize(label, nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2.0f;
-}
-
 // A group in a menu: a line, then its label (if any) small and dim, as a
 // heading rather than an item. Quieter than ImGui's SeparatorText, which runs
 // a line through the label.
 inline void menu_section(const char* label) {
     ImGui::Separator();
-    if (!label || !*label) return;
-    ImGui::PushFont(nullptr, ImGui::GetStyle().FontSizeBase * 0.86f);
-    ImGui::TextDisabled("%s", label);
-    ImGui::PopFont();
+    if (label && *label) group_label(label);
 }
 
 // The width of the help icon (App::help_link), a circle the height of a capital.
@@ -267,7 +278,7 @@ inline constexpr const char* kImportDataTip =
     "several runs, a run in each column or row, or version 3.51's print-to-file format, replaces the runs.";
 
 // Small line drawings for the buttons of a toolbar.
-enum class Icon { Paste, Open, Save, Clear };
+enum class Icon { Paste, Open, Save, Clear, Plus };
 
 // Draws `icon` centred on c, about s across, in `ink`.
 inline void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float s, ImU32 ink) {
@@ -308,13 +319,27 @@ inline void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float s, ImU32 ink) {
         dl->AddLine(at(0.1f, -0.02f), at(0.08f, 0.32f), ink, w);
         break;
     }
+    case Icon::Plus:
+        dl->AddLine(at(-0.36f, 0.0f), at(0.36f, 0.0f), ink, w);
+        dl->AddLine(at(0.0f, -0.36f), at(0.0f, 0.36f), ink, w);
+        break;
     }
 }
 
-// A square button showing `icon`, with a tooltip saying what it does.
-inline bool icon_button(const char* id, Icon icon, const char* tooltip) {
+// A square button showing `icon`, with a tooltip saying what it does. In the
+// Default style a toolbar's buttons are flat until the mouse is over them,
+// unless `framed`.
+inline bool icon_button(const char* id, Icon icon, const char* tooltip, bool framed = false) {
     const float h = ImGui::GetFrameHeight();
-    const bool pressed = ImGui::Button(id, ImVec2(h, h));
+    bool pressed;
+    if (style_native() && !framed) {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        pressed = ImGui::InvisibleButton(id, ImVec2(h, h), ImGuiButtonFlags_EnableNav);
+        if (ImGui::IsItemHovered() || ImGui::IsItemActive())
+            draw_button_face(ImGui::GetWindowDrawList(), p, ImVec2(p.x + h, p.y + h), true, ImGui::IsItemActive());
+    } else {
+        pressed = push_button(id, ImVec2(h, h));
+    }
     const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
     // GetColorU32 applies the faded alpha of a disabled button.
     draw_icon(ImGui::GetWindowDrawList(), icon, ImVec2(std::round((a.x + b.x) * 0.5f), std::round((a.y + b.y) * 0.5f)),

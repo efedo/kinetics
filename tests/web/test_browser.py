@@ -14,6 +14,14 @@ from playwright.sync_api import expect, sync_playwright
 
 SITE = Path(__file__).resolve().parents[2] / "out/build/wasm-release"
 
+# Where the canvas's controls are at 390 x 844 CSS pixels, in the default
+# style. The canvas embeds its own fonts, so these are the same everywhere.
+DATA_TAB = (33, 48)
+NEXT_RUN = (206, 114)
+PASTE_ICON = (270, 114)
+CELL_X1, CELL_Y1, CELL_Y2 = (105, 195), (230, 195), (230, 220)
+FIRST_USE = (313, 234)  # of the competitive example, scrolled to the bottom
+
 
 class Handler(SimpleHTTPRequestHandler):
     def log_message(self, *_):
@@ -244,12 +252,11 @@ class BrowserTests(unittest.TestCase):
         expect(dialog.get_by_role("columnheader", name="95% interval")).to_be_in_viewport()
         page.keyboard.press("Escape")
         expect(page.locator("#canvas")).to_be_focused()
-        # Scroll to the bottom and tap the first Use button. The canvas
-        # embeds its own fonts and uses a fixed 390 x 844 CSS viewport here.
+        # Scroll to the bottom and tap the first Use button.
         page.mouse.move(42, 680)
         page.mouse.wheel(0, 1600)
         self.frames()
-        page.mouse.click(50, 247)
+        page.mouse.click(*FIRST_USE)
         self.frames()
         page.get_by_role("button", name="Table view").click()
         expect(dialog.get_by_role("combobox", name="Equation")).to_have_value("m")
@@ -274,8 +281,8 @@ class BrowserTests(unittest.TestCase):
         page.goto(self.base + "?example=michaelis-menten")
         self.ready()
 
-        def cell(x, y):
-            page.mouse.click(x, y)
+        def cell(at):
+            page.mouse.click(*at)
             self.frames()
             page.keyboard.press("Control+a")
             self.frames()
@@ -285,19 +292,19 @@ class BrowserTests(unittest.TestCase):
             page.keyboard.press("Control+v")
             page.wait_for_function("() => !!window.answer")
             if move:
-                cell(230, 300)
+                cell(CELL_Y2)
             page.evaluate("ok => window.answer(ok)", ok)
             self.frames()
             self.frames()
 
-        cell(105, 275)
+        cell(CELL_X1)
         page.keyboard.press("Control+c")
         page.wait_for_function("() => window.clip === '0.5'")
-        cell(230, 275)
+        cell(CELL_Y1)
         paste("127.25")
-        cell(230, 300)
+        cell(CELL_Y2)
         paste("99", ok=False)
-        cell(230, 275)
+        cell(CELL_Y1)
         paste("88", move=True)
         page.keyboard.press("Enter")
         self.frames()
@@ -319,7 +326,7 @@ class BrowserTests(unittest.TestCase):
 
         def request():
             n = page.evaluate("reads.length")
-            page.mouse.click(45, 190, delay=100)
+            page.mouse.click(*PASTE_ICON, delay=100)
             page.wait_for_function("n => reads.length > n", arg=n)
             self.frames()
             return n
@@ -352,14 +359,14 @@ class BrowserTests(unittest.TestCase):
 
         page.goto(self.base + "?example=kcat")
         self.ready()
-        page.mouse.move(53, 68)
+        page.mouse.move(*DATA_TAB)
         self.frames()
-        page.mouse.click(53, 68, delay=140)  # Data tab
+        page.mouse.click(*DATA_TAB, delay=140)
         for _ in range(5):
             self.frames()
         i = request()
         run = page.evaluate("Module.readSheet().run")
-        page.mouse.click(308, 154, delay=140)  # Next run
+        page.mouse.click(*NEXT_RUN, delay=140)
         page.wait_for_function("s => Module.readSheet().run !== s", arg=run)
         target = page.evaluate("Module.readSheet().data")
         deliver(i, old)
@@ -378,7 +385,7 @@ class BrowserTests(unittest.TestCase):
         page.goto(self.base)
         self.ready()
         page.evaluate("() => navigator.clipboard.writeText('1\\t3\\n2\\t5\\n3\\t7')")
-        page.mouse.click(45, 190)  # Paste data, in the fixed-size canvas
+        page.mouse.click(*PASTE_ICON)
         page.wait_for_function("() => Module.readSheet().data.startsWith('1\\t3')")
         page.get_by_role("button", name="Table view").click()
         expect(page.get_by_role("textbox", name="Data pairs")).to_have_value("1\t3\n2\t5\n3\t7\n")
@@ -392,7 +399,7 @@ class BrowserTests(unittest.TestCase):
         page.goto(self.base)
         self.ready()
         page.evaluate("s => navigator.clipboard.writeText(s)", data)
-        page.mouse.click(45, 190, delay=100)
+        page.mouse.click(*PASTE_ICON, delay=100)
         page.wait_for_function("() => Module.readSheet().tsv")
         page.get_by_role("button", name="Table view").click()
         table = page.get_by_role("table", name="Parameter estimates")

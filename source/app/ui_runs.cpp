@@ -153,22 +153,33 @@ void App::draw_runs_tab() {
     // Until the runs are edited, the file can be read again another way.
     // reread_runs_file() replaces every run at once, so it waits until the
     // list below, drawn with n runs, is done.
+    // The settings are a form: their labels in one column, the fields in the next.
     bool reread = false;
+    const bool levels = levels_shown();
+    const bool form = (runsAsImported_ || levels || n > 1) &&
+                      ImGui::BeginTable("##runform", 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX);
     int rows = runsInRows_ ? 1 : 0;
     int policy = static_cast<int>(runsMissing_);
-    if (runsAsImported_) {
+    if (form && runsAsImported_) {
         if (runsTable_) {
-            field_label("Runs are in the file's");
-            if (ImGui::RadioButton("columns", &rows, 0) && runsInRows_) reread = true;
+            form_row("Runs are in the file's");
+            if (radio_button("columns", &rows, 0) && runsInRows_) reread = true;
             ImGui::SetItemTooltip("The first column holds the concentrations, and each further column a run");
-            ImGui::SameLine();
-            if (ImGui::RadioButton("rows", &rows, 1) && !runsInRows_) reread = true;
+            next_choice();
+            if (radio_button("rows", &rows, 1) && !runsInRows_) reread = true;
             ImGui::SetItemTooltip("The first row holds the concentrations, and each further row a run");
         }
-        field_label("Missing rates");
+        form_row("Missing rates");
         ImGui::SetNextItemWidth(fs * 15.0f);
         const char* choices[] = {"Blank cells only", "Blanks and -1", "Blanks and all negatives"};
-        if (ImGui::Combo("##missing", &policy, choices, IM_ARRAYSIZE(choices))) reread = true;
+        if (begin_combo("##missing", choices[policy])) {
+            for (int i = 0; i < IM_ARRAYSIZE(choices); ++i)
+                if (ImGui::Selectable(choices[i], i == policy) && i != policy) {
+                    policy = i;
+                    reread = true;
+                }
+            ImGui::EndCombo();
+        }
         item_tooltip("Changing this reads the runs again. CSV and pasted tables keep signed rates by default. "
                      "NA and N/A also count as blank. Version 3.51 skipped all negative rates.");
     }
@@ -176,9 +187,8 @@ void App::draw_runs_tab() {
     // What the runs differ in, named here; each run's value is in the table.
     // The column and the Data section's field follow once it has a name or
     // a run has a value.
-    const bool levels = levels_shown();
-    if (levels || n > 1) {
-        field_label("Runs differ in");
+    if (form && (levels || n > 1)) {
+        form_row("Runs differ in");
         ImGui::SetNextItemWidth(fs * 6.0f);
         const std::string hint = kin::uses_level(model_) ? std::string(kin::model_def(model_).zName) : "e.g. [I]";
         // An edit here would be lost by reading the file again.
@@ -187,8 +197,11 @@ void App::draw_runs_tab() {
                      "each run's value in the table. Saved with the analysis, and read from headings such as "
                      "\"[I] = 5\" or \"5\" when runs are imported.");
     }
+    if (form) ImGui::EndTable();
 
     ImGui::Spacing();
+    // All the commands in one row above the list: on the results at the left,
+    // on the list itself at the right.
     // An equation with a second variable fits the runs together, each at
     // its level: one set of constants for them all.
     const bool together = kin::uses_level(model_);
@@ -203,22 +216,34 @@ void App::draw_runs_tab() {
 
     const auto table = run_comparison();
     if (table.hasFit) {
-        same_line_if_fits(ImGui::CalcTextSize("Copy all runs").x + 2 * ImGui::GetStyle().FramePadding.x);
-        if (ImGui::Button("Copy all runs")) {
+        same_line_if_fits(button_width("Copy all runs"));
+        if (push_button("Copy all runs")) {
             ImGui::SetClipboardText(all_runs_text().c_str());
             info("Runs and their estimates copied to the clipboard.");
         }
         ImGui::SetItemTooltip("Copy run numbers, names, units, estimates and SDs as a table for a spreadsheet.");
-        ImGui::TextWrapped("Estimates \xC2\xB1 SD. A value alone means it was fixed or its SD could not be estimated.");
-        if (!table.note.empty()) ImGui::TextWrapped("%s", table.note.c_str());
     }
+    const float listW = button_width("+ Add run") + ImGui::GetStyle().ItemSpacing.x + button_width("Clear all runs");
+    if (ImGui::GetItemRectMax().x + ImGui::GetStyle().ItemSpacing.x + listW <=
+        ImGui::GetCursorScreenPos().x + ImGui::GetContentRegionAvail().x)
+        same_line_right(listW);
+    const bool add = push_button("+ Add run");
+    ImGui::SetItemTooltip("A new run with an empty table, to type or paste its data into");
+    ImGui::SameLine();
+    ImGui::BeginDisabled(n < 2 && !have_data());
+    const bool clearAll = push_button("Clear all runs");
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("Remove every run and its results, leaving one empty run (Undo in the status bar). The "
+                          "equation and fitting options stay.");
     // Keep the run name and headings in view when the comparison scrolls.
     const int cols = 3 + (levels ? 1 : 0) + static_cast<int>(table.columns.size());
     int selectAt = -1, fitAt = -1, deleteAt = -1;
     const auto& style = ImGui::GetStyle();
     const float rowHeight = ImGui::GetTextLineHeight() + 2 * style.CellPadding.y;
-    const float height = rowHeight * static_cast<float>(std::min(n, 12) + 1) + style.ScrollbarSize + 2.0f;
+    const float height = rowHeight * static_cast<float>(std::min(n, 12) + 1) +
+                         (runsScroll_ ? style.ScrollbarSize : 0.0f) + 2.0f;
     constexpr auto flags = ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_ScrollX |
+                           ImGuiTableFlags_PadOuterX |
                            ImGuiTableFlags_ScrollY | ImGuiTableFlags_Resizable;
     ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(0.8f * style.CellPadding.x, style.CellPadding.y));
     if (ImGui::BeginTable("##runs", cols, flags, ImVec2(0, height))) {
@@ -229,7 +254,7 @@ void App::draw_runs_tab() {
         ImGui::TableSetupColumn("Points");
         ImGui::TableSetupColumn("Status");
         for (const auto& c : table.columns) ImGui::TableSetupColumn(c.heading.c_str());
-        ImGui::TableHeadersRow();
+        table_headings();
         for (int k = 0; k < n; ++k) {
             ImGui::PushID(k);
             ImGui::TableNextRow();
@@ -291,20 +316,20 @@ void App::draw_runs_tab() {
             }
             ImGui::PopID();
         }
+        runsScroll_ = ImGui::GetScrollMaxX() > 0.0f;
         ImGui::EndTable();
     }
     ImGui::PopStyleVar();
-    if (ImGui::Button("+ Add run")) add_run();
-    ImGui::SetItemTooltip("A new run with an empty table, to type or paste its data into");
-    ImGui::SameLine();
-    ImGui::BeginDisabled(n < 2 && !have_data());
-    const bool clearAll = ImGui::Button("Clear all runs");
-    ImGui::EndDisabled();
-    ImGui::SetItemTooltip("Remove every run and its results, leaving one empty run (Undo in the status bar). The "
-                          "equation and fitting options stay.");
+    if (table.hasFit) {
+        ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
+        ImGui::TextWrapped("Estimates \xC2\xB1 SD. A value alone means it was fixed or its SD could not be estimated.");
+        ImGui::PopStyleColor();
+        if (!table.note.empty()) ImGui::TextWrapped("%s", table.note.c_str());
+    }
 
     // Changes to the list, after it is drawn.
     if (reread) reread_runs_file(rows != 0, static_cast<kin::MissingValues>(policy));
+    else if (add) add_run();
     else if (clearAll) clear_all_runs();
     else if (fitAt >= 0) fit_run(fitAt);
     else if (deleteAt >= 0) delete_run(deleteAt);

@@ -369,7 +369,7 @@ private:
     void draw_left_panel();
     // The run shown, at the top of the Data section, with buttons to step
     // through the runs and add one.
-    void draw_run_row();
+    bool draw_run_row(float tools);
     // The left panel's three sections, in the order of the steps; each folds.
     enum class Section { Data, Equation, Fit };
     // A section's heading. It opens the section, and scrolls it into view,
@@ -395,7 +395,7 @@ private:
     std::optional<std::pair<int, int>> point_source(int point) const;  // zero-based run and grid row
     std::vector<VerdictLine> current_verdict() const;
     void show_point(int point, bool graph);
-    void draw_results_summary(const kin::Analysis& a, bool twoColumns);
+    void draw_results_summary(const kin::Analysis& a);
     void draw_result_notes(const kin::Analysis& a);
     void draw_parameter_values(const kin::Analysis& a);
     void draw_residuals_section(const kin::Analysis& a);
@@ -542,6 +542,7 @@ private:
     bool numberPoints_ = true;
     bool refitPlot_ = true;  // fit the graph's axes to the data the next time it is drawn
     bool residualStrip_ = true;     // residuals in a strip under the Normal plot
+    bool runsScroll_ = false;  // the Runs tab's list is wider than the tab (last frame)
     float resultsFooterHeight_ = 0.0f;  // Residuals and history headers, below the plot (last frame)
     bool scrollToPlot_ = false;
     bool openResiduals_ = false;
