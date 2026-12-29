@@ -47,8 +47,8 @@ TEAL = (94, 234, 212)
 COMPETITIVE = ["--import", "examples/inhibition_kinds/competitive.csv", "--model", "m", "--fit",
                "--tab", "results", "--size", "1200x1300", "--theme", "light"]
 SHOTS = {"competitive": COMPETITIVE}
-PLOT_CROP = ("competitive", (485, 540, 1155, 905))     # the graph and its residual strip
-TABLE_CROP = ("competitive", (475, 216, 884, 327))     # the estimates with their intervals
+PLOT_CROP = ("competitive", (480, 460, 1172, 824))     # the graph and its residual strip
+TABLE_CROP = ("competitive", (472, 188, 822, 283))     # the estimates with their intervals
 
 
 def font(bold, size):
