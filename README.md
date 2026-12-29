@@ -67,6 +67,7 @@ A new file selection supersedes an outstanding file read. Switching runs, editin
 View > Classic interface (Ctrl+F12) shows the original v3.51 program as it was: its text-mode screens, menus, keys and VGA plots, on the desktop and in the browser. Both interfaces share the same data, settings and results, and use the same corrected calculations, so their numbers agree. The classic interface has v3.51's 11 equations only.
 
 - **Differences:** the grid holds 500 complete pairs in double precision. Editing those pairs preserves incomplete rows in the modern table. For closely spaced values far from zero, the classic straight-line plot shows differences from a labelled reference value (dX or dY). Printer output goes to `PRINTOUT.PRN` (or a download), and behaviour that crashed or lost data is fixed. Harmless oddities are kept.
+- **Mouse:** v3.51 had none. Here you can click the menus, options, data cells, lists and the names of keys on the screen, and use the wheel. A right-click is Esc, and the bar under the screen has buttons for Esc and Enter. The keys work as they did.
 - **How it works:** `source/classic` emulates the PC that v3.51 ran on (80×25 text video, Borland's console functions and BGI graphics) and runs the original program, ported file by file, on it. C++20 coroutines stand in for its blocking keyboard reads. The screens were compared with the original running in DOSBox; the plots match it pixel for pixel.
 - **Fonts:** VileR's [Ultimate Oldschool PC Font Pack](https://int10h.org/oldschool-pc-fonts/), under CC BY-SA 4.0 ([notice](source/classic/fonts/LICENSE.md)); plot text uses the glyphs of Borland's `CGA.BGI` driver.
 
@@ -158,7 +159,7 @@ The desktop command `Kinetics --example michaelis-menten --fit --plot 2` and the
 | `--open <file>`, `--import <file>`, `--import-mpa <file>` | Open an analysis or data file, import a table of runs, or read an MPA file for the classic interface. |
 | `--report <file>` | Append reports to a local file after fitting. |
 | `--size <W>x<H>`, `--screenshot <file.bmp>` | Set the window size or save a screenshot and exit. |
-| `--classic-keys "alt+g,n"` | Send keys to the classic interface. |
+| `--classic-keys "alt+g,n"` | Send keys to the classic interface. `click:21:1` clicks at column 21 of line 1. |
 
 ## Validation against published analyses
 

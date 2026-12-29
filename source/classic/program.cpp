@@ -53,6 +53,7 @@ Task<int> evaluate_key(int oldMENU, int& ALTKEY, int& key) {
 
     ALTKEY = NO;
     if (!is_altkey(key)) co_return oldMENU;
+    g_open_menu = is_altkey(key);
 
     if ((key == altR || key == altX || key == altY) && !DATA_ENTERED) {
         co_await print_error("Data NOT entered!!");
@@ -132,6 +133,12 @@ Task<void> process_commands() {
     static const char* const s[] = {"FILE", "EDIT", "CALCULATE", "VIEW", "HELP"};
     single_response_window srw(1, 1, 80, 1, s, pos, 0, 5, 5, USER_DEF, LIGHTGRAY, WHITE, BLACK, LIGHTRED);
 
+    g_menu_bar.clear();
+    for (int menu = M_FILE; menu <= M_HELP; menu++) {
+        ClickSpot name = srw.option_spot(menu);
+        name.key = static_cast<uint8_t>(convert_key(menu));
+        g_menu_bar.push_back(name);
+    }
     for (;;) {
         oldMENU = MENU;
         update_header();
@@ -225,7 +232,7 @@ Task<void> print_error(const char* s) {
     scr.print_screen();
     beep();
     print_message("press any key to continue");
-    co_await getch();  // as in DOS, a special key's second byte stays queued
+    co_await any_key();  // as in DOS, a special key's second byte stays queued
     scr.restore_previous_screen();
 }
 

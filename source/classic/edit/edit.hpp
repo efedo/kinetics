@@ -53,6 +53,7 @@ class edit {
     const char* message = "";
 
     Task<int> process_commands(screen& es);
+    void offer_cells(MouseScope& mouse) const;
     Task<void> process_key_commands(int key, screen& es);
     void display_column_headings();
     Task<int> check_row_cols();

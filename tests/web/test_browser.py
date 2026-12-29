@@ -449,6 +449,29 @@ class BrowserTests(unittest.TestCase):
         page.keyboard.press("Control+F12")
         expect(page.get_by_role("button", name="Table view")).to_be_visible()
 
+    def test_classic_mouse(self):
+        # The classic screen is 80 x 25 cells, 4:3 and as wide as this page,
+        # with a bar of one more row under it, and centred.
+        def click(column, row):
+            width, height = 390, 844
+            line = width * 0.75 / 25
+            page.mouse.click((column - 0.5) * width / 80, height / 2 + (row - 13.5) * line, delay=40)
+            page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+
+        page = self.page
+        page.goto(self.base + "?example=michaelis-menten")
+        self.ready()
+        page.keyboard.press("Control+F12")
+        expect(page.get_by_role("button", name="Table view")).to_be_hidden()
+        click(21, 1)  # EDIT
+        click(20, 4)  # edit equation Type
+        click(30, 17)  # k. Linear regression
+        click(30, 13)  # VARIABLE
+        click(65, 26)  # the bar's Modern interface button
+        expect(page.get_by_role("button", name="Table view")).to_be_visible()
+        page.get_by_role("button", name="Table view").click()
+        expect(page.get_by_role("combobox", name="Equation")).to_have_value("k")
+
     def test_keyboard_paste_fit_copy_and_report(self):
         page = self.page
         page.goto(self.base)

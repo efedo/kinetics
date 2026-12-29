@@ -64,6 +64,7 @@ Task<int> view_option(int& ch) {
     const char* const s[] = {"caLculated parameters  -altL", "Graph                  -altG",
                              "resIduals              -altI"};
     single_response_window srw(37, 2, 0, 0, s, pos, 0, 3, 1, USER_DEF, GREEN, WHITE, BLACK, WHITE, DOUBLE, WHITE);
+    srw.menus = true;
 
     if (!(ans = co_await srw.get_single_response(oldans, ch))) co_return 0;
     else if (ans == -1) co_return -1;
@@ -105,6 +106,7 @@ Task<int> plot_data(int& ch) {
     screen scr(1, 4, 80, 23, BLUE);
     scr.put_str(2, 2, "SELECT TYPE OF PLOT DESIRED", YELLOW);
     single_response_window srw(0, 0, 0, 0, s, pos, 0, 10, 1, USER_DEF, BLUE, YELLOW, WHITE, LIGHTRED);
+    srw.menus = true;
 
     gettext(1, 1, 80, 2, buf);  // the menu bar and header, which a plot clears
     while (plot_type > 0) {

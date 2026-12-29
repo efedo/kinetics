@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -16,6 +17,7 @@
 #include "app/theme.hpp"
 #include "app/ui_common.hpp"
 #include "check.hpp"
+#include "classic/host.hpp"
 #include "classic/kinetics.hpp"
 #include "classic/view/plot.hpp"
 #include "core/project.hpp"
@@ -437,6 +439,161 @@ struct AppTest {
         }
         classic::store_data("Imported");
         CHECK(a.rows_.size() == 5);
+        classic::set_session(nullptr);
+    }
+
+    // The classic program driven by clicks on the text it shows.
+    void classic_mouse() {
+        CHECK(a.open_example_named("michaelis-menten") && a.request_fit());
+        auto session = make_classic_session(a);
+        classic::Host host;
+        host.start(*session, nullptr);
+        auto& m = classic::machine();
+        // The text cell where `text` starts on the screen, if it is there.
+        const auto find = [&](const std::string& utf8) -> std::optional<std::pair<int, int>> {
+            const std::string text = classic::cp437(utf8);
+            for (int y = 1; y <= classic::kRows; ++y) {
+                std::string row;
+                for (int x = 1; x <= classic::kCols; ++x)
+                    row += static_cast<char>(m.vram[((y - 1) * classic::kCols + (x - 1)) * 2]);
+                if (const size_t at = row.find(text); at != std::string::npos)
+                    return std::pair(static_cast<int>(at) + 1, y);
+            }
+            return std::nullopt;
+        };
+        const auto shows = [&](const std::string& text) { return !m.graphics && find(text).has_value(); };
+        const auto click_cell = [&](int x, int y) {
+            host.inject_keys("click:" + std::to_string(x) + ":" + std::to_string(y));
+        };
+        const auto click = [&](const std::string& text) {
+            const auto at = find(text);
+            CHECK(at.has_value());
+            if (at) click_cell(at->first, at->second);
+        };
+
+        // The bar opens a menu; its name again, or a click beside the menu, closes it; another name changes to that one.
+        click("CALCULATE");
+        CHECK(shows("change Guess type"));
+        click("CALCULATE");
+        CHECK(!shows("change Guess type"));
+        click("CALCULATE");
+        click_cell(3, 20);
+        CHECK(!shows("change Guess type"));
+        click("CALCULATE");
+        click("VIEW");
+        CHECK(shows("caLculated parameters") && !shows("change Guess type"));
+
+        // View > Graph > a plot, which a click closes. The second click of a double click does not.
+        click("Graph     ");
+        CHECK(shows("SELECT TYPE OF PLOT DESIRED"));
+        click("HANES-WOLF");
+        CHECK(m.graphics);
+        m.click(20, 10, true);
+        CHECK(m.keys.empty() && m.graphics);
+        const auto drawn = m.changes;
+        click_cell(35, 1);  // SPACE BAR to change display mode
+        CHECK(m.graphics && m.changes != drawn);
+        click_cell(20, 10);
+        CHECK(shows("HANES-WOLF"));
+        // The names of keys can be clicked.
+        click("ESC");
+        CHECK(shows("Press HIGHLIGHTED letter"));
+
+        // A dialog, where a click outside does nothing.
+        click("CALCULATE");
+        click("change Guess type");
+        CHECK(shows("Automatic guess"));
+        click_cell(3, 20);
+        CHECK(shows("Automatic guess"));
+        click("Enter initial estimates");
+        CHECK(!shows("Automatic guess") && classic::GUESS_TYPE == classic::MANUAL);
+
+        // The grid: a click moves the cursor, and keeps a number typed before it.
+        click("EDIT");
+        click("enter/edit Data");
+        click("KEEP");
+        const auto fifth = find("5.5706"), seventh = find("6.8661");
+        CHECK(fifth && seventh);
+        if (fifth && seventh) {
+            click_cell(fifth->first, fifth->second);
+            click("INS");  // now numbers replace
+            host.inject_keys("5.6");
+            click_cell(seventh->first + 4, seventh->second);
+            CHECK(classic::val[2][5] == 5.6 && classic::num_per_column[2] == 10);
+            host.inject_keys("6.9,enter");
+            CHECK(classic::val[2][7] == 6.9 && classic::val[2][8] == 7.6587);
+            // Inserting moves the values below down: the cursor goes with the value clicked.
+            click_cell(71, 25);
+            click_cell(fifth->first, fifth->second);
+            host.inject_keys("5");
+            click_cell(seventh->first, seventh->second);
+            CHECK(classic::num_per_column[2] == 11 && classic::val[2][8] == 6.9);
+            host.inject_keys("del");
+            CHECK(classic::num_per_column[2] == 10 && classic::val[2][5] == 5 && classic::val[2][8] == 7.6587);
+            // Far below the values: the cell after the last one.
+            click_cell(seventh->first, 23);
+            host.inject_keys("9,enter");
+            CHECK(classic::num_per_column[2] == 11 && classic::val[2][11] == 9);
+            host.inject_keys("up,del");
+        }
+        // The bar leaves the grid for a menu, which can lead to an error box: a click closes it.
+        click("FILE");
+        CHECK(shows("import Spreadsheet file"));
+        click("Print to printer/file");
+        CHECK(shows("ERROR  ERROR"));
+        click_cell(3, 20);
+        CHECK(!shows("ERROR  ERROR"));
+
+        // The printer options' lines, and their fields left with the ESC a right click types.
+        click("FILE");
+        click("printer Options");
+        const int format = classic::output.format;
+        click("File format");
+        click("File format");
+        CHECK(classic::output.format == (format + 2) % 3);
+        click("Header string");
+        host.inject_keys("abc,enter");
+        CHECK(std::string(classic::output.header) == "abc");
+        click("Quit and save");
+        CHECK(!shows("HARDCOPY OPTIONS"));
+
+        // The equations, with the two lines that toggle and the one that accepts.
+        click("EDIT");
+        click("edit equation Type");
+        click("d. ACTIVATOR");
+        CHECK(shows("PRESS # TO TOGGLE"));
+        click("2. v0");
+        CHECK(shows("2. v0: FIXED") && shows("1. Vmax: VARIABLE"));
+        click("PRESS RETURN TO ACCEPT");
+        CHECK(classic::eqn_type == classic::ACT_G0 && classic::v0 == classic::FIXED);
+
+        // The help: a menu, and pages turned with clicks or the wheel.
+        click("HELP");
+        click("choosing an Equation");
+        CHECK(shows("CHOOSING AN EQUATION:") && shows("one to fit enzyme mechanisms"));
+        m.scroll(1);  // already at the top
+        host.inject_keys("");
+        CHECK(shows("one to fit enzyme mechanisms"));
+        m.scroll(-1);
+        host.inject_keys("");
+        CHECK(!shows("substrate reactions") && shows("one to fit enzyme mechanisms"));
+        click_cell(40, 20);
+        CHECK(!shows("one to fit enzyme mechanisms"));
+        click_cell(40, 6);
+        CHECK(shows("one to fit enzyme mechanisms"));
+
+        // The files: a folder, then a file in it.
+        click("FILE");
+        click("import Spreadsheet file");
+        CHECK(shows("LIST OF FILES FROM"));
+        click("[second_look]");
+        CHECK(shows(".csv") && !shows("[second_look]"));
+        click("{ ..");
+        CHECK(shows("[second_look]"));
+        click("ESC");
+        CHECK(!shows("LIST OF FILES FROM"));
+        host.stop();
+        CHECK(m.mouse.spots.empty() && !m.mouse.elsewhere);
         classic::set_session(nullptr);
     }
 
@@ -1315,6 +1472,9 @@ TEST_CASE(app_adopted_enzyme, "app: tight binding follows the enzyme field after
 TEST_CASE(app_replace_assay, "app: only whole-table replacement starts a fresh assay") { AppTest{}.replacement_assay(); }
 TEST_CASE(app_classic_pairs, "app: edits in the classic grid preserve doubles and partial rows") {
     AppTest{}.classic_pairs();
+}
+TEST_CASE(app_classic_mouse, "app: the classic menus, dialogs, grid, lists and plots answer clicks") {
+    AppTest{}.classic_mouse();
 }
 TEST_CASE(app_report_columns, "app: mismatched short reports leave the file and counter unchanged") {
     AppTest{}.report_columns();

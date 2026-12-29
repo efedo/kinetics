@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <vector>
 
 namespace classic {
 
@@ -47,7 +48,33 @@ inline constexpr uint8_t RETURN = 0x0D, BKSPACE = 0x08, TAB = 0x09, ESC = 0x1B, 
 // Alt+letter scan codes, A..Z.
 inline constexpr uint8_t kAlt[26] = {0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
                                      0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C};
+// Not a DOS key: the special key a click on a place with a number types (see Mouse).
+inline constexpr uint8_t CLICK = 0xFF;
 }  // namespace key
+
+// ---- mouse ------------------------------------------------------------------
+// v3.51 had no mouse. Here a click types keys, so that the program's own code
+// acts on it: whatever waits for a key lists the places that can be clicked
+// meanwhile (with a MouseScope), and the host looks a click up there.
+
+// Text cells, from (left, top) to (right, bottom), that can be clicked. On a
+// plot, they are where the cells of the text screen would be.
+struct ClickSpot {
+    int left, top, right, bottom;
+    uint8_t key;           // what a click types: this character,
+    bool special = false;  // or 0 and this scan code
+    int number = 0;        // with key::CLICK: Machine::clicked afterwards
+    // The second click of a double click counts too: for what may be pressed
+    // again and again (a toggle, a page), not for a choice, where it would
+    // act on the next screen.
+    bool repeat = false;
+};
+
+struct Mouse {
+    std::vector<ClickSpot> spots;  // the first one under the mouse counts
+    uint8_t elsewhere = 0;         // the character a click anywhere else types, or 0
+    int wheel = 0;                 // the UP or DOWN keys that one notch of the wheel types
+};
 
 class Machine {
 public:
@@ -72,6 +99,10 @@ public:
     std::coroutine_handle<> keyWaiter;
     std::coroutine_handle<> frameWaiter;  // a task that asked to let a frame be drawn
 
+    // ---- mouse
+    Mouse mouse;      // what can be clicked now; empty unless the program waits for a key
+    int clicked = 0;  // the number of the spot clicked last, for key::CLICK
+
     int pendingBeeps = 0;
     uint64_t changes = 0;  // bumped on every change to the display
 
@@ -81,12 +112,37 @@ public:
     // Host side: queue key bytes and wake a task waiting in getch().
     void push_key(uint8_t ascii);
     void push_special(uint8_t scan);
+    // What a click on text cell (x, y) would type (key 0: nothing). Besides
+    // the spots, the names of keys on the text screen, such as the ESC of
+    // "Press ESC to activate MENU", type those keys.
+    ClickSpot spot_at(int x, int y) const;
+    // `again`: the second click of a double click. Clicks do nothing unless the program waits for a key.
+    void click(int x, int y, bool again = false);
+    void scroll(int notches);  // of the wheel, up if positive
     // Resumes whichever task is waiting and can run. Returns true if one ran.
     bool pump();
 };
 
 // The one machine the classic interface uses.
 Machine& machine();
+
+// Lists what can be clicked while it exists: make one just before waiting for
+// a key, in the function that will act on it.
+class MouseScope {
+public:
+    MouseScope() { machine().mouse = {}; }
+    ~MouseScope() { machine().mouse = {}; }
+    MouseScope(const MouseScope&) = delete;
+    MouseScope& operator=(const MouseScope&) = delete;
+
+    void add(const ClickSpot& s) { machine().mouse.spots.push_back(s); }
+    // A click there is key::CLICK, a special key, and Machine::clicked is `number`.
+    void place(int left, int top, int right, int bottom, int number) {
+        add({left, top, right, bottom, key::CLICK, true, number});
+    }
+    void elsewhere(uint8_t character) { machine().mouse.elsewhere = character; }
+    void wheel(int keys) { machine().mouse.wheel = keys; }
+};
 
 // ---- conio (text mode) -----------------------------------------------------
 // gettext/puttext copy a screen rectangle as (character, attribute) pairs,

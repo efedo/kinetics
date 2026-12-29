@@ -17,6 +17,12 @@ d_data::d_data(int l, int t, int r, int b, int bkgcol, int hlightcol)
     gettext(winLeft, winTop, right, bottom, underneath.data());
 }
 
+void d_data::offer_pages(MouseScope& mouse, int ne, int top_item) const {
+    const int middle = top + num_screen_rows / 2;  // the lower half's first row
+    if (top_item > 1) mouse.add({winLeft, top, right, middle - 1, PGUP, true, 0, true});
+    if (top_item + num_screen_rows <= ne) mouse.add({winLeft, middle, right, bottom, PGDN, true, 0, true});
+}
+
 Task<int> d_data::display_data(const char s[][80], const int* entcol, int* listd, int ne, int& top_item, int& item,
                                int show_f, int restore) {
     // s[0..ne], entcol[1..ne] and listd[1..ne] are 1-based like the entries.
@@ -47,8 +53,21 @@ Task<int> d_data::display_data(const char s[][80], const int* entcol, int* listd
     if (show_f == DISPLAY_ONLY) co_return 0;
 
     keystroke ks;
-    int special = 0;
-    const int key = co_await ks.get_keystroke(special);
+    int special = 0, key;
+    if (bar) {
+        MouseScope mouse;
+        for (int row = 0; row < num_screen_rows && top_item + row <= ne; ++row)
+            mouse.place(winLeft, top + row, right, top + row, top_item + row);
+        mouse.wheel(1);
+        key = co_await ks.get_keystroke(special);
+        if (special && key == key::CLICK) {
+            item = machine().clicked;
+            key = show_f == TAG_ON ? ' ' : RETURN;
+            special = 0;
+        }
+    } else {
+        key = co_await ks.get_keystroke(special);  // display_wait (view/pager.cpp) offers the mouse
+    }
     if (special) {
         // As v3.51 does it (checked in DOSBox): pages are a whole screen.
         // With a bar, PGUP/PGDN keep the bar on its screen row, HOME/END

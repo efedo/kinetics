@@ -155,6 +155,16 @@ Task<void> fixed_Vmax_window() {
     else Vmax = FIXED;
 }
 
+// A key for the toggle windows below, whose text the mouse can use too: the
+// two parameters' lines and the line that accepts them.
+Task<int> toggle_key() {
+    MouseScope mouse;
+    mouse.add({23, 14, 56, 14, '1', false, 0, true});
+    mouse.add({23, 15, 56, 15, '2', false, 0, true});
+    mouse.add({23, 12, 56, 12, RETURN});
+    co_return co_await getch();
+}
+
 // v3.51: the toggle windows read single bytes with getch(), so an Alt key
 // whose scan code is '1' or '2' (Alt+N, Alt+M) also toggles, and only
 // RETURN closes them.
@@ -172,7 +182,7 @@ Task<void> fixed_v0_Vmax_window() {
         if (v0 == FIXED) scr.put_str(l2, 6, "FIXED    ", BLACK);
         else scr.put_str(l2, 6, "VARIABLE ", BLACK);
         scr.print_screen();
-        a = co_await getch();
+        a = co_await toggle_key();
         if (a == '1') Vmax = ((Vmax == FIXED) ? VARIABLE : FIXED);
         else if (a == '2') v0 = ((v0 == FIXED) ? VARIABLE : FIXED);
     }
@@ -205,7 +215,7 @@ Task<void> fixed_v0_vmin_window() {
         if (vmin == FIXED) scr.put_str(l2, 6, "FIXED    ", BLACK);
         else scr.put_str(l2, 6, "VARIABLE", BLACK);
         scr.print_screen();
-        a = co_await getch();
+        a = co_await toggle_key();
         if (a == '1') v0 = ((v0 == FIXED) ? VARIABLE : FIXED);
         else if (a == '2') vmin = ((vmin == FIXED) ? VARIABLE : FIXED);
     }
@@ -254,6 +264,7 @@ Task<int> edit_option(int& ch) {
     int ans;
     const int pos[] = {0, 14, 11, 6};
     single_response_window srw(15, 2, 0, 0, s, pos, 0, 3, 1, USER_DEF, GREEN, WHITE, BLACK, WHITE, DOUBLE, WHITE);
+    srw.menus = true;
 
     if (!(ans = co_await srw.get_single_response(oldans, ch))) co_return 0;
     else if (ans == -1) co_return -1;

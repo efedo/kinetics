@@ -20,6 +20,7 @@
 // keys, so is_altkey() works on the result), except that ordinary keys other
 // than ESC and RETURN (and SPACE with TAG_ON) come back as 0: their codes
 // overlap the scan codes (Space = Alt+D).
+// With a bar, a click on an entry is RETURN there (SPACE with TAG_ON).
 
 #include <vector>
 
@@ -42,6 +43,9 @@ public:
     // (may be null without a bar). top_item and item are kept between calls.
     Task<int> display_data(const char s[][80], const int* entcol, int* listd, int ne, int& top_item, int& item,
                            int show_f, int restore);
+    // Without a bar: a click in the lower half of the list pages down, and in
+    // the upper half up, while there is more that way.
+    void offer_pages(MouseScope& mouse, int ne, int top_item) const;
 };
 
 }  // namespace classic

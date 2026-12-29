@@ -45,6 +45,16 @@ struct keystroke {
     static int is_alt(int c);
 };
 
+// Waits for "any key" (the next byte, as getch()); a click anywhere is RETURN.
+Task<int> any_key();
+
+// The names on the main menu's bar, each with the Alt key that opens it, and
+// the menu open now (M_FILE...; it need not be showing). Set by program.cpp.
+inline std::vector<ClickSpot> g_menu_bar;
+inline int g_open_menu = 0;
+// Makes the bar's names clickable: for whatever hands an Alt key back to the main menu.
+void offer_menu_bar(MouseScope& mouse);
+
 // ---- SCREEN.HPP -----------------------------------------------------------------
 inline constexpr int REVERSE = -1;
 inline constexpr int MONO_MODE = 7;
@@ -143,6 +153,12 @@ class single_response_window {
     void print_error(const char*);
 
 public:
+    // Set if the caller acts on -1 (an Alt key) by opening that menu: the
+    // menu bar can then be clicked too, and a click outside a menu pulled
+    // down from the bar closes it.
+    bool menus = false;
+    // Option i's place on the screen, as key::CLICK with its number.
+    ClickSpot option_spot(int i) const;
     single_response_window(int l, int t, int r, int b, const char* const s1[], const int* hll, int np, int no,
                            int opl, int h, int sc, int pc, int oc, int hc, int bt = NONE, int bc = WHITE);
     void show_window(int choice, int boarder_colour);

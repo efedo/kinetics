@@ -385,6 +385,7 @@ Task<int> help_option(int& ch) {
 
     help.put_str(3, 3, "SELECT A HELP TOPIC", YELLOW);
     single_response_window srw(0, 0, 0, 0, s, pos, 0, 9, 1, USER_DEF, BLUE, YELLOW, WHITE, LIGHTRED);
+    srw.menus = true;
 
     for (;;) {
         help.print_screen();

@@ -87,7 +87,7 @@ Task<void> show_error(const std::string& msg) {
     scr.print_screen();
     beep();
     print_message("press any key to continue");
-    co_await getch();
+    co_await any_key();
     scr.restore_previous_screen();
 }
 
@@ -424,6 +424,7 @@ Task<int> calculate_option(int& ch) {
                                     "change Guess type",
                                     "change Minimization procedure"};
     single_response_window srw(20, 2, 0, 0, s, pos, 0, 8, 1, USER_DEF, GREEN, WHITE, BLACK, WHITE, DOUBLE, WHITE);
+    srw.menus = true;
 
     if (!(ans = co_await srw.get_single_response(oldans, ch))) co_return 0;
     else if (ans == -1) co_return -1;
@@ -523,7 +524,7 @@ Task<void> automatic_preview() {
     show_run_number(scr);
     // v3.51: getch() reads one byte, so a special key leaves its scan code
     // for the plot screen.
-    if (ESC == co_await getch()) {
+    if (ESC == co_await any_key()) {
         co_await print_error("Analysis interupted by USER");
         co_return;
     }
@@ -541,7 +542,7 @@ Task<void> automatic_preview() {
         if (PARMS_CALCULATED) {
             show_run_number(scr);
             print_message("Press any key to view plot, ESC to quit");
-            if (ESC == co_await getch()) {
+            if (ESC == co_await any_key()) {
                 co_await print_error("Analysis interupted by USER");
                 co_return;
             }
@@ -585,7 +586,11 @@ Task<int> calculate_new_x(int& ch) {
     scr.put_str(2, 6, strx, WHITE);
     for (;;) {
         flag = 0;
-        ch = co_await scr.get_double(2, 5, stry, v, 10, flag, WHITE, BLACK);
+        {
+            MouseScope mouse;
+            offer_menu_bar(mouse);
+            ch = co_await scr.get_double(2, 5, stry, v, 10, flag, WHITE, BLACK);
+        }
         if (ch == ESC || is_altkey(ch)) break;
         // return_x_val; v3.51 returned 1e10 where the curve has no X.
         x = a->predict_x(v).value_or(1e10);
@@ -635,7 +640,11 @@ Task<int> calculate_new_y(int& ch) {
     scr.put_str(2, 6, stry, WHITE);
     for (;;) {
         // v3.51: flag is not reset, so the field shows the previous value.
-        ch = co_await scr.get_double(2, 5, strx, x, 10, flag, WHITE, BLACK);
+        {
+            MouseScope mouse;
+            offer_menu_bar(mouse);
+            ch = co_await scr.get_double(2, 5, strx, x, 10, flag, WHITE, BLACK);
+        }
         if (ch == ESC || is_altkey(ch)) break;
         // return_yhat; v3.51 returned 1e10 where the curve is undefined.
         const double y = a->predict(x);

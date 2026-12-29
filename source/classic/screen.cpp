@@ -129,6 +129,18 @@ int keystroke::is_alt(int c) {
     return 0;
 }
 
+// ---- mouse --------------------------------------------------------------------------
+
+Task<int> any_key() {
+    MouseScope mouse;
+    mouse.elsewhere(RETURN);
+    co_return co_await getch();
+}
+
+void offer_menu_bar(MouseScope& mouse) {
+    for (const auto& s : g_menu_bar) mouse.add(s);
+}
+
 // ---- colours ----------------------------------------------------------------------
 
 // REVERSE gives black on light grey, or light grey on black on a light grey background.
@@ -611,6 +623,12 @@ single_response_window::single_response_window(int l, int t, int r, int b, const
     buf_o.assign(static_cast<size_t>(2 * (right - left + 1) * (bottom - top + 1)), 0);
 }
 
+ClickSpot single_response_window::option_spot(int i) const {
+    const int inside = boarder_type ? 1 : 0;
+    const int x = left + inside + opt_locx[i] - 1, y = top + inside + opt_locy[i] - 1;
+    return {x, y, x + option_length - 1, y, key::CLICK, true, i};
+}
+
 Task<int> single_response_window::get_single_response(int choice, int& key) {
     int special = 0, a1, a2;
     char str[80];
@@ -633,6 +651,22 @@ Task<int> single_response_window::get_single_response(int choice, int& key) {
         if (how == NO_PROMPTS || how == USER_DEF) std::snprintf(str, sizeof str, "%s", opt(i).c_str());
         else std::snprintf(str, sizeof str, "F%i%s", i, opt(i).c_str());
         scr.put_str(opt_locx[i], opt_locy[i], str, option_colour);
+    }
+
+    MouseScope mouse;
+    for (int i = 1; i <= num_options; i++) mouse.add(option_spot(i));
+    if (choice) mouse.wheel(1);
+    if (menus) {
+        const bool pulled_down = top == 2;
+        // The open menu's own name closes it.
+        if (pulled_down && g_open_menu >= 1 && g_open_menu <= static_cast<int>(g_menu_bar.size())) {
+            ClickSpot own = g_menu_bar[static_cast<size_t>(g_open_menu - 1)];
+            own.key = ESC;
+            own.special = false;
+            mouse.add(own);
+        }
+        offer_menu_bar(mouse);
+        if (pulled_down) mouse.elsewhere(ESC);
     }
 
     // Redraw the colours (plain, hot letters or F-key prefixes, then the bar on `choice`) and read a key.
@@ -670,6 +704,10 @@ Task<int> single_response_window::get_single_response(int choice, int& key) {
                 co_return choice;
             }
         } else {
+            if (key == key::CLICK) {
+                scr.restore_previous_screen();
+                co_return machine().clicked;
+            }
             if (how == FN_KEYS && ks.is_function(key)) {
                 for (int i = 1; i <= num_options; i++)
                     if (fun_key[i] == key) {

@@ -393,7 +393,7 @@ Task<void> directory::print_error(const char* s, const char* sm) {
     scr.put_str(2, 6, sm, WHITE);
     scr.print_screen();
     beep();
-    co_await getch();
+    co_await any_key();
     scr.restore_previous_screen();
 }
 

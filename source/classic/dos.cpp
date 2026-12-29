@@ -75,6 +75,8 @@ void Machine::reset() {
     graphics = false;
     clear_pixels(*this);
     reset_graphics_state(*this);
+    mouse = {};
+    clicked = 0;
     keys.clear();
     keyWaiter = {};
     frameWaiter = {};
@@ -86,6 +88,42 @@ void Machine::push_key(uint8_t ascii) { keys.push_back(ascii); }
 void Machine::push_special(uint8_t scan) {
     keys.push_back(key::SPECIAL);
     keys.push_back(scan);
+}
+
+ClickSpot Machine::spot_at(int x, int y) const {
+    const ClickSpot none{0, 0, 0, 0, 0};
+    if (!keyWaiter || !keys.empty()) return none;
+    for (const auto& s : mouse.spots)
+        if (x >= s.left && x <= s.right && y >= s.top && y <= s.bottom) return s;
+    if (!graphics && x >= 1 && x <= kCols && y >= 1 && y <= kRows) {
+        // The word of capitals there, if it names a key.
+        const auto letter = [&](int col) {
+            const uint8_t c = vram[((y - 1) * kCols + (col - 1)) * 2];
+            return col >= 1 && col <= kCols && c >= 'A' && c <= 'Z' ? static_cast<char>(c) : '\0';
+        };
+        std::string word;
+        int from = x;
+        while (from > 1 && letter(from) && letter(from - 1)) --from;
+        for (int col = from; col <= kCols && letter(col); ++col) word += letter(col);
+        const int to = from + static_cast<int>(word.size()) - 1;
+        if (word == "ESC" || word == "ESCAPE") return {from, y, to, y, key::ESC};
+        if (word == "RETURN") return {from, y, to, y, key::RETURN};
+        if (word == "INS" || word == "INSERT") return {from, y, to, y, key::INSERT, true, 0, true};
+    }
+    return {1, 1, kCols, kRows, mouse.elsewhere};
+}
+
+void Machine::click(int x, int y, bool again) {
+    const ClickSpot s = spot_at(x, y);
+    if (!s.key || (again && !s.repeat)) return;
+    clicked = s.number;
+    if (s.special) push_special(s.key);
+    else push_key(s.key);
+}
+
+void Machine::scroll(int notches) {
+    if (!keyWaiter || !keys.empty()) return;
+    for (int i = std::abs(notches) * mouse.wheel; i > 0; --i) push_special(notches > 0 ? key::UP : key::DOWN);
 }
 
 bool Machine::pump() {

@@ -35,6 +35,7 @@ Task<int> edit::enter_values(double* const* v, int* npc, int data_entered, const
 
     message = m;
     single_response_window srw(0, 0, 0, 0, s, pos, 1, 2, 1, USER_DEF, MAGENTA, YELLOW, WHITE, YELLOW, DOUBLE, YELLOW);
+    srw.menus = true;
     screen es(left, top, right, bottom, bkg_colour);
     screen mess(1, 25, 80, 25, BLACK);
     mess.put_str(1, 1, message, WHITE);
@@ -99,6 +100,7 @@ Task<int> edit::clear_data(int& ch, int& flag) {
     const char* const s[2] = {"KEEP previously entered values", "START over - erase all values"};
 
     single_response_window srw(0, 0, 0, 0, s, pos, 0, 2, 1, USER_DEF, CYAN, WHITE, BLACK, WHITE, DOUBLE, WHITE);
+    srw.menus = true;
     const int ans = co_await srw.get_single_response(1, ch);
     if (ans == 2) {
         for (int i = 1; i <= n_cols; i++) n_per_col[i] = 0;
@@ -134,6 +136,20 @@ void edit::display_column_headings() {
     title.print_screen();
 }
 
+// The grid's cells, numbered along the rows from 1, and INS at the bottom
+// right, which a click turns on and off. A column's cells meet its
+// neighbours' halfway.
+void edit::offer_cells(MouseScope& mouse) const {
+    const auto between = [&](int c) {  // the last screen column that belongs to column c
+        return c == num_screen_cols ? right : left - 1 + (c_pos[c] + size_of_entry - 1 + c_pos[c + 1]) / 2;
+    };
+    for (int r = 1; r <= num_screen_rows; r++)
+        for (int c = 1; c <= num_screen_cols; c++)
+            mouse.place(c == 1 ? left + 5 : between(c - 1) + 1, top + r - 1, between(c), top + r - 1,
+                        (r - 1) * num_screen_cols + c);
+    mouse.add({70, 25, 73, 25, INSERT, true, 0, true});
+}
+
 // The editing loop: each pass edits the cell under the cursor, stores the
 // number typed, and moves. Returns ESC or the Alt key that ended it.
 Task<int> edit::process_commands(screen& es) {
@@ -158,13 +174,30 @@ Task<int> edit::process_commands(screen& es) {
         }
         if (insert == ON) ins.print_screen();
         else no_ins.print_screen();
-        const int key = co_await es.get_double(c_pos[col], row, "", temp, size_of_entry, flag_e, YELLOW, WHITE);
+        int key;
+        {
+            MouseScope mouse;
+            offer_cells(mouse);
+            offer_menu_bar(mouse);
+            mouse.wheel(1);
+            key = co_await es.get_double(c_pos[col], row, "", temp, size_of_entry, flag_e, YELLOW, WHITE);
+        }
         if (key == ESC || keystroke::is_alt(key)) co_return key;
+        const bool clicked = key == key::CLICK;
         // A number typed and then left with ESC, an Alt key, DEL, INS or TAB
         // is dropped (v3.51).
-        if (flag_e && (keystroke::is_direction(key) || key == RETURN)) {
+        const int count = n_per_col[xvar];
+        if (flag_e && (keystroke::is_direction(key) || key == RETURN || clicked)) {
             if (insert == ON) insert_a_number(temp, es);
             else replace_a_number(temp);
+        }
+        if (clicked) {
+            // To the cell clicked, or where the number typed has just moved its value down to.
+            const int cell = machine().clicked - 1;
+            const int to_row = cell / num_screen_cols + 1, to_col = cell % num_screen_cols + 1;
+            const bool moved_down = n_per_col[xvar] > count && to_col == col && to_row > row;
+            row = to_row + (moved_down ? 1 : 0);
+            col = to_col;
         }
         co_await process_key_commands(key, es);
     }
@@ -293,7 +326,7 @@ Task<int> edit::check_row_cols() {
         beep();
         // v3.51: a single getch(), so a special key leaves its scan code
         // to be read as the next key.
-        co_await getch();
+        co_await any_key();
         mess.blank_screen();
         mess.put_str(1, 1, message, WHITE);
         mess.print_screen();

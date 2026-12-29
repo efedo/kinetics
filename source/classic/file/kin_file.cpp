@@ -368,7 +368,7 @@ Task<int> verify_printer() {
             if (!(ans = co_await srw.get_single_response(1, ch))) co_return NO;
             if (ans == 1) {
                 single_line_window slw(0, 0, 0, 0, "Check the printer and press any key", MAGENTA, WHITE, THICK, WHITE);
-                co_await getch();
+                co_await any_key();
                 slw.restore_previous_screen();
             } else if (ans == 2) {
                 output.location = NONE;
@@ -429,6 +429,7 @@ Task<int> file_option(int& ch) {
                                     "send Formfeed character to printer",
                                     "Quit                               -altQ"};
     single_response_window srw(2, 2, 0, 0, s, pos, 0, 6, 1, USER_DEF, GREEN, WHITE, BLACK, WHITE, DOUBLE, WHITE);
+    srw.menus = true;
 
     flush_download();
     const int ans = co_await srw.get_single_response(1, ch);
@@ -484,7 +485,17 @@ Task<void> printer_options() {
 
     for (;;) {
         draw_printer_screen(scr, lx, ly, STnum);
-        const int ans = co_await ks.get_letter('d', 't');
+        int ans;
+        {
+            // Each option's line types its key letter.
+            MouseScope mouse;
+            for (int i = 0; i < 8; i++) {
+                const char letter = "fshdntrq"[i];
+                const bool toggle = letter == 'f' || letter == 's' || letter == 'n';
+                mouse.add({12, 6 + ly[i], 69, 6 + ly[i], static_cast<uint8_t>(letter), false, 0, toggle});
+            }
+            ans = co_await ks.get_letter('d', 't');
+        }
         if (ans == ESC) {
             output = saved;
             scr.restore_previous_screen();

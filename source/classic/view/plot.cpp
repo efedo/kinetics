@@ -41,6 +41,15 @@ kin::PlotOptions plot_options(int origin, int txal, int tyal) {
     return o;
 }
 
+// The key for a plot on show. With the mouse, "SPACE BAR to change display
+// mode" at the top (see label_graph) is a space, and anywhere else is ESC.
+Task<int> plot_key() {
+    MouseScope mouse;
+    mouse.add({30, 1, 61, 2, ' ', false, 0, true});
+    mouse.elsewhere(ESC);
+    co_return co_await getch();
+}
+
 // Not in v3.51: a loop that steps along an axis gives up after this many
 // steps, or when the step is lost in float rounding (an axis far from zero
 // with a tiny extent), where v3.51 would hang.
@@ -114,7 +123,7 @@ Task<void> plot::linear_plot(const kin::Analysis& a) {
         }
         // v3.51: a special key is read as two keys (0, then its scan code),
         // each redrawing the plot; Alt+D's scan code is a space.
-        key = std::tolower(co_await getch());
+        key = std::tolower(co_await plot_key());
         if (key == ' ') origin = (origin ? 0 : 1);
         restorecrtmode();
     }
@@ -150,7 +159,7 @@ Task<void> plot::non_linear_plot(const kin::Analysis& a, int pt, const char* xl,
         draw_curve(x_line, y_line);
         if (cp437(yl).size() > 3) ydir = VERT_DIR;
         label_graph(xl, yl, HORIZ_DIR, ydir);
-        key = std::tolower(co_await getch());
+        key = std::tolower(co_await plot_key());
         // SPACE cycles: line to both axes with the origin, then without the
         // lines' extension, then the same two without the origin.
         if (key == ' ') {
@@ -188,7 +197,7 @@ Task<void> plot::residual_plot(const float* yhat, const float* resid, int num) {
         draw_axes();
         plot_points(num, yhat, resid);
         label_graph("Yhat", "Y - Yhat", HORIZ_DIR, VERT_DIR);
-        key = std::tolower(co_await getch());
+        key = std::tolower(co_await plot_key());
         if (key == ' ') origin = (origin ? 0 : 1);
         restorecrtmode();
     }

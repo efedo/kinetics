@@ -2,8 +2,9 @@
 // Runs the classic interface in the app's window: starts the program,
 // passes it the keyboard as DOS saw it, resumes it when keys arrive, and
 // draws the emulated screen (VGA text, or VGA graphics while a plot is
-// shown) at a 4:3 aspect ratio, with a bar underneath that switches back to
-// the modern interface.
+// shown) at a 4:3 aspect ratio, with a bar underneath that has buttons for
+// Esc and Enter and one that switches back to the modern interface. A click
+// types the key that the program says it means there (Machine::click).
 
 #include <cstdint>
 #include <optional>
@@ -15,6 +16,7 @@ struct SDL_Renderer;
 struct SDL_Texture;
 struct SDL_Window;
 struct SDL_AudioStream;
+struct SDL_Cursor;
 union SDL_Event;
 
 namespace classic {
@@ -49,6 +51,8 @@ public:
     // Types keys as if pressed, for scripted screenshots: a comma-separated
     // list of literal text and key names (enter, esc, tab, bksp, space, up,
     // down, left, right, home, end, pgup, pgdn, ins, del, f1..f10, alt+a..z).
+    // click:<column>:<row> clicks that text cell (from 1), once the program
+    // waits for a key.
     void inject_keys(std::string_view spec);
 
     // Polled by the main loop after each frame; each returns true once per request.
@@ -56,7 +60,18 @@ public:
     bool take_quit_request();
 
 private:
+    // The bar's buttons; None elsewhere.
+    enum class Button { None, Esc, Enter, Modern };
+
     void pump();
+    void type(uint8_t character);
+    // The text cell or the bar's button at a point, in render coordinates.
+    struct Under {
+        int column = 0, row = 0;  // 0 outside the screen
+        Button button = Button::None;
+    };
+    Under under(float x, float y) const;
+    void update_cursor();
     void show_fatal_error();
     void draw(SDL_Renderer* r);
     void ensure_textures(SDL_Renderer* r);
@@ -78,7 +93,12 @@ private:
     uint64_t drawnChanges_ = ~0ull;
     int drawnBlink_ = -1;
     bool drawnGraphics_ = false;
-    float barTop_ = 0, barBottom_ = 0, buttonLeft_ = 0, buttonRight_ = 0;  // render coordinates
+    // Where the screen (with the bar under it) was drawn last, in render coordinates.
+    float screenX_ = 0, screenY_ = 0, screenW_ = 0, screenH_ = 0, barH_ = 0;
+    float mouseX_ = -1, mouseY_ = -1;  // likewise
+    float wheel_ = 0;                  // turned, but not yet by a whole notch
+    SDL_Cursor* hand_ = nullptr;       // for what can be clicked
+    bool handShown_ = false;
 
     SDL_AudioStream* audio_ = nullptr;
     bool audioTried_ = false;

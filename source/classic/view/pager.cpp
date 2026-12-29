@@ -11,7 +11,14 @@ Task<int> display_wait(d_data& dd, const char s[][80], const int* entcol, int* l
     co_await dd.display_data(s, entcol, listd, ne, top_item, item, DISPLAY_ONLY, NO);
     keystroke ks;
     sp = NO;
-    const int key = co_await ks.get_keystroke(sp);
+    int key;
+    {
+        MouseScope mouse;
+        dd.offer_pages(mouse, ne, top_item);
+        offer_menu_bar(mouse);
+        mouse.wheel(3);
+        key = co_await ks.get_keystroke(sp);
+    }
     auto& keys = machine().keys;
     keys.push_front(static_cast<uint8_t>(key));
     if (sp) keys.push_front(key::SPECIAL);  // in front of the scan code, as getch() gave them

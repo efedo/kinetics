@@ -27,7 +27,12 @@ constexpr int kBlinkMs = 267;  // VGA: 16 frames on, 16 off at 60 Hz
 
 // The bar under the screen: one text row.
 const std::string kBarLeft = " Kinetics 3.51 (classic interface)";
-const std::string kBarButton = std::string(" Modern interface (") + kSwitchKeyName + ") ";
+const std::string kEscButton = " Esc ", kEnterButton = " Enter ";
+const std::string kModernButton = std::string(" Modern interface (") + kSwitchKeyName + ") ";
+// The columns the buttons start at, from 0; the last one ends a column short of the edge.
+const int kModernAt = kCols - static_cast<int>(kModernButton.size()) - 1;
+const int kEnterAt = kModernAt - static_cast<int>(kEnterButton.size()) - 1;
+const int kEscAt = kEnterAt - static_cast<int>(kEscButton.size()) - 1;
 
 // One 9x16 character cell into ARGB pixels; pitch is in pixels. Glyph bit 8 is the left column.
 void draw_cell(uint32_t* px, int pitch, int col, int row, uint8_t ch, uint32_t fg, uint32_t bg) {
@@ -76,6 +81,10 @@ void Host::release() {
             SDL_DestroyTexture(*t);
             *t = nullptr;
         }
+    if (hand_) {
+        SDL_DestroyCursor(hand_);
+        hand_ = nullptr;
+    }
     if (audio_) {
         SDL_DestroyAudioStream(audio_);
         audio_ = nullptr;
@@ -101,6 +110,8 @@ void Host::stop() {
     // Text input was started for the program; the modern interface's fields start their own.
     if (running_ && window_) SDL_StopTextInput(window_);
     if (running_) flush_report_download();  // browser: reports an automatic analysis held back
+    if (std::exchange(handShown_, false)) SDL_SetCursor(SDL_GetDefaultCursor());
+    wheel_ = 0;
     program_.reset();  // destroys the suspended program and its windows
     running_ = false;  // machine()'s waiter handles now dangle; pump() won't touch them until start() resets
 }
@@ -119,6 +130,14 @@ void Host::inject_keys(std::string_view spec) {
         }
         std::string low = tok;
         for (char& c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (low.rfind("click:", 0) == 0) {
+            // First let the program act on the keys before it, and finish showing a fit.
+            pump();
+            for (int i = 0; i < 1000 && wants_frames(); ++i) pump();
+            const size_t colon = low.find(':', 6);
+            if (colon != std::string::npos) m.click(std::atoi(low.c_str() + 6), std::atoi(low.c_str() + colon + 1));
+            continue;
+        }
         static const std::pair<const char*, uint8_t> specials[] = {
             {"up", key::UP}, {"down", key::DOWN}, {"left", key::LEFT}, {"right", key::RIGHT}, {"home", key::HOME},
             {"end", key::END}, {"pgup", key::PGUP}, {"pgdn", key::PGDN}, {"ins", key::INSERT}, {"del", key::DEL},
@@ -181,6 +200,41 @@ void Host::show_fatal_error() {
     machine().keys.clear();
 }
 
+// A key from the mouse: like the keyboard's, any key restarts the program after an error.
+void Host::type(uint8_t character) {
+    if (fatal_) start(*session_, window_);
+    else machine().push_key(character);
+}
+
+Host::Under Host::under(float x, float y) const {
+    Under u;
+    if (screenW_ <= 0 || x < screenX_ || x >= screenX_ + screenW_) return u;
+    const int column = static_cast<int>((x - screenX_) / screenW_ * kCols);  // from 0
+    if (y >= screenY_ && y < screenY_ + screenH_) {
+        u.column = column + 1;
+        u.row = static_cast<int>((y - screenY_) / screenH_ * kRows) + 1;
+    } else if (y >= screenY_ + screenH_ && y < screenY_ + screenH_ + barH_) {
+        const auto on = [&](int at, const std::string& label) {
+            return column >= at && column < at + static_cast<int>(label.size());
+        };
+        if (on(kEscAt, kEscButton)) u.button = Button::Esc;
+        else if (on(kEnterAt, kEnterButton)) u.button = Button::Enter;
+        else if (on(kModernAt, kModernButton)) u.button = Button::Modern;
+    }
+    return u;
+}
+
+// The hand over what can be clicked: checked each frame, as the screen can
+// change under a mouse at rest.
+void Host::update_cursor() {
+    const Under u = under(mouseX_, mouseY_);
+    const bool hand = u.button != Button::None || (u.row && !fatal_ && machine().spot_at(u.column, u.row).key);
+    if (hand == handShown_) return;
+    if (!hand_) hand_ = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER);
+    SDL_SetCursor(hand && hand_ ? hand_ : SDL_GetDefaultCursor());
+    handShown_ = hand;
+}
+
 void Host::handle_event(const SDL_Event& event) {
     if (!running_) return;
     auto& m = machine();
@@ -229,14 +283,40 @@ void Host::handle_event(const SDL_Event& event) {
             for (char c : cp437(event.text.text)) m.push_key(static_cast<uint8_t>(c));
             break;
         }
-        case SDL_EVENT_MOUSE_BUTTON_DOWN: {
-            // The bar's button, in the render coordinates draw() last used.
+        case SDL_EVENT_MOUSE_MOTION: {
             if (!renderer_) return;
             SDL_Event e = event;
             SDL_ConvertEventToRenderCoordinates(renderer_, &e);
-            if (e.button.y >= barTop_ && e.button.y <= barBottom_ && e.button.x >= buttonLeft_ &&
-                e.button.x <= buttonRight_)
-                switchRequested_ = true;
+            mouseX_ = e.motion.x;
+            mouseY_ = e.motion.y;
+            return;  // no key: frame() updates the cursor
+        }
+        case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+            if (!renderer_) return;
+            if (event.button.button == SDL_BUTTON_RIGHT) {
+                type(key::ESC);
+                break;
+            }
+            if (event.button.button != SDL_BUTTON_LEFT) return;
+            // In the render coordinates draw() last used.
+            SDL_Event e = event;
+            SDL_ConvertEventToRenderCoordinates(renderer_, &e);
+            mouseX_ = e.button.x;
+            mouseY_ = e.button.y;
+            const Under u = under(mouseX_, mouseY_);
+            if (u.button == Button::Modern) switchRequested_ = true;
+            else if (u.button == Button::Esc) type(key::ESC);
+            else if (u.button == Button::Enter) type(key::RETURN);
+            else if (u.row && fatal_) type(key::RETURN);
+            else if (u.row) m.click(u.column, u.row, event.button.clicks > 1);
+            break;
+        }
+        case SDL_EVENT_MOUSE_WHEEL: {
+            if (fatal_) return;
+            wheel_ += event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED ? -event.wheel.y : event.wheel.y;
+            const int notches = static_cast<int>(wheel_);
+            wheel_ -= static_cast<float>(notches);
+            m.scroll(notches);
             break;
         }
         default: break;
@@ -249,6 +329,7 @@ void Host::frame(SDL_Renderer* r) {
     pump();
     play_beeps();
     draw(r);
+    update_cursor();
 }
 
 // Creates the textures on first use (release() frees them) and draws the fixed bar.
@@ -259,19 +340,21 @@ void Host::ensure_textures(SDL_Renderer* r) {
     barTex_ = SDL_CreateTexture(r, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, kTextW, kCellH);
     for (SDL_Texture* t : {textTex_, gfxTex_, barTex_}) SDL_SetTextureScaleMode(t, SDL_SCALEMODE_PIXELART);
 
-    // The bar: dark grey, with the switch button on the right.
+    // The bar: dark grey, with the buttons on the right.
     void* pixels = nullptr;
     int pitchBytes = 0;
     if (SDL_LockTexture(barTex_, nullptr, &pixels, &pitchBytes)) {
         auto* px = static_cast<uint32_t*>(pixels);
         const int pitch = pitchBytes / 4;
-        const std::string left = cp437(kBarLeft), button = cp437(kBarButton);
         for (int c = 0; c < kCols; ++c) draw_cell(px, pitch, c, 0, ' ', kPalette[LIGHTGRAY], kPalette[DARKGRAY]);
-        for (size_t i = 0; i < left.size() && i < kCols; ++i)
-            draw_cell(px, pitch, static_cast<int>(i), 0, static_cast<uint8_t>(left[i]), kPalette[LIGHTGRAY], kPalette[DARKGRAY]);
-        const int start = kCols - static_cast<int>(button.size()) - 1;
-        for (size_t i = 0; i < button.size(); ++i)
-            draw_cell(px, pitch, start + static_cast<int>(i), 0, static_cast<uint8_t>(button[i]), kPalette[BLACK], kPalette[LIGHTGRAY]);
+        const auto write = [&](int at, const std::string& text, Colors fg, Colors bg) {
+            for (size_t i = 0; i < text.size(); ++i)
+                draw_cell(px, pitch, at + static_cast<int>(i), 0, static_cast<uint8_t>(text[i]), kPalette[fg], kPalette[bg]);
+        };
+        write(0, kBarLeft, LIGHTGRAY, DARKGRAY);
+        write(kEscAt, kEscButton, BLACK, LIGHTGRAY);
+        write(kEnterAt, kEnterButton, BLACK, LIGHTGRAY);
+        write(kModernAt, kModernButton, BLACK, LIGHTGRAY);
         SDL_UnlockTexture(barTex_);
     }
 }
@@ -340,13 +423,12 @@ void Host::draw(SDL_Renderer* r) {
     SDL_RenderTexture(r, m.graphics ? gfxTex_ : textTex_, nullptr, &screenRect);
     const SDL_FRect barRect{x0, y0 + H, W, B};
     SDL_RenderTexture(r, barTex_, nullptr, &barRect);
-    // Where the button is, for clicks (it ends one column short of the right edge).
-    barTop_ = barRect.y;
-    barBottom_ = barRect.y + barRect.h;
-    const float cell = W / kCols;
-    const int buttonStart = kCols - static_cast<int>(cp437(kBarButton).size()) - 1;
-    buttonLeft_ = x0 + cell * static_cast<float>(buttonStart);
-    buttonRight_ = x0 + cell * static_cast<float>(kCols - 1);
+    // For clicks.
+    screenX_ = x0;
+    screenY_ = y0;
+    screenW_ = W;
+    screenH_ = H;
+    barH_ = B;
 }
 
 // Beeps since the last frame make one beep. Audio is opened on the first beep, and only tried once.
