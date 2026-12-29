@@ -141,7 +141,8 @@ bool App::frame() {
     return !quit_;
 }
 
-void App::draw_panels(const ImVec2& size) {
+void App::draw_panels(const ImVec2& room) {
+    const ImVec2 size(std::floor(room.x), std::floor(room.y));  // borders on whole pixels are sharp
     const float fs = ImGui::GetFontSize();
     // The left panel keeps a width in font heights, so it suits the text size;
     // the right panel, with the graph, takes the rest.

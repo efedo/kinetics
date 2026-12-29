@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <cmath>
+#include <initializer_list>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -280,48 +281,49 @@ inline constexpr const char* kImportDataTip =
 // Small line drawings for the buttons of a toolbar.
 enum class Icon { Paste, Open, Save, Clear, Plus };
 
-// Draws `icon` centred on c, about s across, in `ink`.
+// Draws `icon` centred on c, about s across, in `ink`. The strokes' ends are
+// on whole pixels, so that level and upright strokes are sharp.
 inline void draw_icon(ImDrawList* dl, Icon icon, ImVec2 c, float s, ImU32 ink) {
     const float w = std::max(1.0f, std::round(s * 0.09f));  // line width
-    auto at = [&](float x, float y) { return ImVec2(c.x + x * s, c.y + y * s); };
+    // The middle of a stroke: of a pixel if the stroke is an odd number wide.
+    const float mid = std::fmod(w, 2.0f) * 0.5f;
+    auto at = [&](float x, float y) {
+        return ImVec2(std::round(c.x + x * s - mid) + mid, std::round(c.y + y * s - mid) + mid);
+    };
+    auto path = [&](std::initializer_list<ImVec2> p, bool closed = false) {
+        dl->AddPolyline(p.begin(), static_cast<int>(p.size()), ink, closed ? ImDrawFlags_Closed : ImDrawFlags_None, w);
+    };
+    auto box = [&](float x0, float y0, float x1, float y1) {
+        path({at(x0, y0), at(x1, y0), at(x1, y1), at(x0, y1)}, true);
+    };
     switch (icon) {
-    case Icon::Paste: {  // a clipboard: the board, its clip and two lines of text
-        const ImVec2 board[] = {at(-0.2f, -0.38f), at(-0.42f, -0.38f), at(-0.42f, 0.5f),
-                                at(0.42f, 0.5f),   at(0.42f, -0.38f),  at(0.2f, -0.38f)};
-        dl->AddPolyline(board, 6, ink, ImDrawFlags_None, w);
-        dl->AddRect(at(-0.2f, -0.5f), at(0.2f, -0.26f), ink, s * 0.05f, 0, w);
-        dl->AddLine(at(-0.22f, 0.02f), at(0.22f, 0.02f), ink, w);
-        dl->AddLine(at(-0.22f, 0.24f), at(0.1f, 0.24f), ink, w);
+    case Icon::Paste:  // a clipboard: the board, its clip and two lines of text
+        path({at(-0.2f, -0.38f), at(-0.42f, -0.38f), at(-0.42f, 0.5f), at(0.42f, 0.5f), at(0.42f, -0.38f),
+              at(0.2f, -0.38f)});
+        box(-0.2f, -0.5f, 0.2f, -0.26f);
+        path({at(-0.22f, 0.02f), at(0.22f, 0.02f)});
+        path({at(-0.22f, 0.24f), at(0.1f, 0.24f)});
         break;
-    }
-    case Icon::Open: {  // a folder, its tab at the top left
-        const ImVec2 p[] = {at(-0.5f, 0.42f), at(-0.5f, -0.4f), at(-0.12f, -0.4f), at(0.0f, -0.26f),
-                            at(0.5f, -0.26f), at(0.5f, 0.42f)};
-        dl->AddPolyline(p, 6, ink, ImDrawFlags_Closed, w);
-        dl->AddLine(at(-0.5f, -0.1f), at(0.5f, -0.1f), ink, w);
+    case Icon::Open:  // a folder, its tab at the top left
+        path({at(-0.5f, 0.42f), at(-0.5f, -0.4f), at(-0.12f, -0.4f), at(0.0f, -0.26f), at(0.5f, -0.26f),
+              at(0.5f, 0.42f)}, true);
+        path({at(-0.5f, -0.1f), at(0.5f, -0.1f)});
         break;
-    }
-    case Icon::Save: {  // a floppy disk: the case with a cut corner, its shutter and label
-        const ImVec2 p[] = {at(-0.46f, -0.46f), at(0.28f, -0.46f), at(0.46f, -0.28f), at(0.46f, 0.46f),
-                            at(-0.46f, 0.46f)};
-        dl->AddPolyline(p, 5, ink, ImDrawFlags_Closed, w);
-        dl->AddRect(at(-0.24f, -0.46f), at(0.16f, -0.16f), ink, 0.0f, 0, w);
-        dl->AddRect(at(-0.26f, 0.1f), at(0.26f, 0.46f), ink, 0.0f, 0, w);
+    case Icon::Save:  // a floppy disk: the case with a cut corner, its shutter and label
+        path({at(-0.46f, -0.46f), at(0.28f, -0.46f), at(0.46f, -0.28f), at(0.46f, 0.46f), at(-0.46f, 0.46f)}, true);
+        box(-0.24f, -0.46f, 0.16f, -0.16f);
+        box(-0.26f, 0.1f, 0.26f, 0.46f);
         break;
-    }
-    case Icon::Clear: {  // a waste bin: the lid and its handle, the bin with two ribs
-        dl->AddLine(at(-0.46f, -0.3f), at(0.46f, -0.3f), ink, w);
-        const ImVec2 handle[] = {at(-0.14f, -0.3f), at(-0.14f, -0.46f), at(0.14f, -0.46f), at(0.14f, -0.3f)};
-        dl->AddPolyline(handle, 4, ink, ImDrawFlags_None, w);
-        const ImVec2 bin[] = {at(-0.34f, -0.16f), at(-0.27f, 0.48f), at(0.27f, 0.48f), at(0.34f, -0.16f)};
-        dl->AddPolyline(bin, 4, ink, ImDrawFlags_None, w);
-        dl->AddLine(at(-0.1f, -0.02f), at(-0.08f, 0.32f), ink, w);
-        dl->AddLine(at(0.1f, -0.02f), at(0.08f, 0.32f), ink, w);
+    case Icon::Clear:  // a waste bin: the lid and its handle, the bin with two ribs
+        path({at(-0.46f, -0.3f), at(0.46f, -0.3f)});
+        path({at(-0.14f, -0.3f), at(-0.14f, -0.46f), at(0.14f, -0.46f), at(0.14f, -0.3f)});
+        path({at(-0.34f, -0.16f), at(-0.27f, 0.48f), at(0.27f, 0.48f), at(0.34f, -0.16f)});
+        path({at(-0.1f, -0.02f), at(-0.1f, 0.32f)});
+        path({at(0.1f, -0.02f), at(0.1f, 0.32f)});
         break;
-    }
     case Icon::Plus:
-        dl->AddLine(at(-0.36f, 0.0f), at(0.36f, 0.0f), ink, w);
-        dl->AddLine(at(0.0f, -0.36f), at(0.0f, 0.36f), ink, w);
+        path({at(-0.36f, 0.0f), at(0.36f, 0.0f)});
+        path({at(0.0f, -0.36f), at(0.0f, 0.36f)});
         break;
     }
 }

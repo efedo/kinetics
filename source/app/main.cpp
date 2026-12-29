@@ -460,6 +460,11 @@ bool iterate(Context& c, bool mayWait) {
         ImGui_ImplSDLRenderer3_NewFrame();
         ImGui_ImplSDL3_NewFrame();
         ImGui::NewFrame();
+        // ImGui takes lines' soft edges from its texture, which needs linear
+        // sampling. The SDL backend of ImGui 1.92.8 starts with the nearest
+        // pixel instead (ocornut/imgui issue 9470, fixed since), which makes
+        // lines, rings and rounded outlines jagged. This list is drawn first.
+        ImGui::GetBackgroundDrawList()->AddCallback(ImGui::GetPlatformIO().DrawCallback_SetSamplerLinear, nullptr);
         if (!c.app.frame()) running = false;
         app::draw_focus_ring();
         app::draw_overlay_shadows();

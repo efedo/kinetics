@@ -91,6 +91,30 @@ void ring(double x, double y) {
 
 constexpr float kMarker = 4.5f;  // the data points' radius, in px() units
 
+// A round point at each (x, y), as the plot item `name`. ImPlot's own markers
+// have no soft edges, and look jagged at this size.
+void plot_points(const char* name, const std::vector<double>& xs, const std::vector<double>& ys, float radius,
+                 const ImVec4& colour) {
+    ImPlotSpec spec;
+    spec.LineColor = colour;
+    spec.MarkerSize = radius;
+    if (!ImPlot::BeginItem(name, spec, colour, ImPlotMarker_Circle)) return;  // hidden from the legend
+    const size_t n = std::min(xs.size(), ys.size());
+    if (ImPlot::FitThisFrame())
+        for (size_t i = 0; i < n; ++i) ImPlot::FitPoint(ImPlotPoint(xs[i], ys[i]));
+    const float r = ImPlot::GetItemData().Spec.MarkerSize;  // larger while its legend entry is hovered
+    const ImVec2 lo = ImPlot::GetPlotPos(), size = ImPlot::GetPlotSize();
+    const ImU32 ink = ImGui::ColorConvertFloat4ToU32(colour);
+    ImDrawList* dl = ImPlot::GetPlotDrawList();
+    for (size_t i = 0; i < n; ++i) {
+        if (!std::isfinite(xs[i]) || !std::isfinite(ys[i])) continue;
+        const ImVec2 p = ImPlot::PlotToPixels(xs[i], ys[i]);
+        if (p.x < lo.x || p.x > lo.x + size.x || p.y < lo.y || p.y > lo.y + size.y) continue;
+        dl->AddCircleFilled(p, r, ink, 24);
+    }
+    ImPlot::EndItem();
+}
+
 // Whether the segment ab meets the rectangle [lo, hi] (Liang-Barsky).
 bool segment_meets_rect(ImVec2 a, ImVec2 b, ImVec2 lo, ImVec2 hi) {
     const float d[4] = {a.x - b.x, b.x - a.x, a.y - b.y, b.y - a.y};
@@ -306,8 +330,9 @@ void App::draw_plot_controls() {
     help_link(HelpId::Plotting);
 }
 
-void App::draw_plot(const ImVec2& size) {
+void App::draw_plot(const ImVec2& room) {
     if (!analysis_) return;
+    const ImVec2 size(std::floor(room.x), std::floor(room.y));  // a frame on whole pixels is sharp
     const auto& a = *analysis_;
     const auto m = a.model();
     const auto& def = kin::model_def(m);
@@ -372,15 +397,18 @@ void App::draw_plot(const ImVec2& size) {
     const bool refit = std::exchange(refitPlot_, false);
 
     // Axes through the origin, as in v3.51's plots.
+    // On whole pixels, like the grid: between two, a line this thin is a blur.
     auto origin_axes = [&](bool vertical) {
-        ImPlotSpec axis;
         const ImVec4 dim = palette().textDim;
-        axis.LineColor = ImVec4(dim.x, dim.y, dim.z, 0.6f * fade);
-        axis.Flags = ImPlotItemFlags_NoLegend | ImPlotItemFlags_NoFit;
-        const double zero = 0.0;
-        if (vertical) ImPlot::PlotInfLines("##x0", &zero, 1, axis);
-        axis.Flags |= ImPlotInfLinesFlags_Horizontal;
-        ImPlot::PlotInfLines("##y0", &zero, 1, axis);
+        const ImU32 ink = ImGui::ColorConvertFloat4ToU32(ImVec4(dim.x, dim.y, dim.z, 0.6f * fade));
+        const ImVec2 lo = ImPlot::GetPlotPos(), area = ImPlot::GetPlotSize(), zero = ImPlot::PlotToPixels(0.0, 0.0);
+        const float x = std::round(zero.x), y = std::round(zero.y), w = std::max(1.0f, std::round(px(1.0f)));
+        ImDrawList* dl = ImPlot::GetPlotDrawList();
+        ImPlot::PushPlotClipRect();
+        if (vertical && x >= lo.x && x <= lo.x + area.x)
+            dl->AddRectFilled(ImVec2(x, lo.y), ImVec2(x + w, lo.y + area.y), ink);
+        if (y >= lo.y && y <= lo.y + area.y) dl->AddRectFilled(ImVec2(lo.x, y), ImVec2(lo.x + area.x, y + w), ink);
+        ImPlot::PopPlotClipRect();
     };
 
     auto main_plot = [&](const ImVec2& plotSize) {
@@ -406,13 +434,8 @@ void App::draw_plot(const ImVec2& size) {
             ImPlot::PlotLine("Fitted curve", pd.cx.data(), pd.cy.data(), static_cast<int>(pd.cx.size()), curve);
         }
 
-        ImPlotSpec pts;
-        pts.Marker = ImPlotMarker_Circle;
-        pts.MarkerSize = px(kMarker);
-        pts.LineColor = faded(palette().text);
-        pts.MarkerFillColor = faded(palette().text);
         if (!levels) {
-            ImPlot::PlotScatter("Data", pd.px.data(), pd.py.data(), static_cast<int>(pd.px.size()), pts);
+            plot_points("Data", pd.px, pd.py, px(kMarker), faded(palette().text));
         } else {
             // Each level's points and curve in its colour, under one name in
             // the legend ("[I] = 5"). kin::analyse sorts the points by level,
@@ -436,9 +459,7 @@ void App::draw_plot(const ImVec2& size) {
                         line.LineWeight = px(2.0f);
                         ImPlot::PlotLine(name.c_str(), c.x.data(), c.y.data(), static_cast<int>(c.x.size()), line);
                     }
-                pts.LineColor = col;
-                pts.MarkerFillColor = col;
-                ImPlot::PlotScatter(name.c_str(), xs.data(), ys.data(), static_cast<int>(xs.size()), pts);
+                plot_points(name.c_str(), xs, ys, px(kMarker), col);
             }
         }
 
@@ -515,13 +536,9 @@ void App::draw_plot(const ImVec2& size) {
             (big ? bx : xs).push_back(a.data[i].x);
             (big ? by : ys).push_back(a.resid[i]);
         }
-        ImPlotSpec pts;
-        pts.Marker = ImPlotMarker_Circle;
-        pts.MarkerSize = px(4.0f);
-        pts.LineColor = faded(palette().text);
-        pts.MarkerFillColor = faded(palette().text);
+        const float radius = px(4.0f);
         if (a.z.empty()) {
-            ImPlot::PlotScatter("Residual", xs.data(), ys.data(), static_cast<int>(xs.size()), pts);
+            plot_points("Residual", xs, ys, radius, faded(palette().text));
         } else {
             // In each level's colour, as on the graph.
             std::vector<double> zs(a.z);
@@ -533,17 +550,11 @@ void App::draw_plot(const ImVec2& size) {
                         lx.push_back(a.data[i].x);
                         ly.push_back(a.resid[i]);
                     }
-                const ImVec4 col = level_colour(n, fade);
-                pts.LineColor = col;
-                pts.MarkerFillColor = col;
-                ImPlot::PlotScatter(("##level" + std::to_string(n)).c_str(), lx.data(), ly.data(),
-                                    static_cast<int>(lx.size()), pts);
+                plot_points(("##level" + std::to_string(n)).c_str(), lx, ly, radius, level_colour(n, fade));
             }
         }
         // Residuals of 2 SDs or more, in amber.
-        pts.LineColor = faded(palette().warning);
-        pts.MarkerFillColor = faded(palette().warning);
-        ImPlot::PlotScatter("Large residual", bx.data(), by.data(), static_cast<int>(bx.size()), pts);
+        plot_points("Large residual", bx, by, radius, faded(palette().warning));
         // As on the graph: the values of the point under the mouse.
         std::vector<double> ax, ay;
         for (size_t i = 0; i < a.data.size() && i < a.resid.size(); ++i) {

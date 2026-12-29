@@ -803,7 +803,7 @@ void App::draw_parameter_values(const kin::Analysis& a) {
 
     // Columns only for what there is: no gap for units nobody entered.
     const int cols = 5 + (anyUnit ? 1 : 0) + (anyTag ? 1 : 0);
-    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(pad, fs * 0.2f));
+    ImGui::PushStyleVar(ImGuiStyleVar_CellPadding, ImVec2(pad, std::round(fs * 0.2f)));
     // As wide as its columns, so that notes can stand beside it.
     const bool open = ImGui::BeginTable("##results", cols,
                                         ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX |
@@ -1238,7 +1238,7 @@ static CalcLayout calc_layout(const kin::Analysis& a, const std::string& xUnit, 
 // The box's padding, a little tighter than a window's.
 static ImVec2 calc_padding() {
     const float fs = ImGui::GetFontSize();
-    return ImVec2(fs * 0.8f, fs * 0.6f);
+    return ImVec2(std::round(fs * 0.8f), std::round(fs * 0.6f));
 }
 
 float App::prediction_box_width(const kin::Analysis& a) const {
