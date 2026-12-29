@@ -456,9 +456,10 @@ class BrowserTests(unittest.TestCase):
             width, height = 390, 844
             line = width * 0.75 / 25
             page.mouse.click((column - 0.5) * width / 80, height / 2 + (row - 13.5) * line, delay=40)
-            page.evaluate("new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+            self.frames()
 
         page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
         page.goto(self.base + "?example=michaelis-menten")
         self.ready()
         page.keyboard.press("Control+F12")
