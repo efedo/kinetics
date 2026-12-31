@@ -21,7 +21,7 @@ DATA_TAB = (33, 48)
 NEXT_RUN = (206, 114)
 PASTE_ICON = (270, 114)
 CELL_X1, CELL_Y1, CELL_Y2 = (105, 195), (230, 195), (230, 220)
-FIRST_USE = (313, 401)  # of the competitive example, scrolled to the bottom
+FIRST_USE = (313, 438)  # of the competitive example, scrolled to the bottom
 TRY_EXAMPLE, SHOW_AT_STARTUP = (89, 538), (39, 586)  # on Getting started
 
 
