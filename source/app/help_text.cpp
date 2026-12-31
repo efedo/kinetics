@@ -453,9 +453,10 @@ constexpr HelpTopic kTopics[] = {
      "warn you about unsaved changes. Only preferences are kept when the page closes."},
 
     {"Changes from version 3.51",
-     "This is a port of SB's Kinetics Program 3.51 (BioTechniques 13:906-911, 1992) to modern C++ "
-     "with SDL3 and Dear ImGui. The equations, fitting methods, statistics and file formats are the "
-     "same, with these corrections:\n\n"
+     "Kinetics is based on SB's Kinetics Program 3.51 for MS-DOS (S. P. Brooks, BioTechniques "
+     "13:906-911, 1992), which you can still use: choose View > Classic interface. The original's 11 "
+     "equations (a to k), fitting methods, residual tests and report formats are kept, with these "
+     "corrections:\n\n"
      "- Automatic analysis no longer skips every other run when reports use sequential numbering, "
      "and the starting number for numbering is now used.\n"
      "- Fitting a single run from a file uses that run's velocity range in the results.\n"

@@ -450,8 +450,8 @@ void App::draw_about_dialog() {
     push_text(TextStyle::Title);
     ImGui::TextUnformatted("Kinetics");
     ImGui::PopFont();
-    ImGui::Text("Version %s, a port of SB's Kinetics Program 3.51 to modern C++", KINETICS_VERSION);
-    ImGui::TextUnformatted("BioTechniques 13:906-911 (1992)");
+    ImGui::Text("Version %s, based on SB's Kinetics Program 3.51 for MS-DOS", KINETICS_VERSION);
+    ImGui::TextUnformatted("S. P. Brooks, BioTechniques 13:906-911 (1992)");
     ImGui::Spacing();
     ImGui::TextDisabled("Built with SDL %d.%d.%d, Dear ImGui %s and ImPlot %s.", SDL_MAJOR_VERSION,
                         SDL_MINOR_VERSION, SDL_MICRO_VERSION, IMGUI_VERSION, IMPLOT_VERSION);

@@ -7,7 +7,7 @@
 [![Platforms: Windows, Linux, macOS, web](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20web-blue)](#building)
 [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](LICENSE)
 
-A modern re-implementation and extension of **Steve Brooks's kinetics program** for **non-linear curve fitting of enzyme kinetics data**. The original MS-DOS program is described in:
+Kinetics is a modern program for **non-linear curve fitting of enzyme kinetics data**. It is based on **Steve Brooks's kinetics program** for MS-DOS, and adds more equations, confidence intervals, comparison of rival equations and a new interface for the desktop and browser. The original, which you can still use as the [classic interface](#classic-interface), is described in:
 
 > Brooks, S. P. (1992). A simple computer program with statistical tests for the analysis of enzyme kinetics. *BioTechniques* 13(6), 906–911. [Europe PMC](https://europepmc.org/article/med/1476744)
 

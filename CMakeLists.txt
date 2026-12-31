@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 
 project(Kinetics
     VERSION 4.0.0
-    DESCRIPTION "Enzyme kinetics curve fitting (modern port of SB's Kinetics Program 3.51)"
+    DESCRIPTION "Non-linear curve fitting of enzyme kinetics data, based on SB's Kinetics Program 3.51"
     LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
