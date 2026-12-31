@@ -20,6 +20,7 @@
 #include "app/app.hpp"
 #include "app/theme.hpp"
 #include "app/ui_common.hpp"
+#include "core/figures.hpp"
 #include "core/guess.hpp"
 #include "core/project.hpp"
 
@@ -435,8 +436,12 @@ void App::draw_parameter_table() {
 
     const auto iv0 = kin::param_index(model_, kin::Role::V0);
     std::optional<double> measured;
-    if (iv0 && params_[static_cast<size_t>(*iv0)].fixed)
-        measured = kin::mean_at_zero(kin::uses_level(model_) ? joint_request().data : table_points());
+    int measuredDigits = 2;
+    if (iv0 && params_[static_cast<size_t>(*iv0)].fixed) {
+        const auto points = kin::uses_level(model_) ? joint_request().data : table_points();
+        measured = kin::mean_at_zero(points);
+        measuredDigits = kin::data_digits(points);
+    }
 
     if (ImGui::BeginTable("##params", cols, ImGuiTableFlags_SizingFixedFit)) {
         ImGui::TableSetupColumn("Parameter", ImGuiTableColumnFlags_WidthStretch);
@@ -475,8 +480,7 @@ void App::draw_parameter_table() {
                 ImGui::SetItemTooltip("The [E]t given under the equation");
             } else if (pd.role == kin::Role::V0 && s.fixed && s.meanAtZero && measured) {
                 ImGui::AlignTextToFramePadding();
-                ImGui::TextUnformatted(kin::fmt_g(*measured).c_str());
-                item_tooltip(number_text(*measured));
+                ImGui::TextUnformatted(kin::entered_text(*measured, measuredDigits).c_str());
             } else if (editable) {
                 ImGui::SetNextItemWidth(-FLT_MIN);
                 if (ImGui::InputDouble("##value", &s.value, 0.0, 0.0, "%.6g")) mark_stale();
@@ -531,8 +535,9 @@ void App::draw_parameter_table() {
             if (g.empty()) {
                 error("Enter data first: the estimates are calculated from the data.");
             } else {
+                // Rough values, to be read and edited: three digits are enough to start from.
                 for (size_t j = 0; j < params_.size() && j < g.size(); ++j)
-                    if (!params_[j].fixed) params_[j].value = g[j];
+                    if (!params_[j].fixed) params_[j].value = std::strtod(kin::to_digits(g[j], 3).c_str(), nullptr);
                 mark_stale();
             }
         }

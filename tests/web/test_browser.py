@@ -424,9 +424,9 @@ class BrowserTests(unittest.TestCase):
         page.get_by_role("button", name="Table view").click()
         table = page.get_by_role("table", name="Plot data")
         expect(table.get_by_role("columnheader", name="Weighted residual")).to_be_visible()
-        for point, value, flag in [(4, 2.27755, "Yes"), (21, -1.08027, "No")]:
+        for point, value, flag in [(4, "2.3", "Yes"), (21, "-1.1", "No")]:
             cells = table.get_by_role("row").nth(point).get_by_role("cell").all_text_contents()
-            self.assertAlmostEqual(float(cells[-2]), value, places=5)
+            self.assertEqual(cells[-2], value)
             self.assertEqual(cells[-1], flag)
 
     def test_full_precision_results_download(self):

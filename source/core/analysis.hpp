@@ -126,9 +126,10 @@ struct Analysis {
     std::string method_title() const;
     // Interpretation lines from v3.51: substrate and velocity range relative
     // to the fitted constants, fold activation, Hill-coefficient test, and
-    // for linear regression the t and F tests.
-    std::vector<std::string> interpretation() const;
-    std::vector<std::string> residual_test_lines() const;
+    // for linear regression the t and F tests. Rounded, their figures have
+    // only the digits the data support (core/figures.hpp); otherwise v3.51's.
+    std::vector<std::string> interpretation(bool rounded = false) const;
+    std::vector<std::string> residual_test_lines(bool rounded = false) const;
     // Free parameters that ended at (within a relative 1e-9 of) a bound: the
     // the usual two-sided interval is unreliable for them and their derived quantities.
     std::vector<BoundHit> parameters_at_bounds() const;

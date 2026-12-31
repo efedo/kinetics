@@ -10,6 +10,8 @@
 #include <string_view>
 #include <vector>
 
+#include "core/figures.hpp"
+
 namespace kin {
 namespace {
 
@@ -88,6 +90,15 @@ std::string with_unit(std::string_view name, const std::string& unit) {
 // 0/0 gives, as "-nan(ind)".
 double nan_plain(double v) { return std::isnan(v) ? std::numeric_limits<double>::quiet_NaN() : v; }
 
+// A parameter row's value and SD for the text layouts.
+ValueText row_figures(const ParamRow& r, bool rounded, int digits) {
+    if (!rounded) return {printf_str("%.5g", nan_plain(r.value)), printf_str("%.5g", nan_plain(r.sd))};
+    if (r.fixed) return {entered_text(r.value, digits), "0"};
+    auto t = format_value_sd(r.value, r.sd, digits);
+    if (t.sd.empty()) t.sd = "n/a";
+    return t;
+}
+
 // A column wide enough for s, and at least `least`. Widths count bytes, as
 // printf pads, so a column with a multibyte character (µ, °) looks narrower.
 int width_for(const std::string& s, int least) { return std::max(least, static_cast<int>(s.size())); }
@@ -99,6 +110,7 @@ std::string format_short(const Analysis& a, const ReportOptions& opt, const Repo
     const auto rows = report_rows(a, ctx.xUnit);
     std::ostringstream os;
     const auto num = report_number(opt, ctx);
+    const int digits = data_digits(a);
     if (opt.layout == ReportLayout::Csv) {
         if (ctx.firstInFile) {
             os << csv_quote("#");
@@ -117,8 +129,10 @@ std::string format_short(const Analysis& a, const ReportOptions& opt, const Repo
             os << head << '\n' << std::string(head.size(), '-') << '\n';
         }
         os << printf_str("%5s", number_text(num).c_str());
-        for (const auto& r : rows)
-            os << printf_str("  %12.5g  %12.5g", nan_plain(r.value), nan_plain(r.sd));
+        for (const auto& r : rows) {
+            const auto t = row_figures(r, ctx.rounded, digits);
+            os << printf_str("  %12s  %12s", t.value.c_str(), t.sd.c_str());
+        }
         os << '\n';
     } else {
         // With units the headings are not cut: each column fits its heading.
@@ -130,9 +144,10 @@ std::string format_short(const Analysis& a, const ReportOptions& opt, const Repo
             os << head << '\n' << std::string(head.size(), '-') << '\n';
         }
         os << printf_str("%5s", number_text(num).c_str());
-        for (size_t i = 0; i < rows.size(); ++i)
-            os << printf_str("  %*.5g  %12.5g", width_for(labels[i], 12), nan_plain(rows[i].value),
-                             nan_plain(rows[i].sd));
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto t = row_figures(rows[i], ctx.rounded, digits);
+            os << printf_str("  %*s  %12s", width_for(labels[i], 12), t.value.c_str(), t.sd.c_str());
+        }
         os << '\n';
     }
     return os.str();
@@ -170,6 +185,7 @@ std::string format_medium(const Analysis& a, const ReportOptions& opt, const Rep
         }
         os << '\n';
     } else {
+        const int digits = data_digits(a);
         // v3.51's widths; with units, wide enough for the headings.
         const int xw = u.any ? width_for(xh, 10) : 10, yw = u.any ? width_for(yh, 10) : 10;
         const int zw = levels ? width_for(zh, 10) : 0;
@@ -191,9 +207,10 @@ std::string format_medium(const Analysis& a, const ReportOptions& opt, const Rep
                 // Blank data columns: the same width as the printf above.
                 line += std::string(static_cast<size_t>(4 + xw + yw + (levels ? 2 + zw : 0)), ' ');
             }
-            if (i < rows.size())
-                line += printf_str("  %*.*s  %12.5g  %12.5g", pw, pw, names[i].c_str(), nan_plain(rows[i].value),
-                                   nan_plain(rows[i].sd));
+            if (i < rows.size()) {
+                const auto t = row_figures(rows[i], ctx.rounded, digits);
+                line += printf_str("  %*.*s  %12s  %12s", pw, pw, names[i].c_str(), t.value.c_str(), t.sd.c_str());
+            }
             while (!line.empty() && line.back() == ' ') line.pop_back();
             os << line << '\n';
         }
@@ -222,6 +239,16 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
     const std::string in = "    ";
     const int xd = a.linear ? line_digits(a.xMin, a.xMax) : 6;
     const int yd = a.linear ? line_digits(a.yMin, a.yMax) : 6;
+    const int digits = data_digits(a);
+    const double sd = a.fit.stdDev;
+    auto sd_text = [&](double v) { return ctx.rounded ? to_digits(v) : fmt_g(v); };
+    auto fitted = [&](size_t i) {
+        return ctx.rounded ? format_value_sd(a.yhat[i], sd, digits).value : fmt_g(a.yhat[i], yd);
+    };
+    auto residual = [&](double v) {
+        if (!ctx.rounded) return printf_str("%+.5e", v);
+        return (v > 0.0 ? "+" : "") + format_value_sd(v, sd, 2).value;
+    };
     std::ostringstream os;
     const auto num = report_number(opt, ctx);
 
@@ -245,16 +272,24 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
     os << in << title << "\n" << in << std::string(title.size(), '-') << "\n";
     if (!a.linear) {
         os << in << a.fit.message << "  # of iterations = " << a.fit.iterations << "\n";
-        os << in << "1 Standard deviation = " << fmt_g(a.fit.stdDev) << (u.y.empty() ? "" : " " + u.y) << "\n";
+        os << in << "1 Standard deviation = " << sd_text(sd) << (u.y.empty() ? "" : " " + u.y) << "\n";
     }
     os << "\n";
     const auto rows = report_rows(a, ctx.xUnit);
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
-        os << in << r.name << ": " << fmt_g(r.value, std::max(xd, yd)) << " +/- " << fmt_g(r.sd);
+        if (ctx.rounded) {
+            const auto t = row_figures(r, true, digits);
+            os << in << r.name << ": " << t.value << (r.fixed ? "" : " +/- " + t.sd);
+        } else {
+            os << in << r.name << ": " << fmt_g(r.value, std::max(xd, yd)) << " +/- " << fmt_g(r.sd);
+        }
         if (u.any && !u.params[i].empty()) os << " " << u.params[i];
-        if (r.value != 0.0 && std::isfinite(r.value) && std::isfinite(r.sd))
-            os << printf_str("  (%.2f%%)", std::fabs(r.sd * 100.0 / r.value));
+        if (r.value != 0.0 && std::isfinite(r.value) && std::isfinite(r.sd)) {
+            const double percent = std::fabs(r.sd * 100.0 / r.value);
+            if (!ctx.rounded) os << printf_str("  (%.2f%%)", percent);
+            else if (!r.fixed) os << "  (" << format_percent(percent) << ")";
+        }
         if (r.fixed) os << "  (fixed)";
         if (r.derived) os << "  (derived)";
         if (r.atBound) os << (r.derived ? "  (input at limit)" : "  (at limit)");
@@ -267,7 +302,7 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
     else if (a.fit.stdDev == 0.0)
         os << "\n" << in << "The curve fits exactly. The estimated residual variance is zero.\n";
 
-    const auto interp = a.interpretation();
+    const auto interp = a.interpretation(ctx.rounded);
     if (!interp.empty()) os << "\n";
     for (const auto& line : interp) os << in << line << "\n";
     if (!a.notes.empty()) os << "\n";
@@ -285,7 +320,7 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
         for (size_t i = 0; i < a.data.size(); ++i) {
             xw = std::max(xw, static_cast<int>(fmt_g(a.data[i].x, xd).size()) + 2);
             yw = std::max(yw, static_cast<int>(fmt_g(a.data[i].y, yd).size()) + 2);
-            fitWidth = std::max(fitWidth, static_cast<int>(fmt_g(a.yhat[i], yd).size()) + 2);
+            fitWidth = std::max(fitWidth, static_cast<int>(fitted(i).size()) + 2);
         }
     }
     // With levels, a column for each point's, after x.
@@ -295,7 +330,7 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
     const bool weighted = !a.weights.empty();
     if (weighted)
         os << "\n" << in << "Weighted residual = residual x sqrt(weight). A star marks an absolute weighted residual"
-           << " of at least 2 SD (" << fmt_g(2.0 * a.fit.stdDev) << ").\n";
+           << " of at least 2 SD (" << sd_text(2.0 * sd) << ").\n";
     const std::string head = printf_str("%-10s%-*s%-*s%-*s%-*s%-14s%s", "Pair #", xw, xh.c_str(), zw,
                                         levels ? zh.c_str() : "", yw, yh.c_str(), fitWidth, yhat.c_str(), residName.c_str(),
                                         weighted ? "Weighted residual  >= 2 SD?" : "> 2 S.D. ?");
@@ -304,14 +339,14 @@ std::string format_long(const Analysis& a, const ReportOptions& opt, const Repor
     for (size_t i = 0; i < a.data.size(); ++i) {
         std::string line = printf_str(" %-9zu%-*s%-*s%-*s%-*s%-14s", i + 1, xw, fmt_g(a.data[i].x, xd).c_str(), zw,
                                       levels ? fmt_g(a.z[i]).c_str() : "", yw, fmt_g(a.data[i].y, yd).c_str(),
-                                      fitWidth, fmt_g(a.yhat[i], yd).c_str(), printf_str("%+.5e", a.resid[i]).c_str());
-        if (weighted) line += printf_str("%-+19.5e", a.weighted_residual(i));
+                                      fitWidth, fitted(i).c_str(), residual(a.resid[i]).c_str());
+        if (weighted) line += printf_str("%-19s", residual(a.weighted_residual(i)).c_str());
         if (a.largeResidual[i]) line += "   *";
         while (!line.empty() && line.back() == ' ') line.pop_back();
         os << in << line << "\n";
     }
     os << "\n";
-    for (const auto& line : a.residual_test_lines()) os << in << line << "\n";
+    for (const auto& line : a.residual_test_lines(ctx.rounded)) os << in << line << "\n";
     os << "\n" << std::string(76, '=') << "\n\n";
     return os.str();
 }

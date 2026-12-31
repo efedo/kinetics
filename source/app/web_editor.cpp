@@ -5,6 +5,7 @@
 #include <emscripten.h>
 
 #include "app/ui_common.hpp"
+#include "core/figures.hpp"
 #include "core/project.hpp"
 
 namespace app {
@@ -61,10 +62,10 @@ struct WebEditor {
         sheet.set("reportProblem", problem);
         sheet.set("summary", app::plain_model_label(a.model(), a.request.params) + ", " +
                              std::to_string(a.fit.n) + " points. " +
-                             (a.weights.empty() ? "Residual SD " + kin::fmt_g(a.fit.stdDev) + "."
-                                                : "Weighted residual SD " + kin::fmt_g(a.fit.stdDev) +
+                             (a.weights.empty() ? "Residual SD " + kin::to_digits(a.fit.stdDev) + "."
+                                                : "Weighted residual SD " + kin::to_digits(a.fit.stdDev) +
                                                   ". Flag at an absolute weighted residual of " +
-                                                  kin::fmt_g(2 * a.fit.stdDev) + " or more."));
+                                                  kin::to_digits(2 * a.fit.stdDev) + " or more."));
         auto verdict = val::array();
         for (const auto& v : app.current_verdict())
             verdict.call<void>("push", v.headline + (v.advice.empty() ? "" : " " + v.advice));
@@ -72,6 +73,9 @@ struct WebEditor {
         sheet.set("verdict", verdict);
 
         auto parameters = val::array();
+        // As on screen: every digit is in what Copy results and Export CSV give.
+        const int digits = kin::data_digits(a);
+        const double sd = a.fit.stdDev;
         auto rows = a.parameter_rows();
         const size_t own = rows.size();
         for (auto& r : a.derived_quantities()) rows.push_back(std::move(r));
@@ -84,11 +88,14 @@ struct WebEditor {
                 r.atBound && r.derived ? "Input at limit. No reliable interval." :
                 r.atBound ? "At limit. No reliable interval." :
                 r.fixed ? "Fixed" :
-                std::isfinite(r.lo) && std::isfinite(r.hi) ? number_text(r.lo) + " to " + number_text(r.hi) :
-                "Unavailable";
+                std::isfinite(r.lo) && std::isfinite(r.hi)
+                    ? kin::format_value_sd(r.lo, r.sd, digits).value + " to " + kin::format_value_sd(r.hi, r.sd, digits).value
+                    : "Unavailable";
+            const auto t = kin::format_value_sd(r.value, r.sd, digits);
             const auto line = val::array();
-            line.call<void>("push", r.name + (r.derived ? " (derived)" : ""), number_text(r.value),
-                            r.fixed ? std::string() : number_text(r.sd), unit, interval);
+            line.call<void>("push", r.name + (r.derived ? " (derived)" : ""),
+                            r.fixed ? kin::entered_text(r.value, digits) : t.value, r.fixed ? std::string() : t.sd, unit,
+                            interval);
             parameters.call<void>("push", line);
         }
         sheet.set("parameters", parameters);
@@ -104,10 +111,11 @@ struct WebEditor {
             row.call<void>("push", std::to_string(i + 1), number_text(a.data[i].x));
             if (!a.z.empty()) row.call<void>("push", number_text(a.z[i]));
             row.call<void>("push", number_text(a.data[i].y),
-                           i < a.yhat.size() ? number_text(a.yhat[i]) : std::string(),
-                           i < a.resid.size() ? number_text(a.resid[i]) : std::string());
+                           i < a.yhat.size() ? kin::format_value_sd(a.yhat[i], sd, digits).value : std::string(),
+                           i < a.resid.size() ? kin::format_value_sd(a.resid[i], sd, 2).value : std::string());
             if (!a.weights.empty())
-                row.call<void>("push", number_text(a.weighted_residual(i)), std::string(a.largeResidual[i] ? "Yes" : "No"));
+                row.call<void>("push", kin::format_value_sd(a.weighted_residual(i), sd, 2).value,
+                               std::string(a.largeResidual[i] ? "Yes" : "No"));
             points.call<void>("push", row);
         }
         sheet.set("points", points);

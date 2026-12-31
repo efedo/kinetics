@@ -38,6 +38,11 @@ struct ReportContext {
     // blank the report uses v3.51's headings.
     std::string xUnit;
     std::string yUnit;
+    // Whether LONG and the text layouts give the calculated figures only the
+    // digits the data support (core/figures.hpp), as the modern interface
+    // shows them, rather than v3.51's. CSV, for further calculation, keeps
+    // eight digits either way.
+    bool rounded = false;
 };
 
 // The number shown for a report: sequential counter, run number, or none.

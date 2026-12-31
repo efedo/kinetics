@@ -5,34 +5,32 @@
 #include <cstdio>
 #include <initializer_list>
 
+#include "core/figures.hpp"
 #include "core/guess.hpp"
 #include "core/multistart.hpp"
 
 namespace kin {
 namespace {
 
-// snprintf into a string, for the short numeric phrases of the interpretation.
-std::string format(const char* fmt, double a) {
-    char buf[256];
-    std::snprintf(buf, sizeof buf, fmt, a);
+std::string two_decimals(double v) {
+    char buf[400];  // room for any double
+    std::snprintf(buf, sizeof buf, "%.2f", v);
     return buf;
 }
 
-std::string format(const char* fmt, double a, double b) {
-    char buf[256];
-    std::snprintf(buf, sizeof buf, fmt, a, b);
-    return buf;
-}
+// A probability, on the same side of 0.05 as p itself when rounded.
+std::string p_figure(double p, bool rounded) { return rounded ? to_digits_beside(p, 0.05) : fmt_g(p, 3); }
 
 // "significantly different from X at the P<bin level" in v3.51's wording,
 // followed by the statistic and the exact probability.
 std::string significance(std::string_view subject, std::string_view versus, double t, int df,
-                         double p) {
+                         double p, bool rounded) {
     const double bin = p_bin(p);
     std::string s(subject);
     if (bin >= 1.0) s += " is NOT significantly different from " + std::string(versus);
     else s += " is significantly different from " + std::string(versus) + " at the P<" + fmt_g(bin) + " level";
-    s += " (t = " + fmt_g(t, 4) + ", df = " + std::to_string(df) + ", P = " + fmt_g(p, 3) + ").";
+    s += " (t = " + (rounded ? to_digits(t) : fmt_g(t, 4)) + ", df = " + std::to_string(df) + ", P = " +
+         p_figure(p, rounded) + ").";
     return s;
 }
 
@@ -248,7 +246,7 @@ AnalysisOutcome analyse(const AnalysisRequest& request) {
                 const bool activity = model == ModelId::Inactivation;
                 a.notes.push_back(std::string(activity ? "A0 was fixed at the mean activity measured at "
                                                        : "v0 was fixed at the mean velocity measured at ") +
-                                  std::string(def.xName) + " = 0 (" + fmt_g(*mean) + ").");
+                                  std::string(def.xName) + " = 0 (" + entered_text(*mean, data_digits(a)) + ").");
             } else {
                 a.notes.push_back("No measurement at " + std::string(def.xName) +
                                   " = 0. The entered fixed value was used.");
@@ -742,29 +740,33 @@ std::string Analysis::method_title() const {
     return fit.method == Method::GaussNewton ? "GAUSS-NEWTON minimization" : "MARQUARDT-LEVENBERG minimization";
 }
 
-std::vector<std::string> Analysis::interpretation() const {
+std::vector<std::string> Analysis::interpretation(bool rounded) const {
     std::vector<std::string> out;
+    auto figure = [&](double v, int precision) { return rounded ? to_digits(v) : fmt_g(v, precision); };
+    auto share = [&](double v) { return rounded ? to_digits(v) : two_decimals(v); };  // of a constant
     const ModelId m = model();
     const auto& def = model_def(m);
     const auto& p = fit.p;
 
     if (linear) {
         const auto& lr = *linear;
-        out.push_back("Correlation coeff. = " + fmt_g(lr.r) + " +/- " + fmt_g(lr.sdR));
+        const auto r = rounded ? format_value_sd(lr.r, lr.sdR, data_digits(*this)) : ValueText{fmt_g(lr.r), fmt_g(lr.sdR)};
+        out.push_back("Correlation coeff. = " + r.value + " +/- " + r.sd);
         out.push_back("Degrees of freedom = " + std::to_string(lr.df));
         if (lr.msError == 0.0) {
             out.push_back("Exact line. Coefficient tests are unavailable with zero residual variance.");
             return out;
         }
-        out.push_back(significance("The SLOPE", "0", lr.tSlopeVs0, lr.df, lr.pSlopeVs0));
-        out.push_back(significance("The SLOPE", "1", lr.tSlopeVs1, lr.df, lr.pSlopeVs1));
-        if (!lr.interceptFixed) out.push_back(significance("The INTERCEPT", "0", lr.tIntercept, lr.df, lr.pIntercept));
-        out.push_back("Regression F = " + fmt_g(lr.fRegression, 4) + " (df 1, " + std::to_string(lr.df) +
-                      "), P = " + fmt_g(lr.pRegression, 3) + ".");
+        out.push_back(significance("The SLOPE", "0", lr.tSlopeVs0, lr.df, lr.pSlopeVs0, rounded));
+        out.push_back(significance("The SLOPE", "1", lr.tSlopeVs1, lr.df, lr.pSlopeVs1, rounded));
+        if (!lr.interceptFixed)
+            out.push_back(significance("The INTERCEPT", "0", lr.tIntercept, lr.df, lr.pIntercept, rounded));
+        out.push_back("Regression F = " + figure(lr.fRegression, 4) + " (df 1, " + std::to_string(lr.df) +
+                      "), P = " + p_figure(lr.pRegression, rounded) + ".");
         if (lr.replicates && lr.dfDeviation > 0 && lr.ssPureError > 0.0) {
-            out.push_back("Replicated X values: lack-of-fit F = " + fmt_g(lr.fLackOfFit, 4) + " (df " +
+            out.push_back("Replicated X values: lack-of-fit F = " + figure(lr.fLackOfFit, 4) + " (df " +
                           std::to_string(lr.dfDeviation) + ", " + std::to_string(lr.dfPureError) +
-                          "), P = " + fmt_g(lr.pLackOfFit, 3) + ".");
+                          "), P = " + p_figure(lr.pLackOfFit, rounded) + ".");
         }
         return out;
     }
@@ -783,19 +785,19 @@ std::vector<std::string> Analysis::interpretation() const {
     // constant and to Vmax (to v0 for inhibition, from the highest v down).
     if (iK && p[static_cast<size_t>(*iK)] != 0.0) {
         const double K = p[static_cast<size_t>(*iK)];
-        out.push_back(xName + " varies from " + format("%.2f", xMin / K) + " to " + format("%.2f", xMax / K) +
+        out.push_back(xName + " varies from " + share(xMin / K) + " to " + share(xMax / K) +
                       " of " + std::string(def.params[static_cast<size_t>(*iK)].name) + " value.");
     }
     if (!inhibition && iV && p[static_cast<size_t>(*iV)] != 0.0) {
         const double V = p[static_cast<size_t>(*iV)];
-        out.push_back(format("v varies from %.2f to %.2f of Vmax value.", yMin / V, yMax / V));
+        out.push_back("v varies from " + share(yMin / V) + " to " + share(yMax / V) + " of Vmax value.");
     } else if (inhibition && iV0 && p[static_cast<size_t>(*iV0)] != 0.0) {
         const double v0 = p[static_cast<size_t>(*iV0)];
-        out.push_back(format("v varies from %.2f to %.2f of v0 value.", yMax / v0, yMin / v0));
+        out.push_back("v varies from " + share(yMax / v0) + " to " + share(yMin / v0) + " of v0 value.");
     }
     if (def.family == Family::Activation && iV && iV0) {
         const double v0 = p[static_cast<size_t>(*iV0)];
-        if (v0 != 0.0) out.push_back("Fold activation: " + fmt_g(p[static_cast<size_t>(*iV)] / v0));
+        if (v0 != 0.0) out.push_back("Fold activation: " + figure(p[static_cast<size_t>(*iV)] / v0, 6));
         else out.push_back("Fold activation is undefined when v0 is zero.");
     }
     if (ih) {
@@ -807,13 +809,13 @@ std::vector<std::string> Analysis::interpretation() const {
         } else if (fit.identifiable && std::isfinite(fit.sd[j]) && fit.sd[j] > 0.0 && fit.dof > 0) {
             // Two-tailed t test of h against 1 with the fit's residual dof.
             const double t = std::fabs(p[j] - 1.0) / fit.sd[j];
-            out.push_back(significance("Hill coeff.", "1", t, fit.dof, t_two_tailed_p(t, fit.dof)));
+            out.push_back(significance("Hill coeff.", "1", t, fit.dof, t_two_tailed_p(t, fit.dof), rounded));
         }
     }
     return out;
 }
 
-std::vector<std::string> Analysis::residual_test_lines() const {
+std::vector<std::string> Analysis::residual_test_lines(bool rounded) const {
     std::vector<std::string> out;
     const auto& rt = residualTests;
     out.push_back("Sequence of residuals = " + rt.sequence);
@@ -826,10 +828,10 @@ std::vector<std::string> Analysis::residual_test_lines() const {
     else
         out.push_back(std::string("The sequence of residuals is ") + (rt.runsRandom ? "" : "NOT ") +
                       "random at the P < 0.05 level (" + std::to_string(rt.runs) + " runs, P = " +
-                      fmt_g(rt.runsP, 3) + ").");
+                      p_figure(rt.runsP, rounded) + ").");
     out.push_back(std::string("The # of +ve and -ve residuals is ") + (rt.signsRandom ? "" : "NOT ") +
                   "random at the P < 0.05 level (" + std::to_string(rt.positives) + " +, " +
-                  std::to_string(rt.negatives) + " -, P = " + fmt_g(rt.signP, 3) + ").");
+                  std::to_string(rt.negatives) + " -, P = " + p_figure(rt.signP, rounded) + ").");
     return out;
 }
 

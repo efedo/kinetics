@@ -1564,6 +1564,7 @@ kin::ReportContext App::report_context(std::optional<int> runNumber, bool firstI
     ctx.firstInFile = firstInFile;
     ctx.xUnit = xUnit_;
     ctx.yUnit = yUnit_;
+    ctx.rounded = true;
     return ctx;
 }
 

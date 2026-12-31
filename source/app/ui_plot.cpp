@@ -14,6 +14,7 @@
 #include "app/app.hpp"
 #include "app/theme.hpp"
 #include "app/ui_common.hpp"
+#include "core/figures.hpp"
 
 namespace app {
 namespace {
@@ -231,9 +232,23 @@ void number_points(const kin::PlotData& pd, const std::vector<ImVec2>& others, I
     ImPlot::PopPlotClipRect();
 }
 
+// The SD of the X intercept of a plot (kin::PlotData::xIntercept), from that
+// of the constant it gives: to round it, so the constant's share of any
+// other is left out.
+double intercept_sd(const kin::Analysis& a, kin::PlotType type, double intercept) {
+    if (type == kin::PlotType::Normal) return kin::reading_sd(a, intercept, true);
+    const auto i = kin::param_index(a.model(), type == kin::PlotType::EadieHofstee ? kin::Role::Vmax : kin::Role::HalfSat);
+    if (!i) return NAN;
+    const auto j = static_cast<size_t>(*i);
+    const double relative = std::fabs(a.fit.sd[j] / a.fit.p[j]);
+    // X is log10 of a concentration in these two.
+    if (type == kin::PlotType::Hill || type == kin::PlotType::LogLog) return relative / std::log(10.0);
+    return relative * std::fabs(intercept);
+}
+
 }  // namespace
 
-// The exact values of data point i, for the tooltip over it on the graph.
+// Data point i, as entered, and how far the curve misses it: the tooltip over it on the graph.
 void App::point_tooltip(const kin::Analysis& a, int i) {
     const auto k = static_cast<size_t>(i);
     if (k >= a.data.size()) return;
@@ -248,12 +263,13 @@ void App::point_tooltip(const kin::Analysis& a, int i) {
     ImGui::Text("%s = %s%s", std::string(def.yName).c_str(), kin::fmt_g(a.data[k].y, 10).c_str(), yu.c_str());
     if (k < a.z.size()) ImGui::Text("%s = %s", std::string(def.zName).c_str(), kin::fmt_g(a.z[k], 10).c_str());
     if (k < a.yhat.size() && k < a.resid.size()) {
+        const double sd = a.fit.stdDev;
         ImGui::TextDisabled("Fitted %s = %s, residual %s%s", std::string(def.yName).c_str(),
-                            kin::fmt_g(a.yhat[k], 6).c_str(), a.resid[k] >= 0.0 ? "+" : "",
-                            kin::fmt_g(a.resid[k], 4).c_str());
+                            kin::format_value_sd(a.yhat[k], sd, kin::data_digits(a)).value.c_str(),
+                            a.resid[k] >= 0.0 ? "+" : "", kin::format_value_sd(a.resid[k], sd, 2).value.c_str());
         if (!a.weights.empty())
-            ImGui::Text("Weighted residual %s (2 SD = %s)", kin::fmt_g(a.weighted_residual(k)).c_str(),
-                        kin::fmt_g(2 * a.fit.stdDev).c_str());
+            ImGui::Text("Weighted residual %s (2 SD = %s)",
+                        kin::format_value_sd(a.weighted_residual(k), sd, 2).value.c_str(), kin::to_digits(2 * sd).c_str());
         if (k < a.largeResidual.size() && a.largeResidual[k])
             ImGui::TextColored(palette().warning, "%s", a.weights.empty() ? "2 residual SDs or more from the curve"
                                                                          : "Absolute weighted residual at least 2 SD");
@@ -464,8 +480,10 @@ void App::draw_plot(const ImVec2& room) {
         }
 
         if (interceptMeaningful && plotOptions_.extendToXIntercept && pd.xIntercept) {
-            ImPlot::Annotation(*pd.xIntercept, 0.0, faded(palette().accent), ImVec2(0, px(18.0f)), true,
-                               "X = %s", kin::fmt_g(*pd.xIntercept, 4).c_str());
+            const auto x = kin::format_value_sd(*pd.xIntercept, intercept_sd(a, plotType_, *pd.xIntercept),
+                                                kin::data_digits(a)).value;
+            ImPlot::Annotation(*pd.xIntercept, 0.0, faded(palette().accent), ImVec2(0, px(18.0f)), true, "X = %s",
+                               x.c_str());
         }
 
         // The Calculate box's point: a bright cross on the curve.

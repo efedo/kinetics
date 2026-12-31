@@ -32,6 +32,7 @@ add_library(kinetics_core STATIC
     source/core/stats.cpp
     source/core/guess.cpp
     source/core/analysis.cpp
+    source/core/figures.cpp
     source/core/batch.cpp
     source/core/plots.cpp
     source/core/import.cpp

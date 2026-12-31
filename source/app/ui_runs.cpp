@@ -14,6 +14,7 @@
 #include "app/app.hpp"
 #include "app/theme.hpp"
 #include "app/ui_common.hpp"
+#include "core/figures.hpp"
 
 namespace app {
 
@@ -26,6 +27,7 @@ struct App::RunComparison {
     };
     struct Value {
         double estimate = NAN, sd = NAN;
+        std::string shown = {};  // both, to the digits the data support
     };
     struct Column {
         std::string heading;
@@ -79,7 +81,7 @@ App::RunComparison App::run_comparison() const {
             // Put the derived values first, so turnover is visible on smaller screens.
             for (const auto& r : a->derived_quantities()) {
                 auto& cell = column(r.name, kin::fill_x_unit(r.unit, xUnit_, def.xName))[i];
-                if (std::isfinite(r.value)) cell = {r.value, r.sd};
+                if (std::isfinite(r.value)) cell = {r.value, r.sd, kin::value_text(r, kin::data_digits(*a))};
                 else row.detail += "\n" + r.name + " is undefined for this fit.";
             }
         }
@@ -95,12 +97,14 @@ App::RunComparison App::run_comparison() const {
         const auto* a = fits[i];
         if (!a) continue;
         const auto params = a->parameter_rows();
+        const int digits = kin::data_digits(*a);
         for (size_t j = 0; j < params.size(); ++j) {
             const auto& r = params[j];
             const auto unit = j < def.params.size() ? unit_of(def.params[j].role, model_) : r.unit;
-            column(r.name, unit)[i] = {r.value, r.fixed ? NAN : r.sd};
+            column(r.name, unit)[i] = {r.value, r.fixed ? NAN : r.sd, kin::value_text(r, digits)};
         }
-        column("Residual SD", def.family == kin::Family::Arrhenius ? "" : yUnit_, false)[i] = {a->fit.stdDev};
+        column("Residual SD", def.family == kin::Family::Arrhenius ? "" : yUnit_, false)[i] = {
+            a->fit.stdDev, NAN, kin::to_digits(a->fit.stdDev)};
     }
     return table;
 }
@@ -307,12 +311,7 @@ void App::draw_runs_tab() {
             if (!row.detail.empty()) item_tooltip(row.detail);
             for (const auto& c : table.columns) {
                 if (!ImGui::TableNextColumn()) continue;
-                const auto [value, sd] = c.cells[i];
-                if (!std::isfinite(value)) continue;
-                ImGui::TextUnformatted(format_value_pm(value, sd).c_str());
-                auto detail = c.heading + "\n" + number_text(value);
-                if (std::isfinite(sd)) detail += " \xC2\xB1 " + number_text(sd);
-                item_tooltip(detail);
+                if (std::isfinite(c.cells[i].estimate)) ImGui::TextUnformatted(c.cells[i].shown.c_str());
             }
             ImGui::PopID();
         }

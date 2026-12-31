@@ -248,6 +248,38 @@ TEST_CASE(report_today, "report: today_string is a consistent 'Weekday, Month D,
     CHECK((y + y / 4 - y / 100 + y / 400 + t[mon] + day) % 7 == wday);
 }
 
+TEST_CASE(report_rounded, "report: rounded results have the digits the data support, CSV every one it had") {
+    auto a = make_mm();
+    a.fit.p = {2.71376, 10.2433};
+    a.fit.sd = {0.137765, 0.0179};
+    a.fit.stdDev = 0.162011;
+    a.resid[2] = 0.00123;
+    a.notes.clear();
+    auto ctx = context(3, 7);
+    ctx.rounded = true;
+    const auto text = format_report(a, options(ReportFormat::Long, ReportLayout::Text), ctx);
+    for (const char* line : {"    1 Standard deviation = 0.16\n", "    Km: 2.71 +/- 0.14  (5.1%)\n",
+                             "    Vmax: 10.24 +/- 0.018  (0.17%)\n", "    [S] varies from 0.18 to 0.74 of Km value.\n",
+                             "     1        0.5         1.6         1.70          -0.10            *\n",
+                             "     3        2           4.5         4.50          +0.0012\n"})
+        CHECK(text.find(line) != std::string::npos);
+    a.fit.fixed[1] = true;
+    a.fit.p[1] = 10;
+    CHECK(format_report(a, options(ReportFormat::Long, ReportLayout::Text), ctx).find("    Vmax: 10  (fixed)\n") !=
+          std::string::npos);
+    CHECK_TEXT(format_report(a, options(ReportFormat::Short, ReportLayout::Text), ctx),
+               {"    #            Km            sd          Vmax            sd",
+                "-------------------------------------------------------------",
+                "    3          2.71          0.14            10             0", ""});
+    // For a spreadsheet to calculate with, rounding would only lose digits.
+    for (auto format : {ReportFormat::Short, ReportFormat::Medium}) {
+        auto plain = ctx;
+        plain.rounded = false;
+        const auto csv = options(format, ReportLayout::Csv);
+        CHECK(format_report(a, csv, ctx) == format_report(a, csv, plain));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // SHORT
 

@@ -8,6 +8,7 @@
 #include <cmath>
 #include <filesystem>
 #include <optional>
+#include <regex>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -20,6 +21,8 @@
 #include "classic/host.hpp"
 #include "classic/kinetics.hpp"
 #include "classic/view/plot.hpp"
+#include "core/examples.hpp"
+#include "core/figures.hpp"
 #include "core/project.hpp"
 
 namespace app {
@@ -339,7 +342,7 @@ struct AppTest {
             CHECK(std::abs(derived[1].value - efficiency[i]) < 0.00001);
             CHECK(derived[0].sd > 0 && derived[1].sd > 0);
             for (const auto& r : derived) {
-                CHECK(labels.find(format_value_pm(r.value, r.sd)) != std::string::npos);
+                CHECK(labels.find(kin::value_text(r, kin::data_digits(*fit))) != std::string::npos);
                 CHECK(line.find("\t" + number_text(r.value) + "\t" + number_text(r.sd) + "\t") != std::string::npos);
             }
         }
@@ -694,9 +697,9 @@ struct AppTest {
             return line.point == 3 && line.advice.find("weighted residual") != std::string::npos;
         }));
         const auto report = a.current_report_text(false);
-        CHECK(report.find("Weighted residual") != std::string::npos && report.find("2.05365") != std::string::npos);
+        CHECK(report.find("Weighted residual") != std::string::npos && report.find("2 SD (2.1)") != std::string::npos);
         for (size_t i : {3u, 20u}) {
-            const auto pos = report.find(i == 3 ? "+2.27755e+00" : "-1.08027e+00");
+            const auto pos = report.find(i == 3 ? "+1.3          +2.3 " : "-3.5          -1.1");
             CHECK(pos != std::string::npos);
             if (pos != std::string::npos)
                 CHECK((report.substr(pos, report.find('\n', pos) - pos).find('*') != std::string::npos) == (i == 3));
@@ -1103,7 +1106,7 @@ struct AppTest {
 
         w.press(w.id("Details"));
         CHECK(a.detailsOpen_ && w.has("Marquardt") && w.has("AICc") && w.has("[S] range"));
-        CHECK(w.has(number_text(a.analysis_->fit.p[0]).c_str()));  // every digit of Km
+        CHECK(w.has("Km") && w.has("2.71") && w.has("\xC2\xB1 0.14") && !w.has("2.713"));  // to its SD's digits
         w.press(w.id("Details"));
         CHECK(!a.detailsOpen_ && !w.has("Marquardt"));
         w.press(w.id("###residuals"));
@@ -1138,8 +1141,58 @@ struct AppTest {
         open("competitive");
         w.width = 1000;
         w.draw();
-        CHECK(w.has("P \xE2\x89\xA4 1: Mixed inhibition not significantly better"));
+        CHECK(w.has("P \xE2\x89\xA4 1.0: Mixed inhibition not significantly better"));
         CHECK(w.tooltip("P is at most this") && w.has("F = "));
+    }
+
+    // With everything unfolded, no example shows a figure with more digits
+    // than its data support, nor a calculated one with fewer than two. (The
+    // data are shown as entered, and levels such as P < 0.05 as they are.)
+    void figures() {
+        display(1400, 2000);
+        ResultsWindow w{a, 1300, {}};
+        const std::regex number(R"([0-9]+(\.[0-9]+)?(e[-+][0-9]+)?)");
+        const auto given = [&](double v) {
+            for (double level : {0.0001, 0.0005, 0.001, 0.005, 0.01, 0.05, 0.2})
+                if (v == level) return true;
+            if (kin::fmt_g(v) == a.calcInput_) return true;
+            for (const auto& p : a.analysis_->data)
+                if (v == p.x || v == std::fabs(p.y)) return true;
+            return std::find(a.analysis_->z.begin(), a.analysis_->z.end(), v) != a.analysis_->z.end();
+        };
+        const auto check = [&](const std::string& text, int most, std::string_view where) {
+            for (std::sregex_iterator it(text.begin(), text.end(), number), end; it != end; ++it) {
+                const std::string whole = it->str(), mantissa = whole.substr(0, whole.find('e'));
+                std::string digits;
+                for (char c : mantissa)
+                    if (c != '.' && (c != '0' || !digits.empty())) digits += c;
+                const bool decimal = mantissa.find('.') != std::string::npos;
+                if (digits.empty()) continue;  // zero
+                const bool enough = !decimal || digits.size() >= 2 || given(std::stod(whole));
+                test::check(static_cast<int>(digits.size()) <= most && enough, whole.c_str(), __FILE__, __LINE__, std::string(where));
+            }
+        };
+        int shown = 0;
+        for (const auto& e : kin::examples()) {
+            a.open_example_named(std::string(e.name));
+            if (a.pendingReplace_) a.resolve_replace(App::Decision::Discard);
+            if (!a.request_fit() || !a.analysis_) continue;
+            a.detailsOpen_ = true;
+            a.compareOpen_ = true;
+            a.openResiduals_ = true;
+            for (int i = 0; i < 3; ++i) w.draw();
+            const int most = kin::data_digits(*a.analysis_) + 2;
+            check(w.text, most, e.name);
+            for (auto format : {kin::ReportFormat::Short, kin::ReportFormat::Medium, kin::ReportFormat::Long}) {
+                a.report_.options.format = format;
+                a.report_.options.layout = kin::ReportLayout::Text;
+                const auto text = a.current_report_text(false);
+                CHECK(!text.empty());
+                check(text, most, e.name);
+            }
+            ++shown;
+        }
+        CHECK(shown > 20);
     }
 
     // The words for a line follow what its statistics are.
@@ -1178,7 +1231,7 @@ struct AppTest {
         a.yUnit_ = "nM/min";
         CHECK(a.request_fit());
         w.draw();
-        CHECK(w.has("Weighted residual SD 1.03 nM/min"));
+        CHECK(w.has("Weighted residual SD 1.0 nM/min"));
     }
 
     void citation() {
@@ -1868,6 +1921,7 @@ TEST_CASE(app_layout, "app: fit, interval, Calculate and rival actions on short 
     AppTest{}.layout(390, 844, 1.0f);
     AppTest{}.layout(1280, 720, 1.0f, true);
 }
+TEST_CASE(app_figures, "app: no example shows more digits than its data support") { AppTest{}.figures(); }
 TEST_CASE(app_results_text, "app: Results shows the outcome, and Details the rest") { AppTest{}.results_text(); }
 TEST_CASE(app_line_text, "app: the words for a line claim no more than its statistics") { AppTest{}.line_text(); }
 TEST_CASE(app_citation, "app: a citation follows the published data and no others") { AppTest{}.citation(); }
@@ -1886,9 +1940,6 @@ TEST_CASE(app_close_observations, "app: CSV keeps observations one floating-poin
 }
 TEST_CASE(app_exact_line, "app: an exact fitted coefficient has a numeric zero SD") {
     AppTest{}.exact_line();
-    const auto text = format_value_sd(-199999999.0, 0.0);
-    CHECK(text.value == "-199999999" && text.sd == "0");
-    CHECK(format_value_sd(2.0, NAN).sd.empty());
 }
 TEST_CASE(app_import, "app: signed CSV round trip and malformed input") { AppTest{}.import(); }
 TEST_CASE(app_paste, "app: a wide paste offers all columns before replacing existing data") { AppTest{}.paste(); }
