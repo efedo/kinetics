@@ -21,6 +21,7 @@
 #include "app/theme.hpp"
 #include "app/ui_common.hpp"
 #include "core/guess.hpp"
+#include "core/project.hpp"
 
 namespace app {
 namespace {
@@ -686,6 +687,25 @@ void highlight_row() {
 
 }  // namespace
 
+void App::draw_citation() {
+    const std::string text = citation(current_);
+    if (text.empty()) return;
+    // Its start, the authors and the year, as a link; the whole in the tooltip.
+    const float room = ImGui::GetContentRegionAvail().x;
+    ImGui::TextDisabled("Source:");
+    ImGui::SameLine();
+    const float left = room - ImGui::GetItemRectSize().x - ImGui::GetStyle().ItemSpacing.x;
+    const auto year = text.find(')');
+    const std::string authors = text.substr(0, year == std::string::npos || year > 80 ? 80 : year + 1);
+    const std::string link(kin::citation_link(text));
+    ImGui::PushID("##citation");
+    if (link.empty()) ImGui::TextUnformatted(fit_text(authors, left).c_str());
+    else if (text_link(fit_text(authors, left).c_str())) open_link(link);
+    ImGui::PopID();
+    // What a click opens comes first, where a long citation cannot push it out of sight.
+    item_tooltip(link.empty() ? text : "Opens " + link + "\n\n" + text.substr(0, text.size() - link.size()));
+}
+
 void App::draw_data_table() {
     const auto& def = kin::model_def(model_);
     const bool arrhenius = def.family == kin::Family::Arrhenius;
@@ -720,6 +740,7 @@ void App::draw_data_table() {
     if (icon_button("##clear", Icon::Clear, "Clear this run's data (Undo in the status bar)")) clear_table();
     ImGui::EndDisabled();
     draw_level_row();
+    draw_citation();
 
     // After Fit (F5) with nothing to fit, say what to do here instead of in
     // an error box; the note goes once there are data.

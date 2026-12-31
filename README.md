@@ -33,12 +33,12 @@ A modern re-implementation and extension of **Steve Brooks's kinetics program** 
 
 ## Modern interface
 
-1. **Enter your data** in the Data panel. Type it, paste two columns from a spreadsheet, or use File > Import data. Check how the program treats [missing and negative values](#missing-and-negative-values). To try the program first, choose File > Open example.
+1. **Enter your data.** The Getting started screen offers to type it, paste two columns from a spreadsheet or import a file, or to try an example; click beside it or press Esc to go straight to the window. The Data panel and the File menu have the same choices. Check how the program treats [missing and negative values](#missing-and-negative-values).
 2. **Choose an equation.** The list is grouped by the kind of experiment and says when to use each one.
 3. **Press Fit (F5).** The Results tab shows the verdict, the constants and the graph.
 4. **Keep the results** with Copy results (for a spreadsheet), Write report (Alt+P), or File > Save analysis (Ctrl+S).
 
-In a narrow window or with larger text, switch between Data and Results using the tabs. Fit stays at the bottom of Data as you scroll. Open **Full precision** to read every digit of each estimate and interval. Under **Compare equations**, choose **Use** beside a rival to adopt its fit.
+In a narrow window or with larger text, switch between Data and Results using the tabs. Fit stays at the bottom of Data as you scroll. Open **Details** under the constants for every digit, the tests and the range of the data. Under **Compare equations**, choose **Use** beside a rival to adopt its fit.
 
 An analysis can hold several runs: add them with the + beside the Run list, or import a table with a run in each column. For the equations fitted to runs at several [I], [B] or [S]0, give each run its value; Fit then fits them all at once. The Help menu explains each step.
 
@@ -77,14 +77,14 @@ File > Open example has 33 examples in ten groups, covering every equation and f
 
 | Group | Examples |
 |---|---|
-| Substrate saturation | Michaelis–Menten; kcat of a wild type and two mutants; the Puromycin data of Bates & Watts; replicates with weights; four Hill runs; substrate inhibition |
+| Substrate saturation | Michaelis–Menten; kcat of a wild type and two mutants; the [Puromycin data](https://doi.org/10.1002/9780470316757) of Bates & Watts; replicates with weights; four Hill runs; substrate inhibition |
 | Activators | Cooperative, and not |
 | Inhibitors | I50 with Ki from it; a steep curve; partial inhibition; a tight-binding inhibitor |
 | Kinds of inhibition | Competitive, uncompetitive, noncompetitive and mixed, each with runs at four [I] |
 | Two substrates | Sequential and ping-pong, with runs at four [B] |
-| pH and temperature | A pH bell and either limb; Arrhenius; ground squirrel GAPDH (measured) |
+| pH and temperature | A pH bell and either limb; Arrhenius; ground squirrel GAPDH ([Bell et al. 2014](https://doi.org/10.7717/peerj.634)) |
 | Time courses | Inactivation at five [I]; progress curves from three [S] |
-| Straight lines | A standard curve with an unknown to read off; NIST's Norris data |
+| Straight lines | A standard curve with an unknown to read off; NIST's [Norris data](https://www.itl.nist.gov/div898/strd/lls/data/Norris.shtml) |
 | Fits that need a second look | Every [S] below Km; one wrong point; the wrong equation |
 | File formats | Runs in rows; v3.51's spreadsheet print file; an MPA plate file |
 

@@ -10,7 +10,7 @@ The simulated data have random errors of 1 to 2% of the highest value unless it 
 |---|---|---|
 | [Michaelis-Menten](substrate/michaelis_menten.csv) | `michaelis-menten` | Ten points, simulated. The place to start. |
 | [kcat: a wild type and two mutants](substrate/mutants.kinetics) | `kcat` | Three runs fitted one by one, with units and [E]t 0.01 µM for kcat and kcat/Km. Mutant A binds its substrate weakly; mutant B turns it over slowly. Simulated: Km 20, 160 and 22 µM; kcat 50, 45 and 2.5 per second. A saved analysis. |
-| [Puromycin, treated and untreated (measured)](substrate/puromycin.csv) | `puromycin` | Two runs of duplicates: Treloar 1974, the standard example of Bates & Watts (1988). Their fits: Km 0.0641 and 0.0477 ppm, Vmax 212.7 and 160.3. |
+| [Puromycin, treated and untreated (measured)](substrate/puromycin.csv) | `puromycin` | Two runs of duplicates, the standard example of Bates & Watts. Their fits: Km 0.0641 and 0.0477 ppm, Vmax 212.7 and 160.3. [Source](#sources-of-the-measured-data) |
 | [Replicates with weights](substrate/replicates.csv) | `weights` | Four replicates at each [S], whose errors grow with v, fitted with weights 1/Y² (Fitting options). Simulated: Km 8, Vmax 50, errors of 8%. |
 | [Hill: four runs of an allosteric enzyme](substrate/hill_runs.csv) | `hill-runs` | A run in each column, as a spreadsheet saves them; run 3 misses a value. Simulated. |
 | [Substrate inhibition](substrate/substrate_inhibition.csv) | `substrate-inhibition` | Rates that peak and fall at high [S]. Simulated: Km 2, Ksi 12, Vmax 10. |
@@ -55,7 +55,7 @@ The simulated data have random errors of 1 to 2% of the highest value unless it 
 | [pH profile: acid limb](ph_temperature/ph_acid_limb.csv) | `ph-acid-limb` | Activity rises to a plateau, as chymotrypsin's kcat does. Simulated: pKa 6.9, Vmax 10. |
 | [pH profile: alkaline limb](ph_temperature/ph_alkaline_limb.csv) | `ph-alkaline-limb` | Activity falls from a plateau. Simulated: pKa 8.8, Vmax 10. |
 | [Arrhenius, with activation parameters](ph_temperature/arrhenius.csv) | `arrhenius` | log10(v) from 5 to 40 °C, with [E]t 0.01 for the activation entropy and free energy. Simulated: Ea 12 kcal/mol, log10(A) 9. |
-| [Arrhenius: ground squirrel GAPDH (measured)](ph_temperature/gapdh_arrhenius.csv) | `gapdh` | Five muscle preparations from animals in torpor: Bell, Smith & Storey 2014, PeerJ 2:e634. The paper's Ea is 54 ± 2 kJ/mol; these five average 54.0. |
+| [Arrhenius: ground squirrel GAPDH (measured)](ph_temperature/gapdh_arrhenius.csv) | `gapdh` | Five muscle preparations from animals in torpor. The paper's Ea is 54 ± 2 kJ/mol; these five average 54.0. [Source](#sources-of-the-measured-data) |
 
 ## Time courses
 
@@ -69,7 +69,7 @@ The simulated data have random errors of 1 to 2% of the highest value unless it 
 | Example | Name | What it is |
 |---|---|---|
 | [Standard curve: read off an unknown](straight_lines/standard_curve.csv) | `standard-curve` | A protein assay's standards in duplicate; the Calculate box reads the amount for an absorbance of 0.4 off the line (about 11). Simulated: intercept 0.05, slope 0.032. |
-| [Linear regression: NIST Norris (measured)](straight_lines/norris.csv) | `norris` | Calibration of ozone monitors, a NIST reference dataset. Certified: intercept -0.262323, slope 1.002117. |
+| [Linear regression: NIST Norris (measured)](straight_lines/norris.csv) | `norris` | Calibration of ozone monitors, a NIST reference dataset. Certified: intercept -0.262323, slope 1.002117. [Source](#sources-of-the-measured-data) |
 
 ## Fits that need a second look
 
@@ -89,6 +89,8 @@ The simulated data have random errors of 1 to 2% of the highest value unless it 
 
 ## Sources of the measured data
 
-- **Puromycin:** measured by M. A. Treloar (1974), as printed in D. M. Bates and D. G. Watts, *Nonlinear Regression Analysis and Its Applications*, Wiley, 1988, appendix A1.3.
+The program shows these too: in the example's tooltip in the menu, and as **Source** above the data table once it is open. A saved analysis keeps the source. It is shown while a run's data are the published ones, in any order.
+
+- **Puromycin:** M. A. Treloar, "Effects of puromycin on galactosyltransferase of Golgi membranes", MSc thesis, University of Toronto, 1974, as printed in D. M. Bates and D. G. Watts, *Nonlinear Regression Analysis and Its Applications*, Wiley, 1988, appendix A1.3, [doi:10.1002/9780470316757](https://doi.org/10.1002/9780470316757).
 - **Ground squirrel GAPDH:** R. A. V. Bell, J. C. Smith and K. B. Storey, "Purification and properties of glyceraldehyde-3-phosphate dehydrogenase from the skeletal muscle of the hibernating ground squirrel, *Ictidomys tridecemlineatus*", *PeerJ* 2:e634, 2014, [doi:10.7717/peerj.634](https://doi.org/10.7717/peerj.634), supplementary Data S1, published under the Creative Commons Attribution licence (CC BY). The file holds the base-10 logarithms of the published rates.
-- **Norris:** NIST Statistical Reference Datasets, [Norris](https://www.itl.nist.gov/div898/strd/lls/data/Norris.shtml), a calibration of ozone monitors.
+- **Norris:** J. Norris, NIST, "Calibration of Ozone Monitors", in the NIST Statistical Reference Datasets: [Norris](https://www.itl.nist.gov/div898/strd/lls/data/Norris.shtml).

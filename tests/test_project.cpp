@@ -48,6 +48,7 @@ TEST_CASE(project_round_trip, "project: an analysis reads back as it was saved")
     p.yUnit = "nmol/min";
     p.runs = {{"WT", {{0.5, 0.474}, {1, 1.464}, {2, kNaN}, {kNaN, 3.0}, {0.1 + 0.2, 1.0 / 3.0}}, true, std::nullopt},
               {"Mutant, with = sign", {}, false, std::nullopt}};
+    p.runs[0].citation = "Smith J (2014) A = B. https://doi.org/10.1/x=y";
     const auto text = format_project(p);
     const auto back = parse_project(text);
     CHECK(back.project.has_value());
@@ -55,6 +56,7 @@ TEST_CASE(project_round_trip, "project: an analysis reads back as it was saved")
     const auto& q = *back.project;
     CHECK(q.model == ModelId::HillGt0 && q.method == Method::GaussNewton && q.guess == GuessMode::Manual);
     CHECK(q.maxIterations == 75 && q.xUnit == "\xC2\xB5M" && q.yUnit == "nmol/min");
+    CHECK(q.runs.size() == 2 && q.runs[0].citation == p.runs[0].citation && q.runs[1].citation.empty());
     CHECK(q.params.size() == p.params.size());
     for (size_t j = 0; j < q.params.size() && j < p.params.size(); ++j)
         CHECK(q.params[j].fixed == p.params[j].fixed && q.params[j].value == p.params[j].value &&
@@ -153,4 +155,21 @@ TEST_CASE(project_parameter_defaults, "project: fields left out of a parameter l
     const auto& p = r.project->params;
     CHECK(p[0].value == 3.0 && p[0].min == d[0].min && p[0].max == d[0].max && !p[0].fixed);
     CHECK(p[1].fixed && p[1].value == d[1].value && p[1].min == d[1].min);
+}
+
+TEST_CASE(project_citation_link, "project: a citation's link is a plain web address at its end") {
+    CHECK(citation_link("Smith J (2014) A. https://doi.org/10.1/x") == "https://doi.org/10.1/x");
+    CHECK(citation_link("https://example.org") == "https://example.org");
+    for (const char* none : {"", "Smith J (2014)", "https://doi.org/x and more", "http://doi.org/x", "javascript:alert(1)",
+                             "A https://", "A https:///x", "A https://localhost/x", "A https://a..b/x", "A https://1.2.3.4/x",
+                             "A https://192.0.2.0xA/", "A https://example.0x1/", "A https://example.org./x",
+                             "A https://user@example.org/", "A https://example.org:99999/", "A https://example.org/\"x",
+                             "A https://ex\xC3\xA4mple.org/", "A https://example.org/\xE2\x80\xAE" "x"})
+        CHECK(citation_link(none).empty());
+    // Text hidden after a NUL cannot come in with a file.
+    std::string text = "Kinetics analysis\nequation = a\nrun = A\ncitation = Smith J https://doi.org/x";
+    CHECK(parse_project(text + "\n1, 2\n").project.has_value());
+    text += std::string(1, '\0') + " https://example.com/y\n1, 2\n";
+    const auto hidden = parse_project(text);
+    CHECK(!hidden.project && hidden.error.find("invalid citation") != std::string::npos);
 }

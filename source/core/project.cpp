@@ -107,11 +107,34 @@ std::string format_project(const Project& p) {
         s += "\nrun = " + one_line(r.name) + "\n";
         s += std::string("fitted = ") + (r.fitted ? "1" : "0") + "\n";
         if (r.sourceNumber) s += "source number = " + std::to_string(*r.sourceNumber) + "\n";
+        if (!r.citation.empty()) s += "citation = " + one_line(r.citation) + "\n";
         if (!r.fitError.empty()) s += "fit error = " + one_line(r.fitError) + "\n";
         if (r.level) s += "level = " + number(*r.level) + "\n";
         for (const auto& pt : r.points) s += number(pt.x) + ", " + number(pt.y) + "\n";
     }
     return s;
+}
+
+std::string_view citation_link(std::string_view citation) {
+    constexpr std::string_view kScheme = "https://";
+    const auto space = citation.find_last_of(" \t");
+    const auto link = space == std::string_view::npos ? citation : citation.substr(space + 1);
+    if (!link.starts_with(kScheme)) return {};
+    const auto host = link.substr(kScheme.size(), link.find_first_of("/?#", kScheme.size()) - kScheme.size());
+    auto alnum = [](char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); };
+    // A name that ends in letters, as every public one does: browsers read one
+    // that ends in a number (0x1 too) as an address, or refuse it.
+    const auto dot = host.rfind('.');
+    if (dot == std::string_view::npos || host.size() - dot < 3 || !alnum(host.front()) ||
+        host.find("..") != std::string_view::npos ||
+        !std::all_of(host.begin(), host.end(), [&](char c) { return alnum(c) || c == '.' || c == '-'; }) ||
+        !std::all_of(host.begin() + static_cast<std::ptrdiff_t>(dot) + 1, host.end(),
+                     [&](char c) { return alnum(c) && !(c >= '0' && c <= '9'); }))
+        return {};
+    if (!std::all_of(link.begin(), link.end(), [](char c) { return c > 0x20 && c < 0x7F; }) ||
+        link.find_first_of("\"<>\\^`{|}") != std::string_view::npos)
+        return {};
+    return link;
 }
 
 bool has_project_signature(std::string_view text) {
@@ -176,6 +199,14 @@ ProjectParse parse_project(std::string_view text) {
             } else if (key == "source number") {
                 if (!run || !to_int(value)) return badValue();
                 run->sourceNumber = to_int(value);
+                continue;
+            } else if (key == "citation") {
+                // It is shown to the user and may end in a link, so nothing in it may be hidden.
+                const bool plain = std::none_of(value.begin(), value.end(), [](char c) {
+                    return static_cast<unsigned char>(c) < 0x20 || c == 0x7F;
+                });
+                if (!run || !plain) return invalid(i + 1, "invalid citation");
+                run->citation = std::string(value);
                 continue;
             } else if (key == "fit error") {
                 if (!run || value.empty()) return badValue();

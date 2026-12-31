@@ -254,6 +254,23 @@ inline bool text_link(const char* label) {
     return pressed;
 }
 
+// A square button showing a cross, to close something. (Drawn: the fonts'
+// multiplication sign is too small to hit.)
+inline bool close_cross(const char* id) {
+    const float h = ImGui::GetFrameHeight();
+    const bool pressed = ImGui::InvisibleButton(id, ImVec2(h, h));
+    const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    if (ImGui::IsItemHovered())
+        dl->AddRectFilled(a, b, ImGui::GetColorU32(ImGuiCol_ButtonHovered), ImGui::GetStyle().FrameRounding);
+    const float r = h * 0.22f;
+    const ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+    const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
+    dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ink, 1.5f);
+    dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), ink, 1.5f);
+    return pressed;
+}
+
 // SameLine if an item `width` wide still fits after the last item;
 // otherwise the next item starts a new line.
 inline void same_line_if_fits(float width) {

@@ -135,6 +135,31 @@ TEST_CASE(examples_files, "examples: every file is in the table and in examples/
     for (const auto& f : listed) CHECK_MSG(readme.find("(" + f + ")") != std::string::npos, f);
 }
 
+TEST_CASE(examples_citations, "examples: measured data cite the right source, as examples/README.md does") {
+    const struct {
+        const char *name, *author, *readme, *link;
+    } sources[] = {
+        {"puromycin", "Treloar MA (1974)", "**Puromycin:**", "https://doi.org/10.1002/9780470316757"},
+        {"gapdh", "Bell RAV, Smith JC, Storey KB (2014)", "**Ground squirrel GAPDH:**", "https://doi.org/10.7717/peerj.634"},
+        {"norris", "Norris J, ", "**Norris:**", "https://www.itl.nist.gov/div898/strd/lls/data/Norris.shtml"},
+    };
+    const auto readme = read_text_file(test::kExamples / "README.md").value_or("");
+    for (const auto& source : sources) {
+        const auto& e = named(source.name);
+        CHECK_MSG(e.citation.starts_with(source.author), source.name);
+        CHECK_MSG(citation_link(e.citation) == source.link, source.name);
+        const auto at = readme.find(source.readme);
+        CHECK_MSG(at != std::string::npos, source.name);
+        if (at == std::string::npos) continue;
+        const auto entry = readme.substr(at, readme.find('\n', at) - at);
+        CHECK_MSG(entry.find(source.link) != std::string::npos, source.name);
+        const std::string author = source.author;
+        CHECK_MSG(entry.find(author.substr(0, author.find(' '))) != std::string::npos, source.name);  // the surname
+    }
+    for (const auto& e : examples())
+        CHECK_MSG((e.title.find("(measured)") != std::string_view::npos) == !e.citation.empty(), std::string(e.name));
+}
+
 TEST_CASE(examples_fit, "examples: each opens with an equation that fits every run") {
     for (const auto& e : examples()) {
         const size_t n = uses_level(e.model) ? 1 : runs_of(e).size();

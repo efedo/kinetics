@@ -225,13 +225,26 @@ void bullet() {
     ImGui::SameLine(0.0f, fs * 0.4f);
 }
 
-void table_headings(bool plain) {
+void table_headings(bool plain, std::initializer_list<const char*> tips) {
     if (plain) {
         ImGui::PushStyleColor(ImGuiCol_TableHeaderBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
     }
     ImGui::PushItemFlag(ImGuiItemFlags_NoTabStop, true);
-    ImGui::TableHeadersRow();
+    if (tips.size() == 0) {
+        ImGui::TableHeadersRow();
+    } else {
+        ImGui::TableNextRow(ImGuiTableRowFlags_Headers, ImGui::TableGetHeaderRowHeight());
+        int column = 0;
+        for (const char* tip : tips) {
+            const int n = column++;
+            if (!ImGui::TableSetColumnIndex(n)) continue;
+            ImGui::PushID(n);
+            ImGui::TableHeader(ImGui::TableGetColumnName(n));
+            if (*tip) ImGui::SetItemTooltip("%s", tip);
+            ImGui::PopID();
+        }
+    }
     ImGui::PopItemFlag();
     if (plain) ImGui::PopStyleColor(2);
 }

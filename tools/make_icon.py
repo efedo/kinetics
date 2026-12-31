@@ -1,5 +1,6 @@
-"""Draws the Kinetics icon: a saturation curve (Michaelis-Menten) rising to a
-dashed Vmax line, with a few measured points, on a rounded blue-to-teal tile.
+"""Draws the Kinetics icon: an amber saturation curve (Michaelis-Menten) rising
+to a dashed Vmax line, with a few measured points in white, on a rounded
+blue-to-teal tile that fills the whole square.
 
 Writes, from one set of shapes:
   web/icon.svg                     the README logo, and the favicon:
@@ -15,17 +16,21 @@ Needs Pillow.
 import argparse
 import math
 import pathlib
+import urllib.parse
 
 from PIL import Image, ImageDraw
 
 SIZE = 512                      # the design's coordinate space
-TOP, BOTTOM = "#3b82f6", "#0d9488"  # gradient, top left to bottom right
-X0, X1, Y0, VMAX_Y = 136, 404, 392, 156  # axes: origin (X0, Y0), plateau line
+TOP, BOTTOM = "#2563eb", "#0f766e"  # gradient, top left to bottom right
+CURVE = "#fcd34d"
+RADIUS = 112                    # of the tile's corners
+X0, X1, Y0, VMAX_Y = 100, 436, 420, 112  # axes: origin (X0, Y0), plateau line
+AXIS_TOP = 76
 
 # The curve's height at s (0 to 10): Michaelis-Menten with Km 1.4, scaled so
 # that it would reach the plateau line at infinite s.
 def curve_y(s):
-    return Y0 - 236.0 * s / (1.4 + s)
+    return Y0 - (Y0 - VMAX_Y) * s / (1.4 + s)
 
 # n segments of the curve from s = 0 to 10, in design coordinates.
 def curve_points(n=48):
@@ -36,9 +41,11 @@ def curve_points(n=48):
     return pts
 
 # Measured points: concentration and a small scatter about the curve.
-DOTS = [(0.55, 20.0), (1.6, -22.0), (3.7, 20.0), (7.4, -18.0)]
-DOT_R, HALO = 20, 9  # each point is ringed in the tile colour, apart from the curve
-CURVE_W, AXIS_W, DASH_W = 28, 16, 11
+DOTS = [(0.6, 26.0), (1.5, -28.0), (4.0, 26.0), (7.6, -22.0)]
+DOT_R, HALO = 26, 11  # each point is ringed in the tile colour, apart from the curve
+CURVE_W, AXIS_W, DASH_W = 40, 20, 14
+DASH, GAP = 28, 22
+SMALL = 24  # up to this many pixels, the curve and the axes only: the rest would blur into them
 
 
 def dot_centres():
@@ -50,16 +57,17 @@ def svg():
     dots = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="{DOT_R + HALO / 2}"/>' for x, y in dot_centres())
     return (
         f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {SIZE} {SIZE}">'
-        f'<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="24" y1="24" x2="488" y2="488">'
+        f'<style>@media (max-width:{SMALL}px){{.fine{{display:none}}}}</style>'
+        f'<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="{SIZE}" y2="{SIZE}">'
         f'<stop offset="0" stop-color="{TOP}"/><stop offset="1" stop-color="{BOTTOM}"/></linearGradient></defs>'
-        f'<rect x="24" y="24" width="464" height="464" rx="104" fill="url(#g)"/>'
-        f'<path d="M{X0} 120V{Y0}H{X1}" fill="none" stroke="#fff" stroke-opacity=".45" stroke-width="{AXIS_W}" '
-        f'stroke-linecap="round" stroke-linejoin="round"/>'
-        f'<path d="M{X0} {VMAX_Y}H{X1}" stroke="#fff" stroke-opacity=".5" stroke-width="{DASH_W}" '
-        f'stroke-dasharray="22 18"/>'
-        f'<path d="{path}" fill="none" stroke="#fff" stroke-width="{CURVE_W}" stroke-linecap="round" '
+        f'<rect width="{SIZE}" height="{SIZE}" rx="{RADIUS}" fill="url(#g)"/>'
+        f'<path d="M{X0} {AXIS_TOP}V{Y0}H{X1}" fill="none" stroke="#fff" stroke-opacity=".45" '
+        f'stroke-width="{AXIS_W}" stroke-linecap="round" stroke-linejoin="round"/>'
+        f'<path class="fine" d="M{X0} {VMAX_Y}H{X1}" stroke="#fff" stroke-opacity=".5" stroke-width="{DASH_W}" '
+        f'stroke-dasharray="{DASH} {GAP}"/>'
+        f'<path d="{path}" fill="none" stroke="{CURVE}" stroke-width="{CURVE_W}" stroke-linecap="round" '
         f'stroke-linejoin="round"/>'
-        f'<g fill="#fff" stroke="url(#g)" stroke-width="{HALO}">{dots}</g></svg>\n'
+        f'<g class="fine" fill="#fff" stroke="url(#g)" stroke-width="{HALO}">{dots}</g></svg>\n'
     )
 
 
@@ -72,8 +80,6 @@ def raster(px):
     k = 4 * px / SIZE
     big = 4 * px
     a, b = hex_rgb(TOP), hex_rgb(BOTTOM)
-    # The gradient runs corner to corner of the whole image, not of the tile
-    # (24 to 488) as in the SVG: close enough at these sizes.
     grad = Image.new("RGB", (big, big))
     gp = grad.load()
     for y in range(big):
@@ -81,24 +87,23 @@ def raster(px):
             t = (x + y) / (2.0 * (big - 1))
             gp[x, y] = tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
     mask = Image.new("L", (big, big), 0)
-    ImageDraw.Draw(mask).rounded_rectangle([24 * k, 24 * k, 488 * k, 488 * k], radius=104 * k, fill=255)
+    ImageDraw.Draw(mask).rounded_rectangle([0, 0, big - 1, big - 1], radius=RADIUS * k, fill=255)
     img = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     img.paste(grad, (0, 0), mask)
 
     over = Image.new("RGBA", (big, big), (0, 0, 0, 0))
     d = ImageDraw.Draw(over)
     faint = (255, 255, 255, 115)
-    axis = [(X0 * k, 120 * k), (X0 * k, Y0 * k), (X1 * k, Y0 * k)]
+    axis = [(X0 * k, AXIS_TOP * k), (X0 * k, Y0 * k), (X1 * k, Y0 * k)]
     d.line(axis, fill=faint, width=round(AXIS_W * k), joint="curve")
     for x, y in (axis[0], axis[-1]):
         r = AXIS_W * k / 2
         d.ellipse([x - r, y - r, x + r, y + r], fill=faint)
-    # Dashes of 22 and gaps of 18, as the SVG's stroke-dasharray.
     x = X0
-    while x < X1:
-        d.line([(x * k, VMAX_Y * k), (min(x + 22, X1) * k, VMAX_Y * k)], fill=(255, 255, 255, 128),
+    while x < X1 and px > SMALL:
+        d.line([(x * k, VMAX_Y * k), (min(x + DASH, X1) * k, VMAX_Y * k)], fill=(255, 255, 255, 128),
                width=round(DASH_W * k))
-        x += 40
+        x += DASH + GAP
     img = Image.alpha_composite(img, over)
 
     d = ImageDraw.Draw(img)
@@ -106,11 +111,10 @@ def raster(px):
     # polyline would show its joints.
     r = CURVE_W * k / 2
     for x, y in curve_points(400):
-        d.ellipse([x * k - r, y * k - r, x * k + r, y * k + r], fill="white")
-    # Small sizes keep only the curve: the dots would blur into it.
-    if px >= 32:
+        d.ellipse([x * k - r, y * k - r, x * k + r, y * k + r], fill=CURVE)
+    if px > SMALL:
         for x, y in dot_centres():
-            t = (x + y - 48) / (2.0 * 464)  # the tile's colour here, by the SVG's gradient
+            t = (x + y) / (2.0 * SIZE)  # the tile's colour here
             ring = tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
             rr = (DOT_R + HALO) * k
             d.ellipse([x * k - rr, y * k - rr, x * k + rr, y * k + rr], fill=ring)
@@ -127,9 +131,9 @@ def main():
     (root / "web" / "icon.svg").write_text(svg(), encoding="utf-8", newline="\n")
     # The favicon, inlined in the page so that it needs no file of its own. The
     # old <link rel="icon"> line is replaced, after the <title> line; both must
-    # start their lines. Quotes become ' and #, <, > are percent-encoded.
+    # start their lines. Quotes become ', and what a URL may not hold is percent-encoded.
     shell = root / "web" / "shell.html"
-    uri = svg().strip().replace('"', "'").replace("#", "%23").replace("<", "%3C").replace(">", "%3E")
+    uri = urllib.parse.quote(svg().strip().replace('"', "'"), safe="'/:=,;()@")
     link = f'<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,{uri}">'
     lines = shell.read_text(encoding="utf-8").splitlines()
     lines = [ln for ln in lines if not ln.startswith('<link rel="icon"')]

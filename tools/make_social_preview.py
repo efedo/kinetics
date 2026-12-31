@@ -45,10 +45,10 @@ TEAL = (94, 234, 212)
 # The screenshots, and the part of each that is shown: (left, top, right, bottom)
 # in the screenshot's pixels. The crops follow the layout at these sizes.
 COMPETITIVE = ["--import", "examples/inhibition_kinds/competitive.csv", "--model", "m", "--fit",
-               "--tab", "results", "--size", "1200x1300", "--theme", "light"]
+               "--tab", "results", "--size", "1200x860", "--theme", "light"]
 SHOTS = {"competitive": COMPETITIVE}
-PLOT_CROP = ("competitive", (480, 460, 1172, 824))     # the graph and its residual strip
-TABLE_CROP = ("competitive", (472, 188, 822, 283))     # the estimates with their intervals
+PLOT_CROP = ("competitive", (480, 378, 1164, 712))     # the graph and its residual strip
+TABLE_CROP = ("competitive", (472, 166, 822, 261))     # the estimates with their intervals
 
 
 def font(bold, size):
@@ -155,8 +155,8 @@ def compose(shots):
         name, box = spec
         return shots[name].crop(box)
 
-    card(img, crop(PLOT_CROP), 640, SAFE_TOP + 4, 600)
-    card(img, crop(TABLE_CROP), 616, SAFE_TOP + 236, 340)  # covering the residual strip's label
+    card(img, crop(PLOT_CROP), 640, SAFE_TOP + 20, 600)
+    card(img, crop(TABLE_CROP), 616, SAFE_TOP + 230, 340)  # covering the residual strip's label
 
     # Left, inside the band: the icon and name, what it does, that it needs
     # nothing installed, and what it fits.

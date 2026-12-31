@@ -106,6 +106,7 @@ bool App::frame() {
     // File dialog results (queued by SDL's callbacks on another thread) and
     // shortcuts are handled before any window, so the frame shows their effect.
     handle_file_results();
+    close_start_for_shortcut();
     handle_shortcuts();
     // The point the graph found under the mouse last frame, for the table
     // (drawn before the graph, so it lags a frame).
@@ -113,8 +114,11 @@ bool App::frame() {
 
     const ImGuiViewport* vp = ImGui::GetMainViewport();
     const float fs = ImGui::GetFontSize();
-    if (std::exchange(firstFrame_, false) && vp->WorkSize.y < fs * 41.0f)
-        fitOpen_ = false;  // a short window keeps the fit settings folded
+    if (std::exchange(firstFrame_, false)) {
+        if (vp->WorkSize.y < fs * 41.0f) fitOpen_ = false;  // a short window keeps the fit settings folded
+        // Nothing was opened with the program, and nothing asks to be shown.
+        if (startAtLaunch_ && !have_data() && !notice_ && !viewAsked_) openStart_ = true;
+    }
 
     // The main window fills the viewport above the status bar, a window of its own.
     const float statusH = ImGui::GetFrameHeight() + ImGui::GetStyle().FramePadding.y * 2.0f;
@@ -362,19 +366,7 @@ void App::draw_status_bar(float height) {
                 item_tooltip(notice_->undoTooltip);
                 ImGui::SameLine();
             }
-            // A drawn cross: the font's multiplication sign is too small to hit.
-            close = ImGui::InvisibleButton("##closenotice", ImVec2(closeW, closeW));
-            {
-                const ImVec2 a0 = ImGui::GetItemRectMin(), a1 = ImGui::GetItemRectMax();
-                ImDrawList* dl = ImGui::GetWindowDrawList();
-                if (ImGui::IsItemHovered())
-                    dl->AddRectFilled(a0, a1, ImGui::GetColorU32(ImGuiCol_ButtonHovered), st.FrameRounding);
-                const float r = closeW * 0.22f;
-                const ImVec2 c((a0.x + a1.x) * 0.5f, (a0.y + a1.y) * 0.5f);
-                const ImU32 ink = ImGui::GetColorU32(ImGuiCol_Text);
-                dl->AddLine(ImVec2(c.x - r, c.y - r), ImVec2(c.x + r, c.y + r), ink, 1.5f);
-                dl->AddLine(ImVec2(c.x - r, c.y + r), ImVec2(c.x + r, c.y - r), ink, 1.5f);
-            }
+            close = close_cross("##closenotice");
             ImGui::SetItemTooltip("Close this message");
             // The message goes before the undo runs, which may post one of its own.
             if (undo) {
@@ -450,7 +442,7 @@ void App::draw_example_menu() {
         }
         if (!open) continue;
         if (ImGui::MenuItem(std::string(e.title).c_str())) open_example(e);
-        item_tooltip(std::string(e.about));
+        item_tooltip(std::string(e.about) + (e.citation.empty() ? "" : "\n\nSource: " + std::string(e.citation)));
     }
     if (open) ImGui::EndMenu();
     ImGui::EndMenu();
@@ -576,9 +568,8 @@ void App::draw_menu_bar() {
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("View")) {
-        // The Results and Report tabs appear once there are results; Getting
-        // started comes back from here once closed.
-        if (ImGui::MenuItem("Getting started")) select_tab(Tab::GettingStarted);
+        // The Results and Report tabs appear once there are results.
+        if (ImGui::MenuItem("Getting started")) openStart_ = true;
         if (ImGui::MenuItem("Runs", "Alt+W")) requestedTab_ = Tab::Runs;
         // Greyed out until there is something to show, with a tooltip saying so.
         if (ImGui::MenuItem("Results", "Alt+L", false, haveReport)) requestedTab_ = Tab::Results;
@@ -651,8 +642,10 @@ void App::draw_menu_bar() {
 void App::handle_shortcuts() {
     using namespace ImGui;
     // Not behind a dialog ("Replace the data?" and the like) or an open menu
-    // or list: RouteGlobal itself does not stop at a modal.
-    if (IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) return;
+    // or list: RouteGlobal itself does not stop at a modal. Getting started
+    // has closed for a shortcut by now (close_start_for_shortcut), but ImGui
+    // takes one only if it was asked about in the frame before too.
+    if (IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) && !startOpen_) return;
     constexpr ImGuiInputFlags g = ImGuiInputFlags_RouteGlobal;
     // Alt+X and Alt+Y go to the Calculate box, which only a curve of one
     // variable has; set otherwise, the request would wait for a later fit.

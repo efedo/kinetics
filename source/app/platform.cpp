@@ -9,6 +9,7 @@
 #include <mutex>
 
 #include "core/import.hpp"
+#include "core/project.hpp"
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten.h>
@@ -53,6 +54,27 @@ std::optional<std::string> take_clipboard_text() {
     auto out = std::move(g_paste);
     g_paste.reset();
     return out;
+}
+
+#ifdef __EMSCRIPTEN__
+// (SDL_OpenURL would give the page a handle on this one, and stop the program
+// if the browser threw.)
+EM_JS(void, js_open_link, (const char* url), {
+    try {
+        window.open(UTF8ToString(url), '_blank', 'noopener');
+    } catch (e) {
+        console.error(e);
+    }
+});
+#endif
+
+void open_link(const std::string& url) {
+    if (url.empty() || kin::citation_link(url) != url) return;
+#ifdef __EMSCRIPTEN__
+    js_open_link(url.c_str());
+#else
+    SDL_OpenURL(url.c_str());
+#endif
 }
 
 bool platform_has_pending() {

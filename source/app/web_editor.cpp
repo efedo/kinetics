@@ -5,6 +5,7 @@
 #include <emscripten.h>
 
 #include "app/ui_common.hpp"
+#include "core/project.hpp"
 
 namespace app {
 namespace {
@@ -22,6 +23,9 @@ struct WebEditor {
         auto sheet = val::object();
         const auto& def = kin::model_def(app.model_);
         sheet.set("run", app.run_label(app.current_));
+        const auto citation = app.citation(app.current_);
+        sheet.set("citation", citation);
+        sheet.set("citationLink", std::string(kin::citation_link(citation)));
         sheet.set("index", app.current_);
         auto runs = val::array();
         for (int k = 0; k < static_cast<int>(app.runs_.size()); ++k) {

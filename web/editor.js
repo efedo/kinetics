@@ -65,8 +65,23 @@ Module.installTableView = function (models) {
     });
   }
 
+  // Whether the draft has the selected run's complete pairs, in any order, and
+  // its level, as App::citation() asks of the run itself.
+  function published() {
+    const pairs = text => text.split("\n").map(line => line.trim().split(/[\s,;]+/))
+      .filter(cells => cells.length > 1 && cells.slice(0, 2).every(cell => cell && isFinite(cell)))
+      .map(cells => Number(cells[0]) + " " + Number(cells[1])).sort().join("\n");
+    const level = text => text.trim() === "" ? "" : Number(text);
+    const input = byId("level-" + original.index);
+    return pairs(data.value) === pairs(original.data) &&
+      (!input || level(input.value) === level(original.runs[original.index].level));
+  }
+
   function render(sheet) {
     current = sheet;
+    const cited = !!original.citation && published();
+    byId("sheet-source").hidden = !cited;
+    data.setAttribute("aria-describedby", (cited ? "sheet-source " : "") + "pairs-hint axes");
     confirmAction = sheet.few ? sheet.action : null;
     fit.textContent = confirmAction === "fit" ? "Fit anyway" : "Fit";
     fitAll.textContent = confirmAction === "all" ? "Fit all anyway" : "Fit all";
@@ -101,6 +116,18 @@ Module.installTableView = function (models) {
     original = sheet;
     Module.tableDraft = false;
     byId("sheet-run").textContent = sheet.run;
+    // The publication the run's data are from, with the link it ends in.
+    // render() shows it while the data are the published ones.
+    const source = byId("sheet-source"), url = sheet.citationLink;
+    source.textContent = "Source: " + sheet.citation.slice(0, sheet.citation.length - url.length);
+    if (url) {
+      const link = document.createElement("a");
+      link.href = link.textContent = url;
+      link.target = "_blank";
+      link.rel = "noopener";
+      link.style.color = "inherit";
+      source.append(link);
+    }
     data.value = sheet.data;
     equation.value = sheet.model;
     runs.replaceChildren();
@@ -167,8 +194,11 @@ Module.installTableView = function (models) {
   entry.onclick = () => {
     Module.cancelTablePaste();
     Module.cancelFileRead();
-    dialog.showModal();
+    // Filled before it opens, as opening moves the focus, whose description
+    // is then read out; the status is announced once it is there to be heard.
     load(Module.readSheet());
+    dialog.showModal();
+    announce(byId("sheet-status").textContent);
     dialog.scrollTop = 0;
     data.focus();
   };

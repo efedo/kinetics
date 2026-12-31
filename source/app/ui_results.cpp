@@ -1,16 +1,17 @@
-// Right panel: its tabs, Getting started, the Results tab (verdict,
-// parameters, the Calculate box, graph, Compare equations and residuals on
-// one screen; v3.51 View menu and Calculate > new X / new Y) and the Report
-// tab. The graph itself is drawn in ui_plot.cpp, the Runs tab in ui_runs.cpp.
+// Right panel: its tabs, the Results tab (verdict, parameters, the Calculate
+// box, graph, Compare equations and residuals on one screen; v3.51 View menu
+// and Calculate > new X / new Y) and the Report tab. The Results tab shows
+// what there is to act on; the rest is in tooltips and folded sections. The graph itself is drawn in ui_plot.cpp, the Runs tab in ui_runs.cpp.
 
 #include <imgui.h>
-#include <imgui_internal.h>  // GetCurrentTabBar
 #include <imgui_stdlib.h>
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cfloat>
 #include <cmath>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,12 +25,25 @@
 namespace app {
 namespace {
 
-struct PlainLine {
-    std::string text;
+// A line of a small two-column list: a label, what there is to say and, in a
+// tooltip, what it means.
+struct Detail {
+    std::string label, text, about;
     bool warn = false;  // shown in amber
 };
 
-std::string p_text(double p) { return p < 0.0001 ? std::string("P < 0.0001") : "P = " + kin::fmt_g(p, 2); }
+// "P = 0.031", on the same side of 0.05 as P itself; or "P ≤ 0.032", rounded
+// up, where only an upper bound is known.
+std::string p_text(double p, bool bound = false) {
+    if (p < 0.0001) return "P < 0.0001";
+    if (bound) {
+        const double scale = std::pow(10.0, 1.0 - std::floor(std::log10(p)));
+        return "P \xE2\x89\xA4 " + kin::fmt_g(std::min(1.0, std::ceil(p * scale - 1e-9) / scale), 2);
+    }
+    int digits = 2;
+    while (digits < 6 && (std::strtod(kin::fmt_g(p, digits).c_str(), nullptr) < 0.05) != (p < 0.05)) ++digits;
+    return "P = " + kin::fmt_g(p, digits);
+}
 
 // "0.20–5.00", for the ranges of the data in units of a fitted constant.
 std::string range_text(double lo, double hi) {
@@ -38,37 +52,68 @@ std::string range_text(double lo, double hi) {
     return buf;
 }
 
-// "X differs significantly from 1 (P = 0.00014; t = 10.4, 5 df)."
-PlainLine significance(const std::string& subject, const char* versus, double t, int df, double p) {
-    const bool sig = p < 0.05;
-    return {subject + (sig ? " differs significantly from " : " is not significantly different from ") + versus + " (" +
-                p_text(p) + "; t = " + kin::fmt_g(t, 3) + ", " + std::to_string(df) + " df).",
-            false};
+// "differs, P = 0.00014 (t = 10.4, 5 df)", for a constant against a value.
+// (Without significance the two may still differ: it is not evidence that they are equal.)
+std::string t_test_text(double t, int df, double p) {
+    return std::string(p < 0.05 ? "differs, " : "no significant difference, ") + p_text(p) + " (t = " +
+           kin::fmt_g(t, 3) + ", " + std::to_string(df) + " df)";
+}
+
+std::string f_test_text(double f, int dfn, int dfd, double p) {
+    return p_text(p) + " (F = " + kin::fmt_g(f, 4) + ", " + std::to_string(dfn) + " and " + std::to_string(dfd) + " df)";
+}
+
+std::string count_text(size_t n, const char* what) {
+    return std::to_string(n) + " " + what + (n == 1 ? "" : "s");
+}
+
+// The levels of a fit of several runs together; 0 for one run. (a.z is in
+// order of level: core/analysis.cpp.)
+size_t level_count(const kin::Analysis& a) {
+    size_t n = 0;
+    for (size_t i = 0; i < a.z.size(); ++i) n += i == 0 || a.z[i] != a.z[i - 1];
+    return n;
+}
+
+// The test of a fitted Hill coefficient against 1. None when h was not
+// fitted, or a limit leaves the two-sided test without meaning.
+struct HillTest {
+    double t = 0.0, p = 1.0;
+    bool differs() const { return p < 0.05; }
+};
+std::optional<HillTest> hill_test(const kin::Analysis& a) {
+    const auto ih = kin::param_index(a.model(), kin::Role::HillCoeff);
+    if (!ih) return std::nullopt;
+    const auto j = static_cast<size_t>(*ih);
+    if (a.fit.fixed[j] || a.hill_test_constrained(j) || !a.fit.identifiable || !std::isfinite(a.fit.sd[j]) ||
+        a.fit.sd[j] <= 0.0 || a.fit.dof <= 0)
+        return std::nullopt;
+    const double t = std::fabs(a.fit.p[j] - 1.0) / a.fit.sd[j];
+    return HillTest{t, kin::t_two_tailed_p(t, a.fit.dof)};
 }
 
 // The v3.51 interpretation lines (Analysis::interpretation, which the
-// report keeps) in plainer words for the screen.
-std::vector<PlainLine> plain_interpretation(const kin::Analysis& a) {
-    std::vector<PlainLine> out;
+// report keeps) as entries for the screen.
+std::vector<Detail> interpretation_details(const kin::Analysis& a) {
+    std::vector<Detail> out;
     const auto m = a.model();
     const auto& def = kin::model_def(m);
     const auto& p = a.fit.p;
     if (a.linear) {
         const auto& lr = *a.linear;
-        out.push_back({"Correlation coefficient r = " + kin::fmt_g(lr.r, 4) + " \xC2\xB1 " + kin::fmt_g(lr.sdR, 2) + "."});
+        out.push_back({"Correlation r", kin::fmt_g(lr.r, 4) + " \xC2\xB1 " + kin::fmt_g(lr.sdR, 2), ""});
         if (lr.msError == 0.0) {
-            out.push_back({"Exact line. Coefficient tests are unavailable with zero residual variance."});
+            out.push_back({"Tests", "none: an exact line has no residual variance", ""});
             return out;
         }
-        out.push_back(significance("The slope", "0", lr.tSlopeVs0, lr.df, lr.pSlopeVs0));
-        out.push_back(significance("The slope", "1", lr.tSlopeVs1, lr.df, lr.pSlopeVs1));
-        if (!lr.interceptFixed) out.push_back(significance("The intercept", "0", lr.tIntercept, lr.df, lr.pIntercept));
-        out.push_back({"Regression F = " + kin::fmt_g(lr.fRegression, 4) + " (1 and " + std::to_string(lr.df) + " df), " +
-                       p_text(lr.pRegression) + "."});
+        out.push_back({"Slope against 0", t_test_text(lr.tSlopeVs0, lr.df, lr.pSlopeVs0), ""});
+        out.push_back({"Slope against 1", t_test_text(lr.tSlopeVs1, lr.df, lr.pSlopeVs1), ""});
+        if (!lr.interceptFixed)
+            out.push_back({"Intercept against 0", t_test_text(lr.tIntercept, lr.df, lr.pIntercept), ""});
+        out.push_back({"Regression", f_test_text(lr.fRegression, 1, lr.df, lr.pRegression), ""});
         if (lr.replicates && lr.dfDeviation > 0 && lr.ssPureError > 0.0)
-            out.push_back({"Lack of fit, from the replicated X values: F = " + kin::fmt_g(lr.fLackOfFit, 4) + " (" +
-                               std::to_string(lr.dfDeviation) + " and " + std::to_string(lr.dfPureError) + " df), " +
-                               p_text(lr.pLackOfFit) + ".",
+            out.push_back({"Lack of fit", f_test_text(lr.fLackOfFit, lr.dfDeviation, lr.dfPureError, lr.pLackOfFit),
+                           "Whether the line misses the means of replicated X values by more than their scatter",
                            lr.pLackOfFit < 0.05});
         return out;
     }
@@ -88,39 +133,79 @@ std::vector<PlainLine> plain_interpretation(const kin::Analysis& a) {
     if (iK && m != kin::ModelId::TightBinding && p[static_cast<size_t>(*iK)] != 0.0) {
         const double K = p[static_cast<size_t>(*iK)];
         const std::string k(def.params[static_cast<size_t>(*iK)].name);
-        out.push_back({xName + " spans " + range_text(a.xMin / K, a.xMax / K) + " \xC3\x97 " + k +
-                       "; about 0.2\xE2\x80\x93" "5 \xC3\x97 " + k + " is a good range."});
+        out.push_back({xName + " range", range_text(a.xMin / K, a.xMax / K) + " \xC3\x97 " + k,
+                       "About 0.2\xE2\x80\x93" "5 \xC3\x97 " + k + " is a good range."});
     }
     if (!inhibition && iV && p[static_cast<size_t>(*iV)] != 0.0) {
         const double V = p[static_cast<size_t>(*iV)];
-        out.push_back({"v spans " + range_text(a.yMin / V, a.yMax / V) + " \xC3\x97 Vmax."});
+        out.push_back({"v range", range_text(a.yMin / V, a.yMax / V) + " \xC3\x97 Vmax", ""});
     } else if (inhibition && iV0 && p[static_cast<size_t>(*iV0)] != 0.0) {
         const double v0 = p[static_cast<size_t>(*iV0)];
-        out.push_back({"v spans " + range_text(a.yMin / v0, a.yMax / v0) + " \xC3\x97 v0."});
+        out.push_back({"v range", range_text(a.yMin / v0, a.yMax / v0) + " \xC3\x97 v0", ""});
     }
     if (def.family == kin::Family::Activation && iV && iV0) {
         const double v0 = p[static_cast<size_t>(*iV0)];
         if (v0 != 0.0)
-            out.push_back({"Fold activation (Vmax / v0): " + kin::fmt_g(p[static_cast<size_t>(*iV)] / v0, 3) + "."});
+            out.push_back({"Fold activation", kin::fmt_g(p[static_cast<size_t>(*iV)] / v0, 3), "Vmax / v0"});
     }
     if (ih) {
         const size_t j = static_cast<size_t>(*ih);
-        if (a.fit.fixed[j]) {
-            out.push_back({"The Hill coefficient was fixed, so it was not tested against 1."});
-        } else if (a.hill_test_constrained(j)) {
-            out.push_back({"The Hill coefficient or its reference value is constrained by a limit. The two-sided test is unavailable."});
-        } else if (a.fit.identifiable && std::isfinite(a.fit.sd[j]) && a.fit.sd[j] > 0.0 && a.fit.dof > 0) {
-            const double t = std::fabs(p[j] - 1.0) / a.fit.sd[j];
-            const double pt = kin::t_two_tailed_p(t, a.fit.dof);
-            auto line = significance("The Hill coefficient", "1", t, a.fit.dof, pt);
-            if (pt >= 0.05 && def.family == kin::Family::Hill)
-                line.text += " The Michaelis-Menten equation may describe these data as well.";
-            else if (pt >= 0.05 && def.family == kin::Family::Activation)
-                line.text += " The activator equation with h = 1 may describe these data as well.";
-            out.push_back(line);
-        }
+        if (const auto test = hill_test(a)) out.push_back({"h against 1", t_test_text(test->t, a.fit.dof, test->p), ""});
+        else if (a.fit.fixed[j]) out.push_back({"h against 1", "not tested: h was fixed", ""});
+        else if (a.hill_test_constrained(j)) out.push_back({"h against 1", "not tested: h or 1 is at a limit", ""});
     }
     return out;
+}
+
+// The few numbers to judge a fit by, on one line under the constants. What
+// each means, and what goes with it, is in its tooltip and under Details.
+std::vector<Detail> fit_facts(const kin::Analysis& a, const std::string& yUnit) {
+    std::vector<Detail> out;
+    const auto& def = kin::model_def(a.model());
+    const bool weighted = !a.weights.empty();
+    if (std::isfinite(a.r2))
+        out.push_back({"", "R\xC2\xB2 " + kin::fmt_g(a.r2, 4),
+                       "1 \xE2\x88\x92 SSE/SST: how much closer the points are to the fit than to " +
+                           std::string(a.linear && a.linear->interceptFixed ? "the fixed intercept" : "their mean") +
+                           (weighted ? ", with the fit's weights" : "")});
+    // (The weights' mean is 1, so the SD has the data's unit with them too.)
+    out.push_back({"", std::string(weighted ? "Weighted residual SD " : "Residual SD ") + kin::fmt_g(a.fit.stdDev, 3) +
+                           (yUnit.empty() ? "" : " " + yUnit),
+                   weighted ? "Of the residuals multiplied by the square root of each weight"
+                            : "The typical distance of a point from the fitted curve"});
+    const size_t levels = level_count(a);
+    out.push_back({"", count_text(static_cast<size_t>(a.fit.n), "point") +
+                           (levels ? " at " + std::to_string(levels) + " " + std::string(def.zName) : ""),
+                   levels ? "The runs are fitted together, each at its own " + std::string(def.zName) : ""});
+    if (const auto h = hill_test(a)) {
+        const char* simpler = h->differs()                                ? ""
+                              : def.family == kin::Family::Hill       ? " Michaelis-Menten may do as well."
+                              : def.family == kin::Family::Activation ? " The equation with h = 1 may do as well."
+                                                                      : "";
+        out.push_back({"", std::string("h ") + (h->differs() ? "differs" : "does not differ significantly") + " from 1 (" +
+                               p_text(h->p) + ")",
+                       "Student's t test of the Hill coefficient: t = " + kin::fmt_g(h->t, 3) + ", " +
+                           std::to_string(a.fit.dof) + " df." + simpler});
+    }
+    return out;
+}
+
+// Rows of labels, dim, and what goes with them.
+void draw_details(const char* id, const std::vector<Detail>& rows) {
+    if (rows.empty() || !ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingFixedFit | ImGuiTableFlags_NoPadOuterX)) return;
+    ImGui::TableSetupColumn("label");
+    ImGui::TableSetupColumn("text", ImGuiTableColumnFlags_WidthStretch);
+    for (const auto& r : rows) {
+        ImGui::TableNextRow();
+        ImGui::TableNextColumn();
+        ImGui::TextDisabled("%s", r.label.c_str());
+        ImGui::TableNextColumn();
+        if (r.warn) ImGui::PushStyleColor(ImGuiCol_Text, palette().warning);
+        ImGui::TextWrapped("%s", r.text.c_str());
+        if (r.warn) ImGui::PopStyleColor();
+        if (!r.about.empty()) item_tooltip(r.about);
+    }
+    ImGui::EndTable();
 }
 
 // "a, b and c".
@@ -152,7 +237,7 @@ std::string precision_advice(const kin::Analysis& a, kin::Role role) {
     const auto& def = kin::model_def(m);
     const std::string x(def.xName);
     const auto iK = kin::param_index(m, kin::Role::HalfSat);
-    const std::string generic = "More points, or replicates, would help.";
+    const std::string generic = "Add points or replicates.";
     // A progress curve's Km is a concentration, but its x is time.
     if (!iK || m == kin::ModelId::ProgressCurve) return generic;
     const double K = a.fit.p[static_cast<size_t>(*iK)];
@@ -160,24 +245,19 @@ std::string precision_advice(const kin::Analysis& a, kin::Role role) {
     const std::string k(def.params[static_cast<size_t>(*iK)].name);
     const std::string times = " \xC3\x97 ";
     const double hi = a.xMax / K, lo = a.xMin / K;
+    const std::string highest = "the highest is " + kin::fmt_g(hi, 2) + times + k + ".";
     switch (role) {
     case kin::Role::HalfSat:
     case kin::Role::HillCoeff:
-        if (hi < 2.0)
-            return "The highest " + x + " is only " + kin::fmt_g(hi, 2) + times + k + ": points at higher " + x +
-                   " would help.";
-        if (lo > 0.5)
-            return "The lowest " + x + " is already " + kin::fmt_g(lo, 2) + times + k + ": points at lower " + x +
-                   " would help.";
-        if (lo > 0.2 || hi < 5.0) return "More points between about 0.2 and 5" + times + k + " would help.";
+        if (hi < 2.0) return "Add points at higher " + x + ": " + highest;
+        if (lo > 0.5) return "Add points at lower " + x + ": the lowest is " + kin::fmt_g(lo, 2) + times + k + ".";
+        if (lo > 0.2 || hi < 5.0) return "Add points between 0.2 and 5" + times + k + ".";
         return generic;
     case kin::Role::Vmax:
-        if (hi < 5.0)
-            return "The highest " + x + " is " + kin::fmt_g(hi, 2) + times + k + ": points at higher " + x +
-                   " (up to about 5" + times + k + ") would help.";
+        if (hi < 5.0) return "Add points at higher " + x + ", up to about 5" + times + k + ": " + highest;
         return generic;
     case kin::Role::V0:
-        if (lo > 0.5) return "Points at lower " + x + ", or at " + x + " = 0, would help.";
+        if (lo > 0.5) return "Add points at lower " + x + ", or at " + x + " = 0.";
         return generic;
     default: return generic;
     }
@@ -193,14 +273,13 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
     auto name = [&](size_t j) { return std::string(def.params[j].name); };
 
     if (f.nFree == 0)
-        caution.push_back({VerdictLevel::Caution, "Fixed curve evaluated. No parameters were fitted.",
-                           "Compare the predictions with the measurements and residuals."});
+        caution.push_back({VerdictLevel::Caution, "Fixed curve: nothing was fitted.", "Judge it by the residuals."});
     if (!f.identifiable)
-        bad.push_back({VerdictLevel::Bad, "These data cannot determine the free parameters independently.",
-                       "Add measurements at distinct inputs or fix a known parameter."});
+        bad.push_back({VerdictLevel::Bad, "These data cannot tell the parameters apart.",
+                       "Add points at other " + std::string(def.xName) + " values, or fix a known parameter."});
     if (!a.linear && f.status != kin::FitStatus::Converged)
-        bad.push_back({VerdictLevel::Bad, "The fit did not converge, so these may not be the best values.",
-                       f.message + " Try a higher iteration limit or other initial estimates (Fitting options)."});
+        bad.push_back({VerdictLevel::Bad, "The fit did not converge.",
+                       f.message + " Try a higher iteration limit or other initial estimates."});
 
     // Parameters held at a bound: the data did not determine them. They are
     // left out of the SD checks below.
@@ -212,22 +291,21 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
                              (m == kin::ModelId::HillGe1 || m == kin::ModelId::ActivatorGe1);
         const auto headline = name(j) + " reached its " + (h.upper ? "upper" : "lower") +
                               " limit of " + number_text(h.bound) + ".";
-        std::string advice = "The usual 95% interval is unreliable at a limit. ";
+        std::string advice = "The 95% interval is unreliable at a limit: ";
         if (hillGe1) {
-            advice += std::string("Try the ") + (m == kin::ModelId::HillGe1 ? "Hill" : "activator") +
+            advice += std::string("try the ") + (m == kin::ModelId::HillGe1 ? "Hill" : "activator") +
                       " equation with h > 0.";
         } else if (const auto special = kin::special_case_at_bound(m, h.index, h.upper)) {
-            advice += std::string("Check the bound and compare with ") + equation_name(*special) +
-                      " before interpreting the mechanism.";
+            advice += std::string("compare with ") + equation_name(*special) + " before interpreting the mechanism.";
         } else {
-            bad.push_back({VerdictLevel::Bad, headline, advice + "Check the bound in Fitting options > Show bounds."});
+            bad.push_back({VerdictLevel::Bad, headline, advice + "check it in Fitting options > Show bounds."});
             continue;
         }
         caution.push_back({VerdictLevel::Caution, headline, advice});
     }
 
     // Standard deviations that could not be estimated, and those too large.
-    std::vector<std::string> noSd, judged, loose, loosePct;
+    std::vector<std::string> noSd, judged, loose;
     double worst = 0.0;
     kin::Role worstRole = kin::Role::HalfSat;
     for (size_t j = 0; j < def.params.size() && j < f.p.size(); ++j) {
@@ -242,7 +320,6 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
         const double pct = f.p[j] != 0.0 ? std::fabs(f.sd[j] * 100.0 / f.p[j]) : INFINITY;
         if (pct > 10.0) {
             loose.push_back(name(j));
-            loosePct.push_back(std::isfinite(pct) ? format_percent(pct) : std::string(">1000%"));
             if (pct > worst) {
                 worst = pct;
                 worstRole = def.params[j].role;
@@ -256,27 +333,24 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
     // A systematic pattern is evidence about the equation as a whole.
     const auto& rt = a.residualTests;
     if ((rt.runsTestable && !rt.runsRandom) || !rt.signsRandom) {
-        caution.push_back({VerdictLevel::Caution, "The residuals show a pattern, so another equation may fit better.",
-                           "See the residuals under the graph, and the randomness tests below it."});
+        caution.push_back({VerdictLevel::Caution, "The residuals show a pattern: another equation may fit better.", ""});
     } else if ((a.linear || f.status == kin::FitStatus::Converged) &&
                std::count(a.largeResidual.begin(), a.largeResidual.end(), true) == 1) {
         const auto point = static_cast<int>(std::find(a.largeResidual.begin(), a.largeResidual.end(), true) -
                                             a.largeResidual.begin());
         caution.push_back({VerdictLevel::Caution,
                            "Check point " + std::to_string(point + 1) + " against the original record.",
-                           a.weights.empty() ? "Its residual is at least 2 SDs from zero. The fit still includes this point."
-                                             : "Its weighted residual is " + kin::fmt_g(a.weighted_residual(static_cast<size_t>(point))) +
-                                                   ", at least 2 SDs (" + kin::fmt_g(2 * f.stdDev) +
-                                                   ") from zero. The fit still includes this point.",
+                           std::string("Its ") + (a.weights.empty() ? "" : "weighted ") +
+                               "residual is at least 2 SDs. The fit includes it.",
                            point});
     }
     if (!loose.empty()) {
         const bool many = loose.size() > 1;
         const bool none = worst > 100.0;
+        // (How poorly is in the table, in amber: the relative SD.)
         VerdictLine v{none ? VerdictLevel::Bad : VerdictLevel::Caution,
                       join_names(loose) + (many ? " are" : " is") +
-                          (none ? " not determined by these data" : " poorly determined") + " (relative SD " +
-                          join_names(loosePct) + ").",
+                          (none ? " not determined by these data." : " poorly determined."),
                       precision_advice(a, worstRole)};
         (none ? bad : caution).push_back(v);
     } else if (const auto iK = kin::param_index(m, kin::Role::HalfSat);
@@ -289,16 +363,14 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
         const std::string x(def.xName), k = name(jK), times = " \xC3\x97 ";
         const auto iV = kin::param_index(m, kin::Role::Vmax);
         const std::string both = (iV && !f.fixed[static_cast<size_t>(*iV)]) ? k + " and Vmax are" : k + " is";
-        const std::string advice = "Points from about 0.2 to 5" + times + k + " would help.";
+        const std::string advice = "Add points between 0.2 and 5" + times + k + ".";
         if (K > 0.0 && a.xMax < K)
             caution.push_back({VerdictLevel::Caution,
-                               "Every " + x + " is below " + k + " (the highest is " + kin::fmt_g(a.xMax / K, 2) + times +
-                                   k + "), so " + both + " extrapolated.",
+                               "Every " + x + " is below " + k + ", so " + both + " extrapolated.",
                                advice});
         else if (K > 0.0 && a.xMin > K)
             caution.push_back({VerdictLevel::Caution,
-                               "Every " + x + " is above " + k + " (the lowest is " + kin::fmt_g(a.xMin / K, 2) + times +
-                                   k + "), so " + k + " is extrapolated.",
+                               "Every " + x + " is above " + k + ", so " + k + " is extrapolated.",
                                advice});
     }
 
@@ -306,8 +378,8 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
     if (kin::too_few_points(m, a.request.params, a.data.size()) && noSd.empty())
         caution.push_back({VerdictLevel::Caution,
                            "Only " + std::to_string(a.data.size()) + " points for " + std::to_string(f.nFree) +
-                               " parameters, so the SDs are not reliable.",
-                           "A reliable fit needs at least " + std::to_string(f.nFree + 2) + " points."});
+                               " parameters: the SDs are unreliable.",
+                           "Use at least " + std::to_string(f.nFree + 2) + "."});
     if (a.linear && a.linear->replicates && a.linear->dfDeviation > 0 && a.linear->ssPureError > 0.0 &&
         a.linear->pLackOfFit < 0.05)
         caution.push_back({VerdictLevel::Caution,
@@ -317,13 +389,12 @@ std::vector<VerdictLine> fit_verdict(const kin::Analysis& a) {
     out.insert(out.end(), caution.begin(), caution.end());
     if (out.empty()) {
         if (judged.empty())
-            out.push_back({VerdictLevel::Good, "Fitted. The relative SD says little about the parameters fitted here, "
-                                               "which may well be near zero.",
-                           ""});
+            // (A constant that may well be near zero has a large relative SD however good the fit.)
+            out.push_back({VerdictLevel::Good, "Fitted. Judge the constants by their 95% intervals.", ""});
         else
             out.push_back({VerdictLevel::Good,
-                           "Good fit: " + join_names(judged) + (judged.size() > 1 ? " are" : " is") +
-                               " determined to within 10%.",
+                           "Good fit: " + join_names(judged) +
+                               (judged.size() > 1 ? " have relative SDs within 10%." : " has a relative SD within 10%."),
                            ""});
     }
     return out;
@@ -346,6 +417,13 @@ ImVec4 verdict_colour(VerdictLevel level) {
     return palette().text;
 }
 
+// The next text goes on the last item's line, a little apart, if it fits
+// there and that item is a single line itself.
+void continue_line(const std::string& text) {
+    const bool single = ImGui::GetItemRectSize().y < ImGui::GetTextLineHeight() * 1.5f;
+    if (single) same_line_if_fits(ImGui::CalcTextSize(text.c_str()).x);
+}
+
 // A verdict line: a coloured dot, the headline in its colour and any advice
 // in plain text after it.
 void draw_verdict(const VerdictLine& v) {
@@ -358,7 +436,10 @@ void draw_verdict(const VerdictLine& v) {
     ImGui::PushStyleColor(ImGuiCol_Text, col);
     ImGui::TextWrapped("%s", v.headline.c_str());
     ImGui::PopStyleColor();
-    if (!v.advice.empty()) ImGui::TextWrapped("%s", v.advice.c_str());
+    if (!v.advice.empty()) {
+        continue_line(v.advice);
+        ImGui::TextWrapped("%s", v.advice.c_str());
+    }
     ImGui::Unindent(fs);
 }
 
@@ -370,9 +451,7 @@ void App::draw_right_panel(bool singlePanel) {
     // the results instead.)
     const bool stale = results_stale();
     if (stale) {
-        warning_text("The equation or fit settings have changed since this fit. Press Fit (F5) to update the "
-                     "results.",
-                     "");
+        warning_text("Settings have changed since this fit. Press Fit (F5) to update it.", "");
         ImGui::Spacing();
     }
     if (!ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_DrawSelectedOverline)) return;
@@ -381,14 +460,10 @@ void App::draw_right_panel(bool singlePanel) {
     auto requested = std::exchange(requestedTab_, std::nullopt);
     if (!requested && ImGui::IsWindowAppearing() && any_results()) requested = Tab::Results;
     if (singlePanel && (focusModel_ || focusTable_ || gotoSection_ || nextCell_)) requested = Tab::Data;
-    if (!singlePanel && requested == Tab::Data)
-        requested = showGettingStarted_ ? Tab::GettingStarted : Tab::Runs;
-    auto tab = [&](const char* label, Tab t, void (App::*fn)(), bool* open = nullptr) {
+    if (!singlePanel && requested == Tab::Data) requested = Tab::Runs;
+    auto tab = [&](const char* label, Tab t, void (App::*fn)()) {
         const ImGuiTabItemFlags f = requested == t ? ImGuiTabItemFlags_SetSelected : 0;
-        // Only the tab in front has its close button. On another, ImGui
-        // would hide the button but leave a gap for it after the label.
-        if (ImGui::GetCurrentTabBar()->SelectedTabId != ImGui::GetID(label)) open = nullptr;
-        if (ImGui::BeginTabItem(label, open, f)) {
+        if (ImGui::BeginTabItem(label, nullptr, f)) {
             const bool dim = stale && t == Tab::Results;
             if (dim) ImGui::PushStyleVar(ImGuiStyleVar_Alpha, kStaleAlpha);
             const bool page = tab_page();
@@ -401,105 +476,12 @@ void App::draw_right_panel(bool singlePanel) {
         }
     };
     if (singlePanel) tab("Data", Tab::Data, &App::draw_left_panel);
-    if (showGettingStarted_) {
-        tab(singlePanel ? "Start" : "Getting started", Tab::GettingStarted, &App::draw_getting_started,
-            &showGettingStarted_);
-        if (!showGettingStarted_) save_settings();  // closed: it stays closed
-    }
     tab("Runs", Tab::Runs, &App::draw_runs_tab);
     if (any_results()) {
         tab("Results", Tab::Results, &App::draw_results_tab);
         tab("Report", Tab::Report, &App::draw_report_tab);
     }
     ImGui::EndTabBar();
-}
-
-void App::draw_getting_started() {
-    const auto& def = kin::model_def(model_);
-    const std::string xName(def.xName), yName(def.yName);
-    const size_t n = kin::clean_data(table_points()).size();
-    const float fs = ImGui::GetFontSize();
-    const float wrapWidth = fs * 30.0f;
-
-    ImGui::Indent(fs * 0.5f);
-    ImGui::Dummy(ImVec2(0.0f, fs * 0.6f));
-
-    // A numbered step: the number in a circle (filled once done), a title,
-    // and a line under it when there is something to add.
-    auto step = [&](int number, const char* title, const std::string& body, bool done) {
-        const float r = fs * 0.65f;
-        const ImVec2 p = ImGui::GetCursorScreenPos();
-        const ImVec2 c(p.x + r, p.y + r);
-        ImDrawList* dl = ImGui::GetWindowDrawList();
-        const ImU32 accent = ImGui::GetColorU32(palette().accent);
-        char num[4];
-        std::snprintf(num, sizeof num, "%d", number);
-        push_text(TextStyle::Small);
-        const ImVec2 ts = ImGui::CalcTextSize(num);
-        if (done) {
-            dl->AddCircleFilled(c, r, accent);
-            dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), ImGui::GetColorU32(ImGuiCol_WindowBg), num);
-        } else {
-            dl->AddCircle(c, r, accent, 0, 1.5f);
-            dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), accent, num);
-        }
-        ImGui::PopFont();
-        ImGui::Dummy(ImVec2(r * 2.0f + fs * 0.5f, r * 2.0f));
-        ImGui::SameLine();
-        ImGui::BeginGroup();
-        // A title alone sits level with its circle.
-        if (body.empty()) ImGui::SetCursorPosY(ImGui::GetCursorPosY() + r - ImGui::GetTextLineHeight() * 0.5f);
-        push_text(TextStyle::Strong);
-        ImGui::TextUnformatted(title);
-        ImGui::PopFont();
-        if (!body.empty()) {
-            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + std::min(wrapWidth, ImGui::GetContentRegionAvail().x - fs));
-            ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
-            ImGui::TextUnformatted(body.c_str());
-            ImGui::PopStyleColor();
-            ImGui::PopTextWrapPos();
-        }
-        ImGui::EndGroup();
-        ImGui::Dummy(ImVec2(0.0f, fs * 0.4f));
-    };
-
-    step(1, "Enter your data",
-         n == 0 ? "Type or paste " + xName + " and " + yName + " values into the Data panel."
-                : std::to_string(n) + " point" + (n == 1 ? "" : "s") + ".",
-         n > 0);
-    step(2, "Choose the equation", "Currently " + std::string(equation_name(model_)) + ".", analysis_.has_value());
-    step(3, "Press Fit (F5)", "", analysis_.has_value());
-
-    // Ways to get data in, until there is some. They go onto the next line
-    // when the panel is narrow.
-    if (n == 0) {
-        ImGui::Dummy(ImVec2(0.0f, fs * 0.2f));
-        if (primary_button("Paste from clipboard")) paste_table_from_clipboard();
-        ImGui::SetItemTooltip("Paste two columns into one run or a spreadsheet with several runs");
-        same_line_if_fits(button_width("Import data..."));
-        if (push_button("Import data...")) show_open_dialog(FilePurpose::ImportData, default_dir());
-        item_tooltip(kImportDataTip);
-        same_line_if_fits(button_width("Try an example"));
-        if (push_button("Try an example")) open_example_named("michaelis-menten");
-        ImGui::SetItemTooltip("Ten Michaelis-Menten points. More under File > Open example.");
-    }
-
-    // Several runs, and the help, as two quiet lines of links.
-    ImGui::Dummy(ImVec2(0.0f, fs * 1.2f));
-    ImGui::TextDisabled("Several runs?");
-    same_line_if_fits(ImGui::CalcTextSize("Import a table of runs").x);
-    if (text_link("Import a table of runs")) show_open_dialog(FilePurpose::ImportData, default_dir());
-    item_tooltip("A table saved as CSV or text: the concentrations in the first column and a run in each further "
-                 "column (File > Import data, which also reads two columns into one run). Help > Runs and files "
-                 "has the formats. Runs can also be added by hand on the Runs tab.");
-    const char* example = "try an example";
-    same_line_if_fits(ImGui::CalcTextSize("or try an example").x);
-    ImGui::TextDisabled("or");
-    ImGui::SameLine();
-    if (text_link(example)) open_example_named("hill-runs");
-    ImGui::SetItemTooltip("Four runs of an allosteric enzyme, fitted with the Hill equation");
-    if (text_link("Help: Getting started (F1)")) open_help(HelpId::GettingStarted);
-    ImGui::Unindent(fs * 0.5f);
 }
 
 void App::draw_results_tab() {
@@ -593,7 +575,7 @@ void App::show_point(int point, bool graph) {
 
 void App::draw_results_summary(const kin::Analysis& a) {
     // The verdict first, then the numbers, with the Calculate box beside them
-    // when there is room, then how the fit went, all from the same left edge.
+    // when there is room, then the facts of the fit, all from the same left edge.
     // The groups are set apart by the same gap throughout.
     const float fs = ImGui::GetFontSize();
     const float vgap = fs * 0.6f;
@@ -601,6 +583,7 @@ void App::draw_results_summary(const kin::Analysis& a) {
         draw_verdict(v);
         if (v.point < 0) continue;
         ImGui::Indent(fs);
+        continue_line("Show data row");
         if (text_link("Show data row")) show_point(v.point, false);
         same_line_if_fits(ImGui::CalcTextSize("Mark on graph").x);
         if (text_link("Mark on graph")) show_point(v.point, true);
@@ -627,35 +610,51 @@ void App::draw_results_summary(const kin::Analysis& a) {
         focusCalcX_ = focusCalcY_ = false;  // Alt+X and Alt+Y have no box to go to
     }
     ImGui::Dummy(ImVec2(0.0f, vgap * 0.5f));
-    draw_result_notes(a);
+    draw_fit_facts(a);
+    if (detailsOpen_) draw_fit_details(a);
 }
 
-void App::draw_result_notes(const kin::Analysis& a) {
-    // The notes run on as one paragraph, except the warnings, and the tests of
-    // a straight line, which are results to look up: a line each.
-    std::string paragraph;
-    auto note = [&](const std::string& text, bool warn) {
-        if (warn) {
-            ImGui::PushStyleColor(ImGuiCol_Text, palette().warning);
-            ImGui::TextWrapped("%s", text.c_str());
-            ImGui::PopStyleColor();
-        } else if (a.linear) {
-            ImGui::TextWrapped("%s", text.c_str());
-        } else {
-            paragraph += (paragraph.empty() ? "" : "  ") + text;
-        }
-    };
-    // The runs fitted together: how many, at how many levels.
-    if (!a.z.empty()) {
-        // a.z is in order of level (core/analysis.cpp), so unique() leaves each level once.
-        std::vector<double> levels(a.z);
-        levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
-        const std::string z(kin::model_def(a.model()).zName);
-        note(std::string(joint_ ? "All the runs" : "The runs") + " fitted together: " + std::to_string(levels.size()) +
-                 " value" + (levels.size() == 1 ? "" : "s") + " of " + z + ", each run at its own.",
-             false);
+// A constant's text in the table of results.
+struct App::ParameterCells {
+    std::string name, value, sd, unit, pct, ci, tag;
+    std::string full;   // every digit, on a line or two
+    std::string about;  // how a derived quantity is worked out
+    double pctValue = NAN;
+    bool judged = true;  // a relative SD over 10% is a warning, as in the verdict
+    bool derived = false;
+};
+
+void App::draw_fit_facts(const kin::Analysis& a) {
+    const bool log = kin::model_def(a.model()).family == kin::Family::Arrhenius;  // log10(v) has no unit
+    ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetFontSize() * 1.5f, ImGui::GetStyle().ItemSpacing.y));
+    bool first = true;
+    for (const auto& f : fit_facts(a, log ? std::string() : yUnit_)) {
+        if (!std::exchange(first, false)) same_line_if_fits(ImGui::CalcTextSize(f.text.c_str()).x);
+        ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
+        ImGui::TextWrapped("%s", f.text.c_str());
+        ImGui::PopStyleColor();
+        if (!f.about.empty()) item_tooltip(f.about);
     }
-    for (const auto& line : plain_interpretation(a)) note(line.text, line.warn);
+    ImGui::PopStyleVar();
+}
+
+void App::draw_fit_details(const kin::Analysis& a) {
+    std::vector<Detail> rows;
+    rows.push_back({"Equation", plain_model_label(a.model(), a.request.params), ""});
+    const int df = a.linear ? a.linear->df : a.fit.dof;
+    if (!a.linear)
+        rows.push_back({"Fit", (a.fit.status == kin::FitStatus::Converged ? "converged after " : "stopped after ") +
+                                   count_text(static_cast<size_t>(a.fit.iterations), "iteration") + " (" +
+                                   (a.fit.method == kin::Method::GaussNewton ? "Gauss-Newton" : "Marquardt-Levenberg") + ")",
+                        ""});
+    rows.push_back({"Degrees of freedom", std::to_string(df) + " (" + count_text(static_cast<size_t>(a.fit.n), "point") +
+                                              " less " + count_text(static_cast<size_t>(a.fit.nFree), "constant") + ")",
+                    ""});
+    if (std::isfinite(a.aicc))
+        rows.push_back({"AICc", kin::fmt_g(a.aicc, 4),
+                        "For comparing equations fitted to the same data: lower is better, and under 2 apart is no "
+                        "real preference."});
+    for (auto& d : interpretation_details(a)) rows.push_back(std::move(d));
     // The notes the verdict above does not already cover (e.g. how a fixed
     // v0 was set); the report lists them all.
     for (const auto& n : a.notes) {
@@ -663,69 +662,31 @@ void App::draw_result_notes(const kin::Analysis& a) {
         // The reports' plain "1/Y^2" as "1/Y²" on screen.
         std::string text = n;
         for (size_t at; (at = text.find("^2")) != std::string::npos;) text.replace(at, 2, "\xC2\xB2");
-        note(text, false);
+        rows.push_back({"Note", std::move(text), ""});
     }
-    if (!paragraph.empty()) ImGui::TextWrapped("%s", paragraph.c_str());
-    {
-        const std::string sd = kin::fmt_g(a.fit.stdDev, 3);
-        const char* method = a.fit.method == kin::Method::GaussNewton ? "Gauss-Newton" : "Marquardt-Levenberg";
-        const int it = a.fit.iterations;
-        const std::string label = plain_model_label(a.model(), a.request.params);
-        const std::string unit = kin::model_def(a.model()).family == kin::Family::Arrhenius || yUnit_.empty()
-                                     ? std::string()
-                                     : " " + yUnit_;
-        char buf[384];
-        const char* weighted = a.weights.empty() ? "" : " (weighted)";
-        if (a.linear)
-            std::snprintf(buf, sizeof buf, "%s, %d points. Residual SD %s%s.", label.c_str(), a.fit.n, sd.c_str(),
-                          unit.c_str());
-        else
-            std::snprintf(buf, sizeof buf, "%s. %s %d iteration%s (%s), %d points. Residual SD%s %s%s.", label.c_str(),
-                          a.fit.status == kin::FitStatus::Converged ? "Converged after" : "Stopped after", it,
-                          it == 1 ? "" : "s", method, a.fit.n, weighted, sd.c_str(), unit.c_str());
-        // Goodness of fit, and AICc for comparing equations on the same data.
-        std::string text = buf;
-        if (std::isfinite(a.r2)) text += " R\xC2\xB2 " + kin::fmt_g(a.r2, 4);
-        if (std::isfinite(a.aicc)) text += std::string(std::isfinite(a.r2) ? "," : "") + " AICc " + kin::fmt_g(a.aicc, 4);
-        if (std::isfinite(a.r2) || std::isfinite(a.aicc)) text += ".";
-        std::snprintf(buf, sizeof buf, "%s", text.c_str());
-        ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
-        ImGui::TextWrapped("%s", buf);
-        ImGui::PopStyleColor();
-        const int df = a.linear ? a.linear->df : a.fit.dof;
-        const std::string meaning = a.weights.empty() ? "The residual SD is the typical distance from the fitted curve"
-                                                      : "The SD is based on residuals multiplied by the square root of each weight";
-        item_tooltip(meaning + " (" +
-                     kin::fmt_g(a.fit.stdDev) + "). " + std::to_string(a.fit.nFree) + " free parameter" +
-                     (a.fit.nFree == 1 ? "" : "s") + ", " + std::to_string(df) + " degrees of freedom.");
-    }
+    draw_details("##details", rows);
+
+    ImGui::Spacing();
+    group_label("Full precision");
+    rows.clear();
+    for (const auto& c : parameter_cells(a)) rows.push_back({c.name, c.full, c.about});
+    draw_details("##precision", rows);
 }
 
-void App::draw_parameter_values(const kin::Analysis& a) {
-    // The constants are the answer, so their names and values are in the strong
-    // type; the SD, the relative SD (how well the data determine it) and the
-    // 95% interval follow in the normal one. Lines between the rows hold it
-    // together as a table. Quantities derived from
-    // the constants (kcat, activation parameters) follow them.
+std::vector<App::ParameterCells> App::parameter_cells(const kin::Analysis& a) const {
     const auto& def = kin::model_def(a.model());
     // The equation's parameters, then rows of their own (Arrhenius's Ea in
     // kJ/mol, its unit in its name), then from `own` on the derived quantities.
     auto rows = a.parameter_rows();
     const size_t own = rows.size();
     for (auto& r : a.derived_quantities()) rows.push_back(std::move(r));
-    const float fs = ImGui::GetFontSize();
-
-    // Each row's text, to size the columns before drawing them.
-    struct Cells {
-        std::string value, sd, unit, pct, ci, tag, full;
-        double pctValue = NAN;
-        bool judged = true;  // a relative SD over 10% is a warning, as in the verdict
-    };
-    std::vector<Cells> cells(rows.size());
-    bool anyUnit = false, anyTag = false;
+    std::vector<ParameterCells> cells(rows.size());
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& r = rows[i];
         auto& c = cells[i];
+        c.name = r.name;
+        c.derived = r.derived;
+        if (r.derived) c.about = r.about.empty() ? "kcal/mol x 4.184" : r.about;
         const auto t = format_value_sd(r.value, r.fixed ? NAN : r.sd);
         c.value = t.value;
         if (!r.fixed) c.sd = t.sd.empty() ? "\xC2\xB1 n/a" : "\xC2\xB1 " + t.sd;
@@ -738,39 +699,58 @@ void App::draw_parameter_values(const kin::Analysis& a) {
         if (hasCi) c.ci = format_value_sd(r.lo, r.sd).value + " to " + format_value_sd(r.hi, r.sd).value;
         if (r.atBound) c.ci = r.derived ? "input at limit" : "at limit";
         c.tag = r.fixed ? "fixed" : r.derived ? "derived" : "";
-        c.full = r.name + " = " + (std::isfinite(r.value) ? number_text(r.value) : kin::fmt_g(r.value)) +
+        c.full = (std::isfinite(r.value) ? number_text(r.value) : kin::fmt_g(r.value)) +
                  (r.fixed ? std::string(" (fixed)") : " \xC2\xB1 " + (std::isfinite(r.sd) ? number_text(r.sd) : "n/a")) +
                  (c.unit.empty() ? "" : " " + c.unit) +
-                 (hasCi ? "\n95% interval: " + number_text(r.lo) + " to " + number_text(r.hi) : "") +
-                 (r.atBound ? "\nThe usual 95% interval is unreliable at a limit." : "") +
-                 (r.derived && !r.about.empty() ? "\nDerived: " + r.about : "");
+                 (hasCi ? "\n95% interval " + number_text(r.lo) + " to " + number_text(r.hi) : "") +
+                 (r.atBound ? "\nThe usual 95% interval is unreliable at a limit." : "");
+    }
+    return cells;
+}
+
+void App::draw_parameter_values(const kin::Analysis& a) {
+    // The constants are the answer, so their names and values are in the strong
+    // type; the SD, the relative SD (how well the data determine it) and the
+    // 95% interval follow in the normal one. Lines between the rows hold it
+    // together as a table. Quantities derived from
+    // the constants (kcat, activation parameters) follow them.
+    const auto cells = parameter_cells(a);
+    const float fs = ImGui::GetFontSize();
+    bool anyUnit = false, anyTag = false;
+    for (const auto& c : cells) {
         anyUnit = anyUnit || !c.unit.empty();
         anyTag = anyTag || !c.tag.empty();
     }
+    auto exact = [](const ParameterCells& c) {
+        item_tooltip(c.name + " = " + c.full + (c.derived ? "\nDerived: " + c.about : ""));
+    };
 
     // The columns' widths.
     const float pad = fs * 0.45f;
-    // The widest of a column's heading and its rows' text(i), with the cell padding.
+    // The widest of a column's heading and its rows' text(c), with the cell padding.
     auto widest = [&](auto text, const char* heading, bool strong = false) {
         float w = ImGui::CalcTextSize(heading).x;
         push_text(strong ? TextStyle::Strong : TextStyle::Body);
-        for (size_t i = 0; i < rows.size(); ++i) w = std::max(w, ImGui::CalcTextSize(text(i).c_str()).x);
+        for (const auto& c : cells) w = std::max(w, ImGui::CalcTextSize(text(c).c_str()).x);
         ImGui::PopFont();
         return w + 2.0f * pad;
     };
-    const float wName = widest([&](size_t i) { return rows[i].name; }, "", true);
-    const float wValue = widest([&](size_t i) { return cells[i].value; }, "Value", true);
-    const float wSd = widest([&](size_t i) { return cells[i].sd; }, "\xC2\xB1 SD");
-    const float wUnit = widest([&](size_t i) { return cells[i].unit; }, "");
-    const float wPct = widest([&](size_t i) { return cells[i].pct; }, "Relative SD");
-    const float wCi = widest([&](size_t i) { return cells[i].ci; }, "95% interval");
-    const float wTag = widest([&](size_t i) { return cells[i].tag; }, "");
-    // Under the table, as wide as it: the full precision, which is also
-    // available by keyboard and touch, and Copy results.
-    auto details = [&](float width) {
+    const float wName = widest([](const ParameterCells& c) { return c.name; }, "", true);
+    const float wValue = widest([](const ParameterCells& c) { return c.value; }, "Value", true);
+    const float wSd = widest([](const ParameterCells& c) { return c.sd; }, "\xC2\xB1 SD");
+    const float wUnit = widest([](const ParameterCells& c) { return c.unit; }, "");
+    const float wPct = widest([](const ParameterCells& c) { return c.pct; }, "Relative SD");
+    const float wCi = widest([](const ParameterCells& c) { return c.ci; }, "95% interval");
+    const float wTag = widest([](const ParameterCells& c) { return c.tag; }, "");
+    // Under the table, as wide as it: the fold of the details, which are
+    // drawn below the whole summary, and Copy results.
+    auto tools = [&](float width) {
         const float x = ImGui::GetCursorPosX();
         ImGui::AlignTextToFramePadding();
-        const bool open = fold_node("Full precision");
+        detailsOpen_ = fold_node("Details");
+        if (detailsOpen_) ImGui::TreePop();
+        if (!detailsOpen_)
+            ImGui::SetItemTooltip("Every digit of the constants, how the fit went, its tests and the data's range");
         ImGui::SameLine();
         ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), x + width - button_width("Copy results")));
         ImGui::BeginDisabled(results_stale() || a.fit.status != kin::FitStatus::Converged);
@@ -778,26 +758,22 @@ void App::draw_parameter_values(const kin::Analysis& a) {
         ImGui::SetItemTooltip("Copy full-precision estimates, 95%% intervals, bounds, weighting and fitted points "
                               "to a spreadsheet.");
         ImGui::EndDisabled();
-        if (!open) return;
-        ImGui::PushTextWrapPos(x + width);
-        for (const auto& c : cells) ImGui::TextWrapped("%s", c.full.c_str());
-        ImGui::PopTextWrapPos();
-        ImGui::TreePop();
     };
     const float width = wName + wValue + wSd + wPct + wCi + (anyTag ? wTag : 0) + (anyUnit ? wUnit : 0);
     if (width > ImGui::GetContentRegionAvail().x) {
-        for (size_t i = 0; i < rows.size(); ++i) {
-            const auto& c = cells[i];
-            if (i) ImGui::Separator();
+        bool first = true;
+        for (const auto& c : cells) {
+            if (!std::exchange(first, false)) ImGui::Separator();
             push_text(TextStyle::Strong);
-            ImGui::TextWrapped("%s  %s %s %s", rows[i].name.c_str(), c.value.c_str(), c.sd.c_str(), c.unit.c_str());
+            ImGui::TextWrapped("%s  %s %s %s", c.name.c_str(), c.value.c_str(), c.sd.c_str(), c.unit.c_str());
             ImGui::PopFont();
+            exact(c);
             std::string info = c.tag;
             if (!c.ci.empty()) info += (info.empty() ? "" : "    ") + std::string("95% interval  ") + c.ci;
             if (!c.pct.empty()) info += (info.empty() ? "" : "    ") + std::string("Relative SD  ") + c.pct;
             if (!info.empty()) ImGui::TextWrapped("%s", info.c_str());
         }
-        details(ImGui::GetContentRegionAvail().x);
+        tools(ImGui::GetContentRegionAvail().x);
         return;
     }
 
@@ -846,22 +822,20 @@ void App::draw_parameter_values(const kin::Analysis& a) {
     ImGui::SetItemTooltip("The range that holds the true value with 95%% confidence, if the equation suits the "
                           "data. Uses Student's t distribution for the degrees of freedom of the fit.");
 
-    for (size_t i = 0; i < rows.size(); ++i) {
-        const auto& r = rows[i];
-        const auto& c = cells[i];
+    for (const auto& c : cells) {
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         push_text(TextStyle::Strong);
-        ImGui::TextUnformatted(r.name.c_str());
+        ImGui::TextUnformatted(c.name.c_str());
         ImGui::TableNextColumn();
         right_aligned(c.value.c_str(), wValue);
         ImGui::TextUnformatted(c.value.c_str());
         ImGui::PopFont();
-        ImGui::SetItemTooltip("%s", c.full.c_str());
+        exact(c);
         ImGui::TableNextColumn();
         if (!c.sd.empty()) {
             ImGui::TextUnformatted(c.sd.c_str());
-            ImGui::SetItemTooltip("%s", c.full.c_str());
+            exact(c);
         }
         if (anyUnit) {
             ImGui::TableNextColumn();
@@ -876,30 +850,30 @@ void App::draw_parameter_values(const kin::Analysis& a) {
         ImGui::TableNextColumn();
         if (!c.ci.empty()) {
             ImGui::TextUnformatted(c.ci.c_str());
-            ImGui::SetItemTooltip("%s", c.full.c_str());
+            exact(c);
         }
         if (anyTag) {
             ImGui::TableNextColumn();
             if (!c.tag.empty()) ImGui::TextDisabled("%s", c.tag.c_str());
-            if (r.derived) ImGui::SetItemTooltip("%s", r.about.empty() ? "kcal/mol x 4.184" : r.about.c_str());
+            if (c.derived) item_tooltip(c.about);
         }
     }
     ImGui::EndTable();
     ImGui::PopStyleVar();
-    details(ImGui::GetItemRectSize().x);
+    tools(ImGui::GetItemRectSize().x);
 }
 
 void App::draw_residuals_section(const kin::Analysis& a) {
     const auto& def = kin::model_def(a.model());
     const auto& rt = a.residualTests;
     const bool pattern = (rt.runsTestable && !rt.runsRandom) || !rt.signsRandom;
-    // Leave room for the help link when the full outcome will not fit.
-    const char* outcome = rt.positives + rt.negatives == 0 ? "all residuals are zero" :
-                          pattern ? "the residuals show a pattern" :
-                          rt.runsTestable ? "the signs look random" : "the signs are balanced";
-    std::string label = std::string("Residuals and randomness tests: ") + outcome;
+    // (The tests find patterns; they cannot show that there is none.)
+    const char* outcome = rt.positives + rt.negatives == 0 ? "no signs to test" :
+                          pattern ? "they show a pattern" :
+                          rt.runsTestable ? "no pattern found" : "no imbalance found";
+    std::string label = std::string("Residuals: ") + outcome;
     if (ImGui::CalcTextSize(label.c_str()).x + 4 * ImGui::GetFontSize() > ImGui::GetContentRegionAvail().x)
-        label = pattern ? "Residuals show a pattern" : "Residual tests";
+        label = "Residuals";
     label += "###residuals";
     if (openResiduals_) ImGui::SetNextItemOpen(true);
     if (pattern) ImGui::PushStyleColor(ImGuiCol_Text, palette().warning);
@@ -913,31 +887,28 @@ void App::draw_residuals_section(const kin::Analysis& a) {
     if (!open) return;
 
     // The two randomness tests, in plain words (the report keeps v3.51's).
-    const std::string order = a.z.empty() ? std::string(def.xName)
-                                          : std::string(def.zName) + ", then " + std::string(def.xName);
-    ImGui::PushTextWrapPos();
-    ImGui::Text("Signs of the residuals, in order of %s:  %s", order.c_str(), rt.sequence.c_str());
-    item_tooltip("One sign per distinct " + std::string(def.xName) + " (replicates are averaged). A good fit scatters "
-                 "the points on both sides of the curve with no pattern.");
-    const std::string another = " Another equation may fit better.";
+    const std::string x(def.xName);
+    std::vector<Detail> rows;
+    rows.push_back({"Signs", rt.sequence,
+                    "In order of " + (a.z.empty() ? x : std::string(def.zName) + ", then " + x) +
+                        ". One for the mean residual at each " + (a.z.empty() ? x : std::string(def.zName) + " and " + x) +
+                        ". A good fit scatters the points on both sides of the curve with no pattern."});
     if (!rt.runsTestable)
-        ImGui::TextDisabled("Runs test needs at least 8 non-zero residuals with both signs.");
-    else if (rt.runsRandom)
-        ImGui::Text("Runs test: the signs look random (%d runs, %s).", rt.runs, p_text(rt.runsP).c_str());
+        rows.push_back({"Runs test", "needs 8 or more signs, of both kinds", ""});
     else
-        warning_text(("Runs test: the signs follow a pattern (" + std::to_string(rt.runs) + " runs, " +
-                      p_text(rt.runsP) + ")." + another).c_str(), "");
-    item_tooltip("Too few runs of the same sign mean the curve misses the data systematically.");
+        rows.push_back({"Runs test", std::string(rt.runsRandom ? "no significant clustering" : "the signs cluster") + ", " +
+                                         p_text(rt.runsP) + " (" + count_text(static_cast<size_t>(rt.runs), "run") + ")",
+                        "Whether the signs come in fewer runs than chance allows. If so, the curve misses the data "
+                        "systematically, and another equation may fit better.",
+                        !rt.runsRandom});
     if (rt.positives + rt.negatives == 0)
-        ImGui::TextDisabled("The sign test needs non-zero residuals.");
-    else if (rt.signsRandom)
-        ImGui::Text("Sign test: + and \xE2\x88\x92 residuals are balanced (%d +, %d \xE2\x88\x92, %s).", rt.positives,
-                    rt.negatives, p_text(rt.signP).c_str());
+        rows.push_back({"Sign test", "needs a mean residual that is not zero", ""});
     else
-        warning_text(("Sign test: more " + std::string(rt.positives > rt.negatives ? "+ than \xE2\x88\x92" : "\xE2\x88\x92 than +") +
-                      " residuals than chance allows (" + std::to_string(rt.positives) + " +, " +
-                      std::to_string(rt.negatives) + " \xE2\x88\x92, " + p_text(rt.signP) + ")." + another).c_str(),
-                     "");
+        rows.push_back({"Sign test", std::string(rt.signsRandom ? "no significant imbalance" :
+                                                 rt.positives > rt.negatives ? "too many +" : "too many \xE2\x88\x92") +
+                                         ", " + p_text(rt.signP) + " (" + std::to_string(rt.positives) + " +, " +
+                                         std::to_string(rt.negatives) + " \xE2\x88\x92)",
+                        "Whether more of the signs are of one kind than chance allows", !rt.signsRandom});
 
     // Points far from the curve (the residual values themselves are in the
     // graph's tooltips and in Copy results).
@@ -948,20 +919,20 @@ void App::draw_residuals_section(const kin::Analysis& a) {
             far += (far.empty() ? "" : ", ") + std::to_string(i + 1);
             ++nFar;
         }
-    const std::string twoSd = kin::fmt_g(2.0 * a.fit.stdDev);
     const bool weighted = !a.weights.empty();
-    if (weighted)
-        ImGui::TextWrapped("The graph shows raw residuals. Flags use each residual multiplied by the square root of its weight.");
-    const std::string threshold = std::string("2 ") + (weighted ? "weighted " : "") + "residual SDs (" + twoSd + ")";
+    const std::string twoSd = std::string(weighted ? "2 weighted SDs (" : "2 SDs (") + kin::fmt_g(2.0 * a.fit.stdDev, 4) + ")";
     if (!(a.fit.stdDev > 0.0) || !std::isfinite(a.fit.stdDev))
-        ImGui::TextUnformatted("No points flagged. A positive, finite residual SD is needed.");
-    else if (nFar == 0)
-        ImGui::Text("No point reaches %s from zero.", threshold.c_str());
+        rows.push_back({"Far points", "none flagged: that needs a positive, finite residual SD", ""});
     else
-        warning_text(((nFar == 1 ? "Point " : "Points ") + far + (nFar == 1 ? " is" : " are") + " at least " +
-                      threshold + " from zero. Check " + (nFar == 1 ? "it" : "them") + " for mistakes.").c_str(),
-                     "Shown in amber in the strip of residuals under the graph.");
-    ImGui::PopTextWrapPos();
+        rows.push_back({"Far points", nFar == 0 ? "none reach " + twoSd
+                                                : (nFar == 1 ? "point " : "points ") + far + ", at least " + twoSd +
+                                                      ": check " + (nFar == 1 ? "it" : "them") + " for mistakes",
+                        std::string("Shown in amber in the strip of residuals under the graph.") +
+                            (weighted ? " The graph shows raw residuals; flags use each multiplied by the square root of "
+                                        "its weight."
+                                      : ""),
+                        nFar > 0});
+    draw_details("##residualtests", rows);
     ImGui::Spacing();
 }
 
@@ -976,6 +947,7 @@ void App::use_compared(size_t index) {
     if (!analysis_ || stale_ || !comparison_ || index >= comparison_->rows.size()) return;
     auto& row = comparison_->rows[index];
     if (!row.analysis || row.model == model_) return;
+    compareOpen_ = true;  // it was in use: the best fit now being shown is no reason to fold it
     kin::AnalysisOutcome outcome;
     outcome.analysis = std::move(row.analysis);
     const auto& request = outcome.analysis->request;
@@ -995,22 +967,32 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
     using Ranking = kin::EquationComparison::Ranking;
     const auto ranking = cmp.ranking();
     const auto& best = cmp.rows.front();
-    const bool other = ranking == Ranking::Clear && best.model != a.model();
-    ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-    const bool open = fold_header("Compare equations###compare");
+    // Another equation is clearly better than the one shown.
+    const bool other = ranking != Ranking::Insufficient &&
+                       std::none_of(cmp.rows.begin(), cmp.rows.end(),
+                                    [&](const auto& r) { return r.model == a.model() && r.deltaAicc < 2.0; });
+    // The heading gives the outcome, so the section stays folded unless there
+    // is something to do about it, or the user opens it.
+    const std::string outcome = ranking == Ranking::Insufficient ? "not ranked"
+                                : ranking == Ranking::Unclear    ? "no clear preference"
+                                                                 : std::string(equation_name(best.model)) + " fits best";
+    std::string label = "Compare equations: " + outcome;
+    const bool said = ImGui::CalcTextSize(label.c_str()).x + 4 * ImGui::GetFontSize() <= ImGui::GetContentRegionAvail().x;
+    if (!said) label = "Compare equations";
+    ImGui::SetNextItemOpen(compareOpen_.value_or(other));
+    if (other) ImGui::PushStyleColor(ImGuiCol_Text, palette().warning);
+    const bool open = fold_header((label + "###compare").c_str());
+    if (other) ImGui::PopStyleColor();
+    if (ImGui::IsItemToggledOpen()) compareOpen_ = open;
     help_link(HelpId::Equation);
     if (!open) return std::nullopt;
 
-    if (other) ImGui::PushStyleColor(ImGuiCol_Text, palette().warning);
-    if (ranking == Ranking::Insufficient) ImGui::TextWrapped("AICc comparison unavailable");
-    else if (ranking == Ranking::Unclear) ImGui::TextWrapped("No clear preference");
-    else ImGui::TextWrapped("%s fits best", equation_name(best.model));
-    if (other) ImGui::PopStyleColor();
+    if (!said) ImGui::TextWrapped("%s", (static_cast<char>(std::toupper(outcome.front())) + outcome.substr(1) + ".").c_str());
     if (ranking == Ranking::Unclear)
-        warning_text(("These data cannot tell " + std::string(equation_name(best.model)) + " from " +
-                      equation_name(cmp.rows[1].model) + " (AICc within 2).")
-                         .c_str(),
-                     "More points, a wider range of concentrations, or replicates, would help.");
+        ImGui::TextWrapped("The data cannot tell %s from %s. Add points, replicates or a wider range.",
+                           equation_name(best.model), equation_name(cmp.rows[1].model));
+    else if (ranking == Ranking::Insufficient)
+        ImGui::TextWrapped("Ranking needs two converged fits, each with at least three more points than constants.");
 
     // What each equation's row says in either layout below.
     std::optional<size_t> choice;
@@ -1043,17 +1025,21 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
         else if (r.analysis->fit.sse == 0.0) ImGui::TextWrapped("Exact fit. AICc comparison unavailable.");
         else if (!r.rankable()) ImGui::TextWrapped("Too few points for AICc");
     };
-    auto f_outcome = [](const kin::EquationComparison::FTest& t) {
-        return std::string(equation_name(t.against)) + (t.p < 0.05 ? " fits better" : " fits no better");
-    };
-    auto f_text = [](const kin::EquationComparison::FTest& t) {
-        return "F = " + kin::fmt_g(t.f, 4) + " (" + std::to_string(t.dfn) + " and " + std::to_string(t.dfd) + " df), " +
-               p_text(t.p) + (t.edge ? " *" : "");
+    // A test of an equation against a more general one: the outcome, with its
+    // numbers in the tooltip. Where the equation is a limit of the general one
+    // the true P is smaller, so it is given as a bound.
+    auto f_test = [](const kin::EquationComparison::Row& r, const kin::EquationComparison::FTest& t) {
+        const std::string against = equation_name(t.against);
+        ImGui::TextWrapped("%s: %s %s", p_text(t.p, t.edge).c_str(), against.c_str(),
+                           t.p < 0.05 ? "fits better" : "not significantly better");
+        item_tooltip("F = " + kin::fmt_g(t.f, 4) + " (" + std::to_string(t.dfn) + " and " + std::to_string(t.dfd) +
+                     " df) for the extra constant" + (t.dfn == 1 ? "" : "s") + " of " + against + "." +
+                     (t.edge ? " " + std::string(equation_name(r.model)) + " is its limit with a constant at zero or "
+                               "infinity, where the test is conservative: P is at most this." : ""));
     };
 
     const float fs = ImGui::GetFontSize();
     const float width = ImGui::GetContentRegionAvail().x;
-    bool edge = false;  // a test at the edge of the general equation's range
     ImGui::Spacing();
     if (width >= fs * 40.0f) {
         // A row each. The last two of the numbers only when there is room.
@@ -1070,7 +1056,12 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
             }
             ImGui::TableSetupColumn("F test", ImGuiTableColumnFlags_WidthStretch);
             ImGui::TableSetupColumn("##use", ImGuiTableColumnFlags_WidthFixed, useW);
-            table_headings(true);
+            constexpr const char* kFTest = "Whether an equation with more constants fits significantly better than this one";
+            constexpr const char* kAicc = "AICc above the best equation's. Lower is better; under 2 is no clear preference. "
+                                          "Only converged fits are ranked.";
+            constexpr const char* kWeight = "Akaike weight: the relative support for each equation, 1 in all";
+            if (roomy) table_headings(true, {"", kAicc, kWeight, "", "The number fitted", kFTest, ""});
+            else table_headings(true, {"", kAicc, kWeight, kFTest, ""});
             auto cell = [](const std::string& text) {
                 ImGui::TableNextColumn();
                 ImGui::AlignTextToFramePadding();
@@ -1084,7 +1075,6 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
                 name(r);
                 cell(std::isfinite(r.deltaAicc) ? kin::fmt_g(r.deltaAicc, 3) : "");
                 cell(std::isfinite(r.akaikeWeight) ? kin::fmt_g(r.akaikeWeight, 3) : "");
-                if (std::isfinite(r.akaikeWeight)) ImGui::SetItemTooltip("Akaike weight");
                 if (roomy) {
                     cell(r.analysis ? kin::fmt_g(r.analysis->fit.stdDev, 3) : "");
                     cell(r.analysis ? std::to_string(r.analysis->fit.nFree) : "");
@@ -1093,18 +1083,7 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
                 ImGui::AlignTextToFramePadding();
                 ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, std::round(fs * 0.1f)));
                 problem(r);
-                for (const auto& t : r.tests) {
-                    // On one line if it fits, else the numbers under the outcome.
-                    const std::string outcome = f_outcome(t), numbers = f_text(t);
-                    const std::string line = outcome + ": " + numbers;
-                    if (ImGui::CalcTextSize(line.c_str()).x <= ImGui::GetContentRegionAvail().x) {
-                        ImGui::TextUnformatted(line.c_str());
-                    } else {
-                        ImGui::TextWrapped("%s", outcome.c_str());
-                        ImGui::TextWrapped("%s", numbers.c_str());
-                    }
-                    edge |= t.edge;
-                }
+                for (const auto& t : r.tests) f_test(r, t);
                 ImGui::PopStyleVar();
                 ImGui::TableNextColumn();
                 use(i);
@@ -1123,38 +1102,25 @@ std::optional<size_t> App::draw_comparison_section(const kin::Analysis& a) {
             ImGui::PopID();
             problem(r);
             if (!r.analysis) continue;
-            std::string stats = std::to_string(r.analysis->fit.nFree) + " constants, residual SD " +
-                                kin::fmt_g(r.analysis->fit.stdDev, 3);
-            if (std::isfinite(r.deltaAicc)) stats += ", \xCE\x94" "AICc " + kin::fmt_g(r.deltaAicc, 3);
-            if (std::isfinite(r.akaikeWeight)) stats += ", Akaike weight " + kin::fmt_g(r.akaikeWeight, 3);
+            std::string stats;
+            if (std::isfinite(r.deltaAicc)) stats += "\xCE\x94" "AICc " + kin::fmt_g(r.deltaAicc, 3) + ", ";
+            if (std::isfinite(r.akaikeWeight)) stats += "weight " + kin::fmt_g(r.akaikeWeight, 3) + ", ";
+            stats += std::to_string(r.analysis->fit.nFree) + " constants, residual SD " +
+                     kin::fmt_g(r.analysis->fit.stdDev, 3);
             ImGui::TextWrapped("%s", stats.c_str());
-            for (const auto& t : r.tests) {
-                ImGui::TextWrapped("%s: %s", f_outcome(t).c_str(), f_text(t).c_str());
-                edge |= t.edge;
-            }
+            for (const auto& t : r.tests) f_test(r, t);
         }
     }
 
-    // How to read it.
-    ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
-    if (edge) ImGui::TextWrapped("* The P value is conservative at a limit.");
-    if (ranking == Ranking::Insufficient)
-        ImGui::TextWrapped("Ranking needs two converged fits with a finite AICc. Each needs at least three "
-                           "more points than free constants.");
-    else
-        ImGui::TextWrapped("Only converged fits with an AICc are ranked. Lower is better. A difference under 2 "
-                           "gives no clear preference. The F test compares a general equation with a special case.");
-    ImGui::PopStyleColor();
     ImGui::Spacing();
     return choice;
 }
 
 void App::draw_history_section(const kin::Analysis& a) {
-    if (a.linear || !fold_header("Initial estimates and iteration history")) return;
+    if (a.linear || !fold_header("Iteration history")) return;
     const auto& def = kin::model_def(a.model());
     const int np = static_cast<int>(def.params.size());
-    ImGui::Text("Initial estimates (%s):", a.request.guess == kin::GuessMode::Automatic ? "automatic" : "manual");
+    ImGui::Text("Start (%s):", a.request.guess == kin::GuessMode::Automatic ? "automatic" : "manual");
     for (int j = 0; j < np; ++j) {
         ImGui::SameLine();
         ImGui::Text("%s = %s", std::string(def.params[static_cast<size_t>(j)].name).c_str(),

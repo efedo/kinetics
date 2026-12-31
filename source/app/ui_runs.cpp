@@ -325,6 +325,10 @@ void App::draw_runs_tab() {
         ImGui::TextWrapped("Estimates \xC2\xB1 SD. A value alone means it was fixed or its SD could not be estimated.");
         ImGui::PopStyleColor();
         if (!table.note.empty()) ImGui::TextWrapped("%s", table.note.c_str());
+    } else if (!have_data()) {
+        ImGui::TextDisabled("No data yet.");
+        ImGui::SameLine();
+        if (text_link("Getting started")) openStart_ = true;
     }
 
     // Changes to the list, after it is drawn.

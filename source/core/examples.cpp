@@ -26,9 +26,12 @@ const std::vector<Example>& table() {
                   "45 and 2.5 per second. A saved analysis.",
          .file = "substrate/mutants.kinetics", .kind = K::Analysis},
         {.name = "puromycin", .alias = "", .group = kSubstrate, .title = "Puromycin, treated and untreated (measured)",
-         .about = "Two runs of duplicates: Treloar 1974, the standard example of Bates & Watts (1988). Their fits: "
-                  "Km 0.0641 and 0.0477 ppm, Vmax 212.7 and 160.3.",
-         .file = "substrate/puromycin.csv", .kind = K::Runs, .xUnit = "ppm", .yUnit = "counts/min²"},
+         .about = "Two runs of duplicates, the standard example of Bates & Watts. Their fits: Km 0.0641 and "
+                  "0.0477 ppm, Vmax 212.7 and 160.3.",
+         .file = "substrate/puromycin.csv", .kind = K::Runs, .xUnit = "ppm", .yUnit = "counts/min²",
+         .citation = "Treloar MA (1974) Effects of puromycin on galactosyltransferase of Golgi membranes. MSc thesis, "
+                     "University of Toronto. As printed in Bates DM, Watts DG (1988) Nonlinear Regression Analysis "
+                     "and Its Applications, Wiley, appendix A1.3. https://doi.org/10.1002/9780470316757"},
         {.name = "weights", .alias = "", .group = kSubstrate, .title = "Replicates with weights",
          .about = "Four replicates at each [S], whose errors grow with v, fitted with weights 1/Y² (Fitting "
                   "options). Simulated: Km 8, Vmax 50, errors of 8%.",
@@ -124,9 +127,13 @@ const std::vector<Example>& table() {
          .file = "ph_temperature/arrhenius.csv", .model = M::Arrhenius, .truth = M::Arrhenius, .constants = {9, 12},
          .enzyme = 0.01},
         {.name = "gapdh", .alias = "", .group = kPh, .title = "Arrhenius: ground squirrel GAPDH (measured)",
-         .about = "Five muscle preparations from animals in torpor: Bell, Smith & Storey 2014, PeerJ 2:e634. The "
-                  "paper's Ea is 54 ± 2 kJ/mol; these five average 54.0.",
-         .file = "ph_temperature/gapdh_arrhenius.csv", .kind = K::Runs, .model = M::Arrhenius, .truth = M::Arrhenius},
+         .about = "Five muscle preparations from animals in torpor. The paper's Ea is 54 ± 2 kJ/mol; these five "
+                  "average 54.0.",
+         .file = "ph_temperature/gapdh_arrhenius.csv", .kind = K::Runs, .model = M::Arrhenius, .truth = M::Arrhenius,
+         .citation = "Bell RAV, Smith JC, Storey KB (2014) Purification and properties of glyceraldehyde-3-phosphate "
+                     "dehydrogenase from the skeletal muscle of the hibernating ground squirrel, Ictidomys "
+                     "tridecemlineatus. PeerJ 2:e634, Data S1 (CC BY), as log10 of the rates. "
+                     "https://doi.org/10.7717/peerj.634"},
 
         // ---- time courses --------------------------------------------------------------------------
         {.name = "inactivation", .alias = "", .group = kTime, .title = "Time-dependent inactivation",
@@ -148,7 +155,9 @@ const std::vector<Example>& table() {
         {.name = "norris", .alias = "", .group = kLines, .title = "Linear regression: NIST Norris (measured)",
          .about = "Calibration of ozone monitors, a NIST reference dataset. Certified: intercept -0.262323, slope "
                   "1.002117.",
-         .file = "straight_lines/norris.csv", .model = M::Linear, .truth = M::Linear},
+         .file = "straight_lines/norris.csv", .model = M::Linear, .truth = M::Linear,
+         .citation = "Norris J, Calibration of Ozone Monitors. NIST Statistical Reference Datasets, Norris. "
+                     "https://www.itl.nist.gov/div898/strd/lls/data/Norris.shtml"},
 
         // ---- fits that need a second look --------------------------------------------------------------------
         {.name = "low-substrate", .alias = "", .group = kSecond, .title = "Every [S] below Km",

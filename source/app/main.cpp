@@ -305,7 +305,7 @@ app::Fonts load_fonts() {
 
 // "graph" and "residuals" are parts of the Results tab (App::show_window).
 std::optional<app::Tab> tab_from_name(const std::string& n) {
-    if (n == "start") return app::Tab::GettingStarted;
+
     if (n == "results") return app::Tab::Results;
     if (n == "standard") return app::Tab::Results;  // the Calculate box
     if (n == "runs") return app::Tab::Runs;
@@ -683,7 +683,7 @@ int main(int argc, char** argv) {
     }
     if (o.plot >= 1 && o.plot <= 10) c.app.set_plot_type(static_cast<kin::PlotType>(o.plot));
     if (auto t = tab_from_name(o.tab)) c.app.select_tab(*t);
-    else if (o.tab == "graph" || o.tab == "residuals") c.app.show_window(o.tab);
+    else if (o.tab == "start" || o.tab == "graph" || o.tab == "residuals") c.app.show_window(o.tab);
     if (!o.show.empty()) c.app.show_window(o.show);
     if (auto st = app::style_from_name(o.style)) app::set_style(*st);
     if (auto t = app::theme_from_name(o.theme)) app::set_theme(*t);

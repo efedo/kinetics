@@ -12,6 +12,8 @@
 
 #include <imgui.h>
 
+#include <initializer_list>
+
 namespace app {
 
 bool push_button(const char* label, const ImVec2& size = ImVec2(0.0f, 0.0f));
@@ -48,7 +50,8 @@ void bullet();
 
 // The headings of a table's columns, which Tab passes by: they do nothing.
 // On a bar, or for a `plain` table, which has none, dim.
-void table_headings(bool plain = false);
+// `tips`, if any, has a tooltip for each column ("" for none).
+void table_headings(bool plain = false, std::initializer_list<const char*> tips = {});
 
 // CollapsingHeader and TreeNode (which needs TreePop when open).
 bool fold_header(const char* label);

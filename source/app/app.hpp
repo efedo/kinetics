@@ -43,10 +43,9 @@ class Session;
 
 namespace app {
 
-// The right panel's tabs. Getting started can be closed (View > Getting
-// started brings it back); Results and Report appear once there are results
+// The right panel's tabs. Results and Report appear once there are results
 // (the Results tab holds the parameters, the graph and the residuals).
-enum class Tab { Data, GettingStarted, Runs, Results, Report };
+enum class Tab { Data, Runs, Results, Report };
 
 struct VerdictLine;
 
@@ -131,11 +130,11 @@ public:
         report_.exclusiveCreate = report_.newFile || static_cast<bool>(ec);
         report_.nextNumber = report_.options.startNumber;
     }
-    // help | about | report-options | fit-options | graph | residuals
+    // start | help | about | report-options | fit-options | graph | residuals
     void show_window(const std::string& name);
     void select_tab(Tab t) {
-        if (t == Tab::GettingStarted) showGettingStarted_ = true;
         requestedTab_ = t;
+        viewAsked_ = true;
     }
     // The Calculate box: a value typed into its X field (isX) or its Y field;
     // the other field shows the value read off the fitted curve.
@@ -216,6 +215,10 @@ private:
     void set_table(const std::vector<kin::Point>& pts);
     // Edit > Sort data: by X, then Y, retaining the original text.
     void sort_table();
+    // The publication run k's data are from; empty when there is none, or its
+    // complete pairs or level are no longer those that came from it.
+    std::string citation(int k) const;
+    void cite(int k, std::string citation);  // the run's data, as they are, are from there
 
     // ---- runs -------------------------------------------------------------
     // The run shown, runs_[current_], is worked on in rows_, analysis_,
@@ -387,16 +390,19 @@ private:
     void draw_fit_section();
     void draw_fit_settings();
     void draw_data_table();
+    void draw_citation();  // a link to the publication the run's data are from
 
     // ---- UI: right panel (ui_results.cpp, ui_plot.cpp, ui_runs.cpp) ------
     void draw_right_panel(bool singlePanel = false);
-    void draw_getting_started();
     void draw_results_tab();
     std::optional<std::pair<int, int>> point_source(int point) const;  // zero-based run and grid row
     std::vector<VerdictLine> current_verdict() const;
     void show_point(int point, bool graph);
     void draw_results_summary(const kin::Analysis& a);
-    void draw_result_notes(const kin::Analysis& a);
+    void draw_fit_facts(const kin::Analysis& a);    // R², the residual SD and so on, in a line
+    void draw_fit_details(const kin::Analysis& a);  // the rest, while Details is open
+    struct ParameterCells;
+    std::vector<ParameterCells> parameter_cells(const kin::Analysis& a) const;
     void draw_parameter_values(const kin::Analysis& a);
     void draw_residuals_section(const kin::Analysis& a);
     // The rival equations fitted to the same data (the kinds of inhibition,
@@ -426,6 +432,8 @@ private:
 
     // ---- UI: dialogs (ui_dialogs.cpp) -----------------------------------
     void draw_dialogs();
+    void draw_start_overlay();
+    void close_start_for_shortcut();
     void draw_report_options_dialog();
     // The report options, on the Report tab and in the dialog.
     void draw_report_options_form();
@@ -490,7 +498,7 @@ private:
         std::vector<DataRow> rows;
         bool fitted;
         std::optional<int> sourceNumber;
-        std::string fitError;
+        std::string fitError, citation;
     };
     AnalysisSettings savedSettings_{};
     std::vector<SavedRun> savedRuns_;
@@ -545,6 +553,8 @@ private:
     bool runsScroll_ = false;  // the Runs tab's list is wider than the tab (last frame)
     float resultsFooterHeight_ = 0.0f;  // Residuals and history headers, below the plot (last frame)
     bool scrollToPlot_ = false;
+    bool detailsOpen_ = false;         // Results: the constants' Details are unfolded
+    std::optional<bool> compareOpen_;  // Compare equations, once folded, unfolded or used in this analysis
     bool openResiduals_ = false;
     int residualScrollFrames_ = 0;  // scroll to the opened residuals once the layout has settled
 
@@ -562,8 +572,13 @@ private:
     int hoverNext_ = -1;
 
     std::optional<Tab> requestedTab_;
-    // The Getting started tab, until it is closed (kept in the settings).
-    bool showGettingStarted_ = true;
+    // Getting started, over the window: shown when the program starts with no
+    // data, unless switched off (kept in the settings).
+    bool startAtLaunch_ = true;
+    bool openStart_ = false;
+    bool startOpen_ = false;     // it is on screen (last frame)
+    bool startOnEmpty_ = false;  // it opened with no data, so data arriving closes it
+    bool viewAsked_ = false;     // a tab or window was asked for by name: it is not opened over that
     // The table, data source and results before a change that can be undone.
     // Rows are kept without the blank rows at the end.
     struct TableSnapshot {

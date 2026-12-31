@@ -6,6 +6,7 @@ from io import StringIO
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
+import re
 from threading import Thread
 import unittest
 
@@ -20,7 +21,8 @@ DATA_TAB = (33, 48)
 NEXT_RUN = (206, 114)
 PASTE_ICON = (270, 114)
 CELL_X1, CELL_Y1, CELL_Y2 = (105, 195), (230, 195), (230, 220)
-FIRST_USE = (313, 234)  # of the competitive example, scrolled to the bottom
+FIRST_USE = (313, 401)  # of the competitive example, scrolled to the bottom
+TRY_EXAMPLE, SHOW_AT_STARTUP = (89, 538), (39, 586)  # on Getting started
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -59,10 +61,17 @@ class BrowserTests(unittest.TestCase):
     def tearDown(self):
         self.assertFalse(self.errors)
 
-    def ready(self):
+    def ready(self, start=False):
+        """Waits for the program, and closes Getting started, which it opens
+        with no data, unless `start`."""
         self.page.wait_for_selector("#status", state="hidden")
         self.page.locator("#canvas").focus()
         self.frames()
+        self.frames()
+        if not start and "example=" not in self.page.url:
+            self.page.keyboard.press("Escape")
+            self.frames()
+            self.frames()
 
     def frames(self):
         self.page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r())))")
@@ -118,7 +127,7 @@ class BrowserTests(unittest.TestCase):
               ok ? original.call(this).then(resolve, reject) : reject(new Error('read failed'))));
           };""")
         page.goto(self.base)
-        self.ready()
+        self.ready(start=True)  # Ctrl+O works over Getting started
 
         def choose(i):
             with page.expect_file_chooser() as chooser:
@@ -440,6 +449,81 @@ class BrowserTests(unittest.TestCase):
         self.assertIn(["Fit status", "Converged"], rows)
         self.assertIn(["Weighting", "none"], rows)
 
+    def test_getting_started(self):
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.add_init_script("""window.reads = 0;
+          navigator.clipboard.readText = async () => { ++window.reads; return "1\\t3\\n2\\t5\\n3\\t7"; };""")
+        page.goto(self.base)
+        self.ready(start=True)
+
+        def click(at):
+            page.mouse.click(*at, delay=60)
+            for _ in range(3):
+                self.frames()
+
+        # A click beside it only closes it; the next one reaches the window.
+        click(PASTE_ICON)
+        self.assertEqual(page.evaluate("reads"), 0)
+        self.assertEqual(page.evaluate("Module.readSheet().data"), "")
+        click(PASTE_ICON)
+        self.assertEqual(page.evaluate("reads"), 1)
+        page.wait_for_function("() => Module.readSheet().data.startsWith('1\\t3')")
+        # It opens the next time too, with an example to try...
+        page.reload()
+        self.ready(start=True)
+        click(TRY_EXAMPLE)
+        page.wait_for_function("() => Module.readSheet().data.startsWith('0.5\\t')")
+        # ...until it is switched off.
+        page.reload()
+        self.ready(start=True)
+        click(SHOW_AT_STARTUP)
+        prefs = page.evaluate("localStorage.getItem('kinetics:kinetics.ini')")
+        self.assertRegex(prefs, r"view\.gettingStarted = (0|false)")
+        page.reload()
+        self.ready(start=True)
+        click(PASTE_ICON)
+        self.assertEqual(page.evaluate("reads"), 1)
+
+    def test_table_view_cites_published_data(self):
+        page = self.page
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.goto(self.base + "?example=puromycin")
+        self.ready()
+        page.get_by_role("button", name="Table view").click()
+        source = page.locator("#sheet-source")
+        text = page.get_by_role("textbox", name="Data pairs")
+        expect(source).to_contain_text("Source: Treloar MA (1974)")
+        expect(source.get_by_role("link")).to_have_attribute("href", "https://doi.org/10.1002/9780470316757")
+        expect(text).to_have_accessible_description(re.compile("^Source: Treloar"))
+        # Values of one's own are not the published ones, from the first edit.
+        published = text.input_value()
+        text.fill("1\t3\n2\t5\n3\t7\n4\t8")
+        expect(source).to_be_hidden()
+        expect(text).not_to_have_accessible_description(re.compile("Treloar"))
+        rows = published.strip().split("\n")
+        text.fill("\n".join(reversed(rows)))  # the same data in another order
+        expect(source).to_be_visible()
+        text.fill(published)
+        expect(source).to_be_visible()
+        # Nor is another level.
+        page.locator("#sheet-settings summary").click()
+        page.locator("#level-0").fill("50")
+        expect(source).to_be_hidden()
+        page.locator("#level-0").fill("")
+        expect(source).to_be_visible()
+        text.fill("1\t3\n2\t5\n3\t7\n4\t8")
+        page.get_by_role("button", name="Fit", exact=True).click()
+        expect(source).to_be_hidden()
+        # A long one, as a file may have, wraps.
+        page.keyboard.press("Escape")
+        page.evaluate("""() => { const read = Module.readSheet;
+          const url = 'https://example.org/' + 'x'.repeat(400);
+          Module.readSheet = () => ({...read(), citation: url, citationLink: url}); }""")
+        page.get_by_role("button", name="Table view").click()
+        expect(source).to_be_visible()
+        self.assertTrue(page.get_by_role("dialog").evaluate("el => el.scrollWidth === el.clientWidth"))
+
     def test_classic_toggle(self):
         page = self.page
         page.goto(self.base + "?example=michaelis-menten")
@@ -476,7 +560,7 @@ class BrowserTests(unittest.TestCase):
     def test_keyboard_paste_fit_copy_and_report(self):
         page = self.page
         page.goto(self.base)
-        self.ready()
+        self.ready(start=True)
         page.keyboard.press("Tab")
         entry = page.get_by_role("button", name="Table view")
         expect(entry).to_be_focused()

@@ -37,6 +37,8 @@ struct Example {
     double assaySubstrate = 0.0, assayKm = 0.0;
     Weighting weighting = Weighting::None;
     std::string_view calculate = "";  // a Y typed in the Calculate box, to read X off the curve
+    // For measured data, the publication they are from, ending in its link.
+    std::string_view citation = "";
 };
 
 std::span<const Example> examples();

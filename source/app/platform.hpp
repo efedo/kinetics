@@ -82,6 +82,10 @@ void cancel_file_read();
 void finish_field_paste();
 #endif
 
+// Opens a web page in the system's browser, or on the web in a new tab. Only
+// https links: one may come from a file somebody else made.
+void open_link(const std::string& url);
+
 // True when a queued result (file, clipboard) is waiting: the UI should draw.
 bool platform_has_pending();
 

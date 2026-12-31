@@ -1022,6 +1022,7 @@ struct AppTest {
             ImGui::NewFrame();
             ImGui::SetNextWindowPos({0, 0});
             ImGui::SetNextWindowSize({w, height});
+            a.compareOpen_ = true;
             ImGui::Begin("Details");
             ImGui::LogToBuffer(0);
             a.draw_parameter_values(*a.analysis_);
@@ -1032,9 +1033,370 @@ struct AppTest {
             ImGui::Render();
             CHECK(labels.find("95% interval") != std::string::npos);
             if (derived) CHECK(labels.find("derived") != std::string::npos && labels.find("uM/min") != std::string::npos);
-            for (const char* text : {"Copy results", "Use", "Shown", "F = "}) CHECK(labels.find(text) != std::string::npos);
+            for (const char* text : {"Copy results", "Use", "Shown", "P = "}) CHECK(labels.find(text) != std::string::npos);
             CHECK((labels.find("Constants") != std::string::npos) == (w > 390.0f));  // a column of the table
         }
+    }
+
+    // The Results tab's parts in a window of their own, for the text they show
+    // and to work their controls as the keyboard does.
+    struct ResultsWindow {
+        App& a;
+        float width;
+        std::string text;
+
+        void draw() {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowPos({0, 0});
+            ImGui::SetNextWindowSize({width, 2000});
+            ImGui::Begin("Results text");
+            ImGui::LogToBuffer(0);
+            a.draw_results_summary(*a.analysis_);
+            const auto choice = a.draw_comparison_section(*a.analysis_);
+            a.draw_residuals_section(*a.analysis_);
+            text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+            ImGui::LogFinish();
+            ImGui::End();
+            ImGui::Render();
+            if (choice) a.use_compared(*choice);
+        }
+        bool has(const char* part) const { return text.find(part) != std::string::npos; }
+        ImGuiID id(const char* label) const {
+            return ImHashStr(label, 0, ImGui::FindWindowByName("Results text")->ID);
+        }
+        void press(ImGuiID item) {
+            draw();
+            ImGui::ActivateItemByID(item);
+            for (int i = 0; i < 4; ++i) draw();  // and it stays as it was left
+        }
+        // Whether pointing somewhere in the window brings up a tooltip with this text.
+        bool tooltip(const char* part) {
+            auto& st = ImGui::GetStyle();
+            st.HoverStationaryDelay = st.HoverDelayShort = st.HoverDelayNormal = 0.0f;
+            const float line = ImGui::GetFrameHeight();
+            for (float y = line * 0.5f; y < 900; y += line * 0.5f)
+                for (float x = 30; x < width; x += 45) {
+                    ImGui::GetIO().AddMousePosEvent(x, y);
+                    draw();
+                    draw();
+                    if (has(part)) return true;
+                }
+            return false;
+        }
+    };
+
+    // What the Results tab says without unfolding or pointing at anything,
+    // and what its controls add.
+    void results_text() {
+        display(1400, 2000);
+        const auto open = [&](const char* example) {
+            a.open_example_named(example);
+            if (a.pendingReplace_) a.resolve_replace(App::Decision::Discard);
+            CHECK(a.request_fit());
+        };
+        ResultsWindow w{a, 1000, {}};
+        open("michaelis-menten");
+        w.draw();
+        CHECK(w.has("Good fit") && w.has("R\xC2\xB2") && w.has("10 points"));
+        CHECK(w.has("Michaelis-Menten fits best") && !w.has("Use"));  // folded, as nothing is to be done
+        CHECK(!w.has("Marquardt") && !w.has("AICc") && !w.has("Runs test"));
+
+        w.press(w.id("Details"));
+        CHECK(a.detailsOpen_ && w.has("Marquardt") && w.has("AICc") && w.has("[S] range"));
+        CHECK(w.has(number_text(a.analysis_->fit.p[0]).c_str()));  // every digit of Km
+        w.press(w.id("Details"));
+        CHECK(!a.detailsOpen_ && !w.has("Marquardt"));
+        w.press(w.id("###residuals"));
+        CHECK(w.has("Signs") && w.has("Runs test") && w.has("Sign test") && w.has("Far points"));
+        w.press(w.id("###residuals"));
+        CHECK(!w.has("Runs test"));
+
+        open("outlier");
+        w.press(w.id("###residuals"));
+        CHECK(w.has("point 8, at least 2 SDs"));
+        w.press(w.id("###residuals"));
+
+        // Compare equations opens by itself when another equation is clearly
+        // better, stays as it is put, and each analysis starts afresh.
+        open("wrong-equation");
+        w.width = 600;  // a list, whose buttons have plain IDs
+        w.draw();
+        CHECK(w.has("Hill (h > 0) fits best") && w.has("Use") && w.has("residual SD"));
+        w.press(w.id("###compare"));
+        CHECK(!w.has("Use"));
+        w.press(w.id("###compare"));
+        CHECK(w.has("Use") && a.model_ == M::MichaelisMenten);
+        const int row = 0;
+        w.press(ImHashStr("Use", 0, ImHashData(&row, sizeof row, ImGui::FindWindowByName("Results text")->ID)));
+        CHECK(a.model_ == M::HillGt0 && w.has("Shown") && w.has("Use"));
+        open("michaelis-menten");
+        w.draw();
+        CHECK(!w.has("Use"));
+
+        // A test that finds no difference does not say that there is none, and
+        // where P is an upper bound it says so.
+        open("competitive");
+        w.width = 1000;
+        w.draw();
+        CHECK(w.has("P \xE2\x89\xA4 1: Mixed inhibition not significantly better"));
+        CHECK(w.tooltip("P is at most this") && w.has("F = "));
+    }
+
+    // The words for a line follow what its statistics are.
+    void line_text() {
+        display(1400, 2000);
+        ResultsWindow w{a, 1000, {}};
+        const auto fit = [&](std::vector<kin::Point> data) {
+            a.set_table(std::move(data));
+            CHECK(a.request_fit());
+            w.draw();
+        };
+        a.set_model(M::Linear);
+        // Not significantly different from 0, nor from 1: it is neither shown to be.
+        fit({{1, 2}, {2, 0}, {3, 3}, {4, 1}, {5, 3}});
+        w.press(w.id("Details"));
+        for (const char* test : {"Slope against 0", "Slope against 1", "Intercept against 0"}) {
+            const auto at = w.text.find(test);
+            CHECK(at != std::string::npos);
+            if (at == std::string::npos) continue;
+            const auto said = w.text.find("difference, P = ", at);
+            CHECK(said != std::string::npos && said - at < 60 && w.text.compare(said - 15, 15, "no significant ") == 0);
+        }
+        // Residuals of 1 and -1 at each X: their means have no signs.
+        fit({{1, 1}, {1, 3}, {2, 3}, {2, 5}, {3, 5}, {3, 7}});
+        CHECK(w.has("no signs to test") && !w.has("all zero"));
+        CHECK(w.tooltip("than to their mean"));
+        // R² is about a fixed intercept, not the mean.
+        a.params_[0].fixed = true;
+        a.params_[0].value = 0.0;
+        a.mark_stale();
+        CHECK(a.request_fit());
+        CHECK(w.tooltip("than to the fixed intercept"));
+        // The weights' mean is 1, so the SD keeps its unit.
+        a.open_example_named("weights");
+        if (a.pendingReplace_) a.resolve_replace(App::Decision::Discard);
+        a.yUnit_ = "nM/min";
+        CHECK(a.request_fit());
+        w.draw();
+        CHECK(w.has("Weighted residual SD 1.03 nM/min"));
+    }
+
+    void citation() {
+        const auto open = [&](const char* example) {
+            a.open_example_named(example);
+            if (a.pendingReplace_) a.resolve_replace(App::Decision::Discard);
+        };
+        open("puromycin");
+        const auto source = a.citation(0);
+        CHECK(a.runs_.size() == 2 && source.find("Treloar") != std::string::npos && a.citation(1) == source);
+        CHECK(!a.has_unsaved_changes() && a.tablePath_.empty());  // and Save data does not suggest the example's file
+        // It is saved with the analysis, and read back.
+        const auto path = dir / "cited.kinetics";
+        CHECK(a.save_analysis(path));
+        a.open_analysis_file(path, false);
+        CHECK(!failed() && a.runs_.size() == 2 && a.citation(0) == source && a.citation(1) == source);
+        // Another order, a blank row or half a pair leave the published data as they were.
+        std::swap(a.rows_[0], a.rows_[2]);
+        a.sort_table();
+        a.rows_.insert(a.rows_.begin() + 1, DataRow{});
+        a.rows_.push_back({"5", ""});
+        a.mark_table_changed();
+        CHECK(a.citation(0) == source);
+        // Another value does not, until it is put back.
+        const auto y = std::exchange(a.rows_[0].y, "1000");
+        a.mark_table_changed();
+        CHECK(a.citation(0).empty() && a.citation(1) == source);
+        CHECK(a.save_analysis(dir / "edited.kinetics"));
+        const auto edited = kin::parse_project(kin::read_text_file(dir / "edited.kinetics").value_or("")).project;
+        CHECK(edited && edited->runs[0].citation.empty() && edited->runs[1].citation == source);
+        a.rows_[0].y = y;
+        a.mark_table_changed();
+        CHECK(a.citation(0) == source);
+        a.clear_table();
+        CHECK(a.citation(0).empty() && a.notice_ && a.notice_->undo);
+        if (!a.notice_) return;
+        const auto undo = a.notice_->undo;
+        undo();
+        CHECK(a.citation(0) == source);
+        // Nor does another concentration of what the runs differ in.
+        a.runs_[1].level = "5";
+        a.level_changed();
+        CHECK(a.citation(1).empty());
+        a.runs_[1].level.clear();
+        CHECK(a.citation(1) == source);
+        a.add_run();
+        CHECK(a.citation(2).empty());
+        // A corrected citation is a change to save.
+        a.open_analysis_file(path, false);
+        CHECK(!a.has_unsaved_changes());
+        a.cite(0, source + " (corrected)");
+        CHECK(a.has_unsaved_changes());
+        // The same file read another way is still from there.
+        open("gapdh");
+        const auto gapdh = a.citation(0);
+        CHECK(gapdh.find("Bell") != std::string::npos);
+        a.reread_runs_file(false, kin::MissingValues::MinusOne);
+        CHECK(a.citation(0) == gapdh && a.citation(4) == gapdh);
+        // Simulated data have none. The link is drawn for the others.
+        open("michaelis-menten");
+        CHECK(a.citation(0).empty());
+        display(1024, 640);
+        const auto panel = [&] {
+            ImGui::NewFrame();
+            ImGui::SetNextWindowSize({500, 200});
+            ImGui::Begin("Data panel");
+            ImGui::LogToBuffer(0);
+            a.draw_citation();
+            const std::string text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+            ImGui::LogFinish();
+            ImGui::End();
+            ImGui::Render();
+            return text;
+        };
+        CHECK(panel().find("Source") == std::string::npos);
+        open("norris");
+        auto& st = ImGui::GetStyle();
+        st.HoverStationaryDelay = st.HoverDelayShort = st.HoverDelayNormal = 0.0f;
+        std::string text = panel();
+        CHECK(text.find("Source:") != std::string::npos);
+        // Pointing at it says who, and first of all where a click goes.
+        const auto pos = ImGui::FindWindowByName("Data panel")->DC.CursorStartPos;
+        for (float x = 0; x < 300 && text.find("Opens ") == std::string::npos; x += 10) {
+            ImGui::GetIO().AddMousePosEvent(pos.x + x, pos.y + 5);
+            for (int i = 0; i < 3; ++i) text = panel();
+        }
+        const auto link = text.find("Opens https://www.itl.nist.gov/div898/strd/lls/data/Norris.shtml");
+        CHECK(link != std::string::npos && text.find("Norris J, ") != std::string::npos && link < text.find("Norris J, "));
+    }
+
+    // Getting started covers the window at startup, and gets out of the way.
+    void start_overlay() {
+        display(1024, 640);
+        auto& io = ImGui::GetIO();
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+        const auto frames = [&](int n) {
+            for (int i = 0; i < n; ++i) {
+                ImGui::NewFrame();
+                a.frame();
+                ImGui::Render();
+            }
+        };
+        const auto press = [&](ImGuiKey key, ImGuiKey mod = ImGuiKey_None) {
+            if (mod != ImGuiKey_None) io.AddKeyEvent(mod, true);
+            io.AddKeyEvent(key, true);
+            frames(2);
+            io.AddKeyEvent(key, false);
+            if (mod != ImGuiKey_None) io.AddKeyEvent(mod, false);
+            frames(3);
+        };
+        const auto reopen = [&] {
+            a.show_window("start");
+            frames(3);
+            CHECK(a.startOpen_);
+        };
+        frames(3);
+        CHECK(a.startOpen_);
+        press(ImGuiKey_Escape);
+        CHECK(!a.startOpen_);
+
+        // A shortcut works through it, and closes it. The cursor goes where
+        // the shortcut puts it.
+        const auto typing = [&] { return ImGui::GetInputTextState(ImGui::GetActiveID()) != nullptr; };
+        reopen();
+        press(ImGuiKey_F5);
+        CHECK(!a.startOpen_ && a.showEmptyHint_ && typing());
+        press(ImGuiKey_Escape);
+        CHECK(!typing());
+        reopen();
+        press(ImGuiKey_D, ImGuiMod_Alt);
+        CHECK(!a.startOpen_ && typing());
+        press(ImGuiKey_Escape);
+        reopen();
+        press(ImGuiKey_H, ImGuiMod_Alt);
+        CHECK(!a.startOpen_ && a.showHelp_);
+        a.showHelp_ = false;
+        // Enter chooses Enter data, with the cursor in the first cell.
+        reopen();
+        press(ImGuiKey_Enter);
+        CHECK(!a.startOpen_ && typing());
+        press(ImGuiKey_Escape);
+        // A click beside it closes it and does nothing else.
+        reopen();
+        io.AddMousePosEvent(5, 5);
+        frames(1);
+        io.AddMouseButtonEvent(0, true);
+        frames(1);
+        io.AddMouseButtonEvent(0, false);
+        frames(3);
+        CHECK(!a.startOpen_ && !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopup));
+        // Closing the program asks about unsaved changes in its place. A
+        // shortcut then does not answer for the user, or leave it unanswered.
+        a.set_table({{1, 2}, {2, 3}});
+        reopen();
+        CHECK(!a.request_quit() && a.pendingReplace_);
+        frames(1);
+        press(ImGuiKey_F1);
+        const auto* asked = ImGui::GetTopMostPopupModal();
+        CHECK(a.pendingReplace_ && !a.showHelp_ && asked && std::string_view(asked->Name).starts_with("Unsaved changes"));
+        press(ImGuiKey_Escape);
+        CHECK(!a.pendingReplace_ && !a.startOpen_ && !ImGui::GetTopMostPopupModal());
+        a.clear_table();
+        frames(2);
+
+        // Its own controls take clicks: Tab goes round them to find where they are.
+        const auto click_item = [&](const char* label) {
+            const auto* overlay = ImGui::GetTopMostPopupModal();
+            CHECK(overlay != nullptr);
+            if (!overlay) return;
+            const ImGuiID id = ImHashStr(label, 0, overlay->ID);
+            std::optional<ImVec2> at;
+            for (int i = 0; i < 12 && !at; ++i) {
+                press(ImGuiKey_Tab);
+                if (ImGui::GetCurrentContext()->NavId != id) continue;
+                const auto r = ImGui::WindowRectRelToAbs(const_cast<ImGuiWindow*>(overlay), overlay->NavRectRel[0]);
+                at = r.GetCenter();
+            }
+            CHECK(at.has_value());
+            if (!at) return;
+            io.AddMousePosEvent(at->x, at->y);
+            io.AddMouseButtonEvent(0, true);
+            frames(2);
+            io.AddMouseButtonEvent(0, false);
+            frames(3);
+        };
+        reopen();
+        click_item("Show at startup");
+        CHECK(a.startOpen_ && !a.startAtLaunch_);
+        click_item("Show at startup");
+        CHECK(a.startOpen_ && a.startAtLaunch_);
+        click_item("Try an example");
+        CHECK(!a.startOpen_ && a.have_data());
+        a.new_analysis();
+        frames(2);
+        CHECK(!a.have_data() && !a.startOpen_);
+
+        // Data arriving another way close it; asked for with data, it stays.
+        reopen();
+        a.open_example_named("michaelis-menten");
+        frames(3);
+        CHECK(!a.startOpen_ && a.have_data());
+        reopen();
+        press(ImGuiKey_Escape);
+        CHECK(!a.startOpen_ && a.have_data());
+    }
+
+    enum class NoOverlay { Data, SwitchedOff, ViewAsked };
+    void no_overlay(NoOverlay why) {
+        display(1024, 640);
+        if (why == NoOverlay::Data) a.open_example_named("michaelis-menten");
+        else if (why == NoOverlay::SwitchedOff) a.startAtLaunch_ = false;
+        else a.show_window("fit-options");
+        for (int i = 0; i < 4; ++i) {
+            ImGui::NewFrame();
+            a.frame();
+            ImGui::Render();
+        }
+        CHECK(!a.startOpen_);
     }
 
     void missing_level() {
@@ -1505,6 +1867,14 @@ TEST_CASE(app_layout, "app: fit, interval, Calculate and rival actions on short 
     AppTest{}.layout(1024, 640, 1.5f);
     AppTest{}.layout(390, 844, 1.0f);
     AppTest{}.layout(1280, 720, 1.0f, true);
+}
+TEST_CASE(app_results_text, "app: Results shows the outcome, and Details the rest") { AppTest{}.results_text(); }
+TEST_CASE(app_line_text, "app: the words for a line claim no more than its statistics") { AppTest{}.line_text(); }
+TEST_CASE(app_citation, "app: a citation follows the published data and no others") { AppTest{}.citation(); }
+TEST_CASE(app_start, "app: Getting started opens over an empty program and never blocks it") {
+    AppTest{}.start_overlay();
+    for (auto why : {AppTest::NoOverlay::Data, AppTest::NoOverlay::SwitchedOff, AppTest::NoOverlay::ViewAsked})
+        AppTest{}.no_overlay(why);
 }
 TEST_CASE(app_joint, "app: reopening and fitting both reject a missing level") { AppTest{}.missing_level(); }
 TEST_CASE(app_stale, "app: stale fits are neither reported nor recreated on open") { AppTest{}.stale(); }

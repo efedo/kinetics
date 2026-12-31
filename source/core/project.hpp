@@ -29,6 +29,7 @@
 //   run = WT
 //   level = 5
 //   source number = 42
+//   citation = Bell RAV, Smith JC, Storey KB (2014) ... https://doi.org/...
 //   fit error = Too few observations
 //
 //   run = WT
@@ -68,6 +69,7 @@ struct ProjectRun {
     std::optional<double> level;  // the second concentration it was measured at
     std::optional<int> sourceNumber{};
     std::string fitError{};  // preserve a failed automatic refit across a save
+    std::string citation{};  // the publication its data are from
 };
 
 struct Project {
@@ -97,5 +99,9 @@ struct ProjectParse {
 // lists that do not match the equation give a line number and stop loading.
 // A file without runs gets one empty run.
 ProjectParse parse_project(std::string_view text);
+
+// The web link a citation ends in: "https://", a host's name, and a path of
+// printable ASCII. Empty when there is none. (A file may come from anyone.)
+std::string_view citation_link(std::string_view citation);
 
 }  // namespace kin

@@ -1,14 +1,17 @@
-// Modal dialogs and the help window: the "too few points" question, replacing
-// the runs, report options (v3.51 "printer Options"), help topics and About.
+// Modal dialogs and the help window: Getting started, the "too few points"
+// question, replacing the runs, report options (v3.51 "printer Options"),
+// help topics and About.
 // Errors go to the status bar instead (ui_frame.cpp).
 
 #include <SDL3/SDL_version.h>
 #include <imgui.h>
+#include <imgui_internal.h>  // ClosePopupToLevel
 #include <imgui_stdlib.h>
 #include <implot.h>
 
 #include <algorithm>
 #include <cfloat>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -80,6 +83,7 @@ void dialog_footer(int n, float w) {
 // The flags let code anywhere ask for a dialog; it is opened here, at the
 // root of the ID stack, where BeginPopupModal looks for it.
 void App::draw_dialogs() {
+    draw_start_overlay();
     if (openFewPoints_) {
         ImGui::OpenPopup("Too few data points##modal");
         openFewPoints_ = false;
@@ -121,6 +125,152 @@ void App::draw_dialogs() {
     draw_report_options_dialog();
     draw_about_dialog();
     draw_replace_dialog();
+}
+
+namespace {
+
+constexpr const char* kStartOverlay = "Getting started##start";
+
+// A keyboard shortcut was pressed: a function key, or a letter with Ctrl or Alt.
+bool shortcut_pressed() {
+    auto any = [](int first, int last) {
+        for (int k = first; k <= last; ++k)
+            if (ImGui::IsKeyPressed(static_cast<ImGuiKey>(k), false)) return true;
+        return false;
+    };
+    const auto& io = ImGui::GetIO();
+    return any(ImGuiKey_F1, ImGuiKey_F12) || ((io.KeyCtrl || io.KeyAlt) && any(ImGuiKey_A, ImGuiKey_Z));
+}
+
+// A numbered step: the number in a circle, a title, and a dim line under it.
+void start_step(int number, const char* title, const std::string& body) {
+    const float fs = ImGui::GetFontSize(), r = fs * 0.65f;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    const ImVec2 c(p.x + r, p.y + r);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImU32 accent = ImGui::GetColorU32(palette().accent);
+    const std::string num = std::to_string(number);
+    push_text(TextStyle::Small);
+    const ImVec2 ts = ImGui::CalcTextSize(num.c_str());
+    dl->AddCircle(c, r, accent, 0, 1.5f);
+    dl->AddText(ImVec2(c.x - ts.x * 0.5f, c.y - ts.y * 0.5f), accent, num.c_str());
+    ImGui::PopFont();
+    ImGui::Dummy(ImVec2(r * 2.0f + fs * 0.4f, r * 2.0f));
+    ImGui::SameLine();
+    ImGui::BeginGroup();
+    push_text(TextStyle::Strong);
+    ImGui::TextUnformatted(title);
+    ImGui::PopFont();
+    ImGui::PushStyleColor(ImGuiCol_Text, palette().textDim);
+    ImGui::TextWrapped("%s", body.c_str());
+    ImGui::PopStyleColor();
+    ImGui::EndGroup();
+    ImGui::Dummy(ImVec2(0.0f, fs * 0.3f));
+}
+
+}  // namespace
+
+// Before the frame's windows, so that a shortcut to the table or the equation
+// can put the cursor there: closing the popup later would take it away again.
+void App::close_start_for_shortcut() {
+    // (Another dialog, about unsaved changes, may have taken its place.)
+    startOpen_ = startOpen_ && ImGui::IsPopupOpen(kStartOverlay);
+    if (!startOpen_ || !shortcut_pressed()) return;
+    const bool paste = ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_V, false);
+    ImGui::ClosePopupToLevel(0, false);
+    startOpen_ = false;
+    if (paste) paste_table_from_clipboard();
+}
+
+// Getting started: over the dimmed window when the program starts with no
+// data, and from the View menu. Any way of going on closes it: its buttons,
+// a click beside it, Esc, a shortcut, or data arriving some other way.
+void App::draw_start_overlay() {
+    const char* id = kStartOverlay;
+    if (std::exchange(openStart_, false)) {
+        ImGui::OpenPopup(id);
+        startOnEmpty_ = !have_data();
+    }
+    startOpen_ = ImGui::IsPopupOpen(id);
+    if (!startOpen_) return;
+
+    const float fs = ImGui::GetFontSize();
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    const float width = std::min(fs * 32.0f, vp->WorkSize.x - fs);
+    ImGui::SetNextWindowPos(vp->GetWorkCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+    ImGui::SetNextWindowSize(ImVec2(width, 0.0f));
+    ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0.0f), ImVec2(width, vp->WorkSize.y - fs));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(std::round(fs * 1.4f), std::round(fs * 1.1f)));
+    const bool open = ImGui::BeginPopupModal(id, nullptr, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
+                                                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings);
+    ImGui::PopStyleVar();
+    if (!open) return;
+
+    std::function<void()> then;  // what to do once it has closed
+    push_text(TextStyle::Title);
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted("Getting started");
+    ImGui::PopFont();
+    same_line_right(ImGui::GetFrameHeight());
+    bool close = close_cross("##close");
+    ImGui::SetItemTooltip("Close (Esc)");
+    ImGui::Dummy(ImVec2(0.0f, fs * 0.2f));
+
+    const auto& def = kin::model_def(model_);
+    start_step(1, "Enter your data", "Type or paste " + std::string(def.xName) + " and " + std::string(def.yName) +
+                                         " into the table, " +
+                                         (kin::uses_level(model_) ? "in a run for each " + std::string(def.zName) + ", " : "") +
+                                         "or import a file.");
+    start_step(2, "Choose the equation", "Currently " + std::string(equation_name(model_)) + ".");
+    start_step(3, "Press Fit (F5)", "Results shows the constants, their SDs and the graph.");
+
+    // Enter means the main button until the keyboard has moved to another
+    // (ImGui presses only an item that shows its focus).
+    const auto& io = ImGui::GetIO();
+    if (primary_button("Enter data") || (!io.NavVisible && ImGui::IsKeyPressed(ImGuiKey_Enter, false)))
+        then = [this] {
+            focusTable_ = true;
+            requestedTab_ = Tab::Data;
+        };
+    ImGui::SetItemDefaultFocus();
+    same_line_if_fits(button_width("Paste data"));
+    if (push_button("Paste data")) then = [this] { paste_table_from_clipboard(); };
+    ImGui::SetItemTooltip("Paste two columns into one run, or a spreadsheet of several runs (Ctrl+V)");
+    same_line_if_fits(button_width("Import data..."));
+    if (push_button("Import data...")) then = [this] { show_open_dialog(FilePurpose::ImportData, default_dir()); };
+    item_tooltip(kImportDataTip);
+    same_line_if_fits(button_width("Try an example"));
+    if (push_button("Try an example")) then = [this] { open_example_named("michaelis-menten"); };
+    ImGui::SetItemTooltip("Ten Michaelis-Menten points. More under File > Open example.");
+
+    ImGui::Dummy(ImVec2(0.0f, fs * 0.3f));
+    ImGui::Separator();
+    if (check_box("Show at startup", &startAtLaunch_)) save_settings();
+    const char *saved = "Open analysis", *help = "Help";
+    const float links = ImGui::CalcTextSize(saved).x + ImGui::CalcTextSize(help).x + ImGui::GetStyle().ItemSpacing.x * 2.0f;
+    if (ImGui::GetItemRectSize().x + links <= ImGui::GetContentRegionAvail().x) {
+        same_line_right(links);
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + ImGui::GetStyle().FramePadding.y);  // level with the check box
+    }
+    const float level = ImGui::GetCursorPosY();
+    if (text_link(saved)) then = [this] { show_open_dialog(FilePurpose::OpenAnalysis, default_dir()); };
+    ImGui::SetItemTooltip("An analysis saved by Kinetics (Ctrl+O)");
+    ImGui::SameLine(0.0f, ImGui::GetStyle().ItemSpacing.x * 2.0f);
+    ImGui::SetCursorPosY(level);
+    if (text_link(help)) then = [this] { open_help(HelpId::GettingStarted); };
+    ImGui::SetItemTooltip("The Getting started topic (F1)");
+
+    // (While one of its buttons is held, the window counts as hovered only with the second flag.)
+    const bool beside = ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::IsWindowAppearing() &&
+                        !ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows |
+                                                ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+    close = close || then || beside || ImGui::IsKeyPressed(ImGuiKey_Escape, false) || (startOnEmpty_ && have_data());
+    if (close) {
+        ImGui::CloseCurrentPopup();
+        startOpen_ = false;
+    }
+    ImGui::EndPopup();
+    if (then) then();
 }
 
 // Closing and replacing the analysis share the same save decision.

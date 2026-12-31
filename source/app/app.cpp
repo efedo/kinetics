@@ -70,7 +70,7 @@ void App::load_settings() {
     set_text_scale(s.get_int("view.textSize", 100));
     // In tenths of a font height; draw_panels clamps it.
     leftWidthEm_ = static_cast<float>(s.get_int("view.leftWidth", 260)) / 10.0f;
-    showGettingStarted_ = s.get_bool("view.gettingStarted", true);
+    startAtLaunch_ = s.get_bool("view.gettingStarted", true);
 }
 
 void App::save_settings() const {
@@ -98,7 +98,7 @@ void App::save_settings() const {
     s.set("view.theme", theme_name(theme_choice()));
     s.set_int("view.textSize", textScale_);
     s.set_int("view.leftWidth", static_cast<int>(std::lround(leftWidthEm_ * 10.0f)));
-    s.set_bool("view.gettingStarted", showGettingStarted_);
+    s.set_bool("view.gettingStarted", startAtLaunch_);
     std::error_code ec;
     std::filesystem::create_directories(prefDir_, ec);
     if (s.save(prefDir_ / "kinetics.ini")) persist_file(prefDir_ / "kinetics.ini");  // web: to localStorage
@@ -115,7 +115,9 @@ std::string App::default_dir() const {
 }
 
 void App::show_window(const std::string& name) {
+    viewAsked_ = true;
     if (name == "help") showHelp_ = true;
+    else if (name == "start") openStart_ = true;
     else if (name == "about") openAbout_ = true;
     else if (name == "report-options") openReportOptions_ = true;
     else if (name == "fit-options") fitOpen_ = true;
@@ -264,6 +266,26 @@ void App::sort_table() {
     rows_ = std::move(sorted);
     rows_.push_back({});
     mark_table_changed();
+}
+
+void App::cite(int k, std::string citation) {
+    auto& r = runs_[static_cast<size_t>(k)];
+    r.citation = std::move(citation);
+    r.cited = kin::clean_data(k == current_ ? table_points() : points_of(r.rows));
+    double level = 0.0;
+    r.citedLevel = parse_cell(r.level, level) == CellState::Number ? std::optional(level) : std::nullopt;
+}
+
+std::string App::citation(int k) const {
+    const auto& r = runs_[static_cast<size_t>(k)];
+    if (r.citation.empty()) return {};
+    double level = 0.0;
+    const bool hasLevel = parse_cell(r.level, level) == CellState::Number;
+    if (hasLevel != r.citedLevel.has_value() || (hasLevel && level != *r.citedLevel)) return {};
+    const auto now = kin::clean_data(k == current_ ? table_points() : points_of(r.rows));
+    const bool same = std::equal(now.begin(), now.end(), r.cited.begin(), r.cited.end(),
+                                 [](const kin::Point& a, const kin::Point& b) { return a.x == b.x && a.y == b.y; });
+    return same ? r.citation : std::string();
 }
 
 App::TableSnapshot App::snapshot_table() const {
@@ -430,7 +452,11 @@ void App::load_example(const kin::Example& e) {
         calcInputIsX_ = false;
         fitOpen_ = !fit_settings_are_default();
     }
-    analysisPath_.clear();  // saving asks for a file, and leaves the example as it is
+    if (!notice_ || !notice_->isError)
+        for (int k = 0; k < static_cast<int>(runs_.size()); ++k) cite(k, std::string(e.citation));
+    // Saving asks for a file, and leaves the example as it is.
+    analysisPath_.clear();
+    tablePath_.clear();
     // The example's description, unless opening it failed.
     if (!notice_ || !notice_->isError) info(std::string(e.title) + ". " + std::string(e.about));
     commit_run();
@@ -470,7 +496,7 @@ void App::remember_analysis() {
     for (int k = 0; k < static_cast<int>(runs_.size()); ++k) {
         const auto& r = runs_[static_cast<size_t>(k)];
         const auto& rows = k == current_ ? rows_ : r.rows;
-        savedRuns_.push_back({r.name, r.level, rows, fitted_for_save(k), r.sourceNumber, r.error});
+        savedRuns_.push_back({r.name, r.level, rows, fitted_for_save(k), r.sourceNumber, r.error, citation(k)});
         savedRuns_.back().rows.resize(entered_rows(rows));
     }
 }
@@ -482,6 +508,7 @@ bool App::has_unsaved_changes() const {
         const auto& r = runs_[k];
         const auto& rows = static_cast<int>(k) == current_ ? rows_ : r.rows;
         if (r.sourceNumber != saved.sourceNumber || r.error != saved.fitError ||
+            citation(static_cast<int>(k)) != saved.citation ||
             r.name != saved.name || r.level != saved.level || saved.fitted != fitted_for_save(static_cast<int>(k)) ||
             saved.rows.size() != entered_rows(rows) || !std::equal(saved.rows.begin(), saved.rows.end(), rows.begin()))
             return true;
@@ -1128,6 +1155,7 @@ void App::replace_runs(std::vector<Run> runs) {
     notice_.reset();
     dataOpen_ = true;
     calcInput_.clear();
+    compareOpen_.reset();
 }
 
 void App::confirm_replace(const std::string& what, std::function<void()> action, std::string details) {
@@ -1287,8 +1315,10 @@ void App::reread_runs_file(bool inRows, kin::MissingValues missing) {
     auto apply = [this, runs = std::move(runs), levelName, inRows, missing]() mutable {
         const auto file = runsFile_;
         auto text = std::move(runsText_);
+        const auto source = runs_.front().citation;  // of the whole file, however it is read
         replace_runs(std::move(runs));
         levelName_ = levelName;
+        for (int k = 0; k < static_cast<int>(runs_.size()); ++k) cite(k, source);
         runsFile_ = file;
         runsText_ = std::move(text);
         runsInRows_ = inRows;
@@ -1335,6 +1365,7 @@ void App::open_analysis_text(std::string_view text, const std::filesystem::path&
             fitted.push_back(!batchInput_ && r.fitted);
         }
         replace_runs(std::move(runs));
+        for (size_t k = 0; k < p.runs.size(); ++k) cite(static_cast<int>(k), p.runs[k].citation);
         levelName_ = p.levelName;
         set_model(p.model);
         params_ = p.params;  // parse_project gives one per parameter of p.model
@@ -1411,7 +1442,7 @@ bool App::save_analysis(const std::filesystem::path& path) {
         const bool hasLevel = parse_cell(r.level, level) == CellState::Number;
         p.runs.push_back(kin::ProjectRun{r.name, points_of(r.rows), fitted_for_save(k),
                                          hasLevel ? std::optional<double>(level) : std::nullopt,
-                                         r.sourceNumber, r.error});
+                                         r.sourceNumber, r.error, citation(k)});
     }
     const auto text = kin::format_project(p);
     if (const auto check = kin::parse_project(text); !check.project) {

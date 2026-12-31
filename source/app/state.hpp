@@ -34,6 +34,11 @@ struct Run {
     std::string error;                       // why its last fit failed
     std::string level;                       // the second concentration it was measured at, as typed
     std::optional<int> sourceNumber{};         // run number from the imported spreadsheet
+    // The publication its data are from, ending in its link, and the data and
+    // level as they came from it. App::citation() gives it while they are the same.
+    std::string citation{};
+    std::vector<kin::Point> cited{};
+    std::optional<double> citedLevel{};
 };
 
 // The classic interface's imported file (v3.51's spreadsheet or MPA file,
